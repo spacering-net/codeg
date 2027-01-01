@@ -218,10 +218,13 @@ export function useSourceNeeded({
           note={note}
           busy={busy}
           error={error}
-          onSwitch={(option) =>
+          onSwitch={(option, keepAll) =>
             take(
               (tell) => tell.onFixed(option.instance),
-              (id) => (id === inUse ? switcher.stay(id) : switcher.pick(option))
+              (id) =>
+                id === inUse
+                  ? switcher.stay(id)
+                  : switcher.pick(option, keepAll)
             )
           }
           onFix={fix}

@@ -3,8 +3,9 @@
 //! only here. The agents are FakeDrivers, or over ACP the scripted processes of
 //! [`acp`]. What is looked at before a message is in [`before`], what clients
 //! ask for in [`commands`], what goes to another agent in [`another_agent`],
-//! what is known of a message whose answer got lost in [`delivery`], and what
-//! goes on by itself after a restart in [`after_restart`].
+//! what goes along whole to another folder in [`keep_all`], what is known of a
+//! message whose answer got lost in [`delivery`], and what goes on by itself after
+//! a restart in [`after_restart`].
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -40,6 +41,7 @@ mod another_agent;
 mod before;
 mod commands;
 mod delivery;
+mod keep_all;
 
 const SESSION: &str = "5d0f4c1e-0000-4000-8000-0000000000a1";
 /// The native session a move opens afresh, and one opened after that.

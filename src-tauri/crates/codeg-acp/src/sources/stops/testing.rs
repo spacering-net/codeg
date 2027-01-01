@@ -549,6 +549,8 @@ impl StopRuntime for FakeRuntime {
             .map(|instance| SwitchOption {
                 instance: instance.clone(),
                 carried: Some(Carried::Native),
+                why: None,
+                can_keep_all: false,
                 model: None,
                 same_model: true,
                 blocked: None,
@@ -1056,6 +1058,7 @@ pub(super) fn switch(slug: &str) -> StopAction {
         to: id(slug),
         model: None,
         stop_background_work: false,
+        keep_all: false,
         start: SwitchStart::default(),
     }
 }

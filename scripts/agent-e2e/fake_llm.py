@@ -5,7 +5,7 @@ The last user text decides the reply:
   SAY <text>    the text
   RUN <cmd>     a shell tool call, then "ran it" once its result is back
   DO <cmd>      the same, without asking to leave the sandbox (Codex)
-  WRITE <file> <word>  the same with the tool that writes a file (ZCode)
+  WRITE <file> <word>  the same with the tool that writes a file (Claude Code, ZCode)
   BG <cmd>      the same, left running in the background (not Pi)
   KEEP <cmd>    the same, for whoever uses it once the agent is done (OpenCode)
   AGENT <order> a sub-agent told <order>, not waited for (not Pi)
@@ -28,6 +28,8 @@ The last user text decides the reply:
   EMPTY <key>   an account without credit (402) for that key, "relayed" for others
   KEY <key>     "right key" for a request with that key, 401 for any other
   HOLD <key>    no answer at all for the account with that key, "let through" for others
+  SEALED <key>  no order, a line beside one: whatever is said in that session from
+                then on, the account with that key can't read it (400)
   RESETS <n>    a used-up plan that resets n seconds after it was first asked, then "carried on"
 Anything else: "ok". A reviewer of OpenCode's, asked about a goal, says that
 it is reached, and so does ZCode's model. What another agent asks for is done,
@@ -60,6 +62,9 @@ FROM_AGENTS = r"^<(agent-(report|message|notice)|user-answer)\b"
 PREDICTS = r"\[SUGGESTION MODE|most likely to send you next"
 BY_KEY = ("LIMIT", "EMPTY", "KEY", "RESETS", "HOLD")  # orders whose answer depends on the account
 resets = {}  # order -> when that plan resets
+
+
+RECORD_ENDS = "[end of the earlier conversation]"  # what Codeg tells a new session of, ends
 
 
 def question(text):
@@ -168,6 +173,19 @@ class H(BaseHTTPRequestHandler):
 
     def of_zcode(self):
         return (self.headers.get("User-Agent") or "").startswith("ZCode/")
+
+    def cannot_read(self, turns):
+        """Refuses a session with something in it that is sealed for this
+        account, as a server does with reasoning it didn't encrypt. What is told of
+        it in a record can be read by anybody."""
+        line = f"SEALED {self.key()}"
+        said = [text.rpartition(RECORD_ENDS)[2] for role, text, _ in turns if role == "user"]
+        if not any(line in text.splitlines() for text in said):
+            return False
+        self.js(400, {"type": "error", "error": {
+            "type": "invalid_request_error", "code": "invalid_encrypted_content",
+            "message": "The encrypted content for item rs_1 could not be verified."}})
+        return True
 
     def limit(self, kind, arg, api):
         """Answers a used-up account or a refused key, in the words of that
@@ -380,6 +398,8 @@ class H(BaseHTTPRequestHandler):
             json.dump(b, f)
         self.note(api="responses", model=b.get("model"), kind=kind, arg=arg[:80], times=times(turns, (kind, arg)),
                   tools=names[:40], turns=turns)
+        if self.cannot_read(turns):
+            return
         if kind == "FAIL":
             return self.fail(arg.strip())
         if kind in BY_KEY:

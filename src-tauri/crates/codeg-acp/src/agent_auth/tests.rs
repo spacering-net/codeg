@@ -15,13 +15,15 @@ use codeg_protocol::agent::{
 use codeg_protocol::models::agent::AgentType;
 use tokio::sync::Notify;
 
-use super::hooks::{CredentialsChanged, ReadinessRefresh, SignedIn};
+use super::hooks::{CredentialsChanged, LoginCheck, ReadinessRefresh, SignedIn, StillGivenUp};
 use super::origin::{is_loopback, ClientOrigin};
 use super::service::{FlowListener, LaunchResolver, SignInError, SignInParts, SignInService};
 use super::terminal::{shell_launch, terminal_id, SignInCommand, TerminalExit, TerminalSpawner};
 use crate::agents::catalog;
 use crate::driver::process::LaunchSpec;
-use crate::driver::{AccountLogin, AuthReport, DriverError, LoginAttempt, LoginStart};
+use crate::driver::{
+    AccountIdentity, AccountLogin, AuthReport, DriverError, LoginAttempt, LoginStart,
+};
 
 // ─── Fakes ───────────────────────────────────────────────────────────────
 
@@ -83,6 +85,7 @@ struct FakeTerminal {
     closed: Mutex<Vec<String>>,
     exit: Mutex<Option<TerminalExit>>,
     exited: Notify,
+    shows: Mutex<String>,
 }
 
 impl FakeTerminal {
@@ -116,6 +119,10 @@ impl TerminalSpawner for FakeTerminal {
     fn close(&self, terminal_id: &str) {
         self.closed.lock().unwrap().push(terminal_id.to_owned());
     }
+
+    fn output(&self, _terminal_id: &str) -> Option<(String, Option<u16>)> {
+        Some((self.shows.lock().unwrap().clone(), Some(80)))
+    }
 }
 
 #[derive(Default)]
@@ -145,15 +152,21 @@ impl FlowListener for Recorder {
     }
 }
 
+/// Who was looked at again, and whether anew; and what a look finds.
 struct FakeReadiness {
     state: Mutex<AuthState>,
-    calls: Mutex<Vec<AgentInstanceId>>,
+    account: Mutex<Option<&'static str>>,
+    /// The state of its files.
+    stamp: Mutex<u32>,
+    calls: Mutex<Vec<(AgentInstanceId, bool)>>,
 }
 
 impl Default for FakeReadiness {
     fn default() -> Self {
         Self {
             state: Mutex::new(AuthState::SignedIn),
+            account: Mutex::new(None),
+            stamp: Mutex::new(0),
             calls: Mutex::new(Vec::new()),
         }
     }
@@ -161,15 +174,40 @@ impl Default for FakeReadiness {
 
 impl FakeReadiness {
     fn calls(&self) -> Vec<AgentInstanceId> {
-        self.calls.lock().unwrap().clone()
+        self.calls.lock().unwrap().iter().map(|(id, _)| id.clone()).collect()
+    }
+
+    fn anew(&self) -> Vec<bool> {
+        self.calls.lock().unwrap().iter().map(|(_, anew)| *anew).collect()
+    }
+
+    /// The login files are written.
+    fn holds(&self, state: AuthState, account: Option<&'static str>) {
+        *self.state.lock().unwrap() = state;
+        *self.account.lock().unwrap() = account;
+        *self.stamp.lock().unwrap() += 1;
     }
 }
 
 #[async_trait]
 impl ReadinessRefresh for FakeReadiness {
-    async fn refresh(&self, instance: &AgentInstanceId) -> AuthState {
-        self.calls.lock().unwrap().push(instance.clone());
-        *self.state.lock().unwrap()
+    async fn refresh(&self, instance: &AgentInstanceId, anew: bool) {
+        self.calls.lock().unwrap().push((instance.clone(), anew));
+    }
+}
+
+#[async_trait]
+impl LoginCheck for FakeReadiness {
+    async fn look(&self, _launch: &ResolvedLaunch) -> AuthReport {
+        AuthReport {
+            state: *self.state.lock().unwrap(),
+            account: self.account.lock().unwrap().map(|one| AccountIdentity(one.to_owned())),
+            ..AuthReport::default()
+        }
+    }
+
+    async fn stamp(&self, _launch: &ResolvedLaunch) -> Option<String> {
+        Some(self.stamp.lock().unwrap().to_string())
     }
 }
 
@@ -177,6 +215,7 @@ impl ReadinessRefresh for FakeReadiness {
 #[derive(Default)]
 struct FakeSources {
     signed_in: Mutex<Vec<AgentInstanceId>>,
+    given_up: Mutex<Vec<AgentInstanceId>>,
     broken: AtomicBool,
 }
 
@@ -194,6 +233,12 @@ impl SignedIn for FakeSources {
             return Err("the database is locked".to_owned());
         }
         Ok(())
+    }
+
+    async fn given_up(&self, instance: &AgentInstanceId, still: StillGivenUp<'_>) {
+        if still() {
+            self.given_up.lock().unwrap().push(instance.clone());
+        }
     }
 }
 
@@ -219,6 +264,8 @@ impl CredentialsChanged for FakeCredentials {
 struct FakeAttempt {
     codes: Mutex<Vec<String>>,
     reject_codes: AtomicBool,
+    /// What a refused code is followed by.
+    renews: Mutex<Option<SignInInteraction>>,
     stored: AtomicBool,
     cancelled: AtomicBool,
     outcome: Mutex<Option<Result<AuthState, ()>>>,
@@ -264,6 +311,10 @@ impl LoginAttempt for FakeAttempt {
 
     fn stored(&self) -> bool {
         self.stored.load(Ordering::SeqCst)
+    }
+
+    fn renewed(&self) -> Option<SignInInteraction> {
+        self.renews.lock().unwrap().take()
     }
 }
 
@@ -357,6 +408,10 @@ struct Harness {
 }
 
 fn harness(resolver: FakeResolver) -> Harness {
+    harness_with(resolver, Duration::from_secs(60))
+}
+
+fn harness_with(resolver: FakeResolver, limit: Duration) -> Harness {
     let terminal = Arc::new(FakeTerminal::default());
     let recorder = Arc::new(Recorder::default());
     let sources = Arc::new(FakeSources::default());
@@ -368,8 +423,11 @@ fn harness(resolver: FakeResolver) -> Harness {
         listener: recorder.clone(),
         sources: sources.clone(),
         readiness: readiness.clone(),
+        check: readiness.clone(),
         credentials: credentials.clone(),
         terminal_cwd: PathBuf::from("/fixture/data"),
+        limit,
+        look_every: Duration::from_millis(10),
     });
     Harness {
         service,
@@ -426,6 +484,9 @@ fn device_code() -> SignInInteraction {
 fn use_terminal() -> Option<SignInInteraction> {
     Some(SignInInteraction::Terminal {
         command: "ignored: the backend builds the command".to_owned(),
+        url: None,
+        user_code: None,
+        asks: false,
     })
 }
 
@@ -506,7 +567,7 @@ async fn paste_code_flow_succeeds_and_runs_the_hooks_once() {
     assert_eq!(login.begins(), vec![(instance.clone(), false)]);
     assert_eq!(h.service.flow(&instance).unwrap().interaction, Some(paste_code()));
 
-    let flow = h.service.submit_code(&instance, "fixture-code").await.unwrap();
+    let flow = h.service.submit_code(&instance, None, "fixture-code").await.unwrap();
     assert_eq!(flow.phase, SignInPhase::Verifying);
     let attempt = login.attempt(0);
     assert_eq!(*attempt.codes.lock().unwrap(), vec!["fixture-code".to_owned()]);
@@ -546,7 +607,7 @@ async fn a_refused_code_waits_for_another() {
     until_phase(&h, &instance, SignInPhase::Waiting).await;
     login.attempt(0).reject_codes.store(true, Ordering::SeqCst);
 
-    let refused = h.service.submit_code(&instance, "wrong").await;
+    let refused = h.service.submit_code(&instance, None, "wrong").await;
     assert!(matches!(refused, Err(SignInError::Code(_))));
     let flow = h.service.flow(&instance).unwrap();
     assert_eq!(flow.phase, SignInPhase::Waiting);
@@ -554,7 +615,7 @@ async fn a_refused_code_waits_for_another() {
 
     // The CLI asks again: the next code goes through.
     login.attempt(0).reject_codes.store(false, Ordering::SeqCst);
-    let retried = h.service.submit_code(&instance, "right").await.unwrap();
+    let retried = h.service.submit_code(&instance, None, "right").await.unwrap();
     assert_eq!(retried.phase, SignInPhase::Verifying);
     assert_eq!(retried.error, None);
     assert_eq!(
@@ -575,8 +636,8 @@ async fn two_concurrent_codes_reach_the_attempt_once() {
     until_phase(&h, &instance, SignInPhase::Waiting).await;
 
     let (first, second) = tokio::join!(
-        h.service.submit_code(&instance, "code-one"),
-        h.service.submit_code(&instance, "code-two"),
+        h.service.submit_code(&instance, None, "code-one"),
+        h.service.submit_code(&instance, None, "code-two"),
     );
     let results = [first, second];
     let accepted = results.iter().filter(|result| result.is_ok()).count();
@@ -589,7 +650,7 @@ async fn two_concurrent_codes_reach_the_attempt_once() {
     assert_eq!(h.service.flow(&instance).unwrap().phase, SignInPhase::Verifying);
     // Still being checked: a third one is refused too.
     assert!(matches!(
-        h.service.submit_code(&instance, "code-three").await,
+        h.service.submit_code(&instance, None, "code-three").await,
         Err(SignInError::CodeInFlight(_))
     ));
 }
@@ -662,7 +723,7 @@ async fn cancel_cancels_the_attempt() {
 
     h.service.start(instance.clone(), None, LOCAL).await.unwrap();
     until_phase(&h, &instance, SignInPhase::Waiting).await;
-    h.service.cancel(&instance);
+    h.service.cancel(&instance, None);
     until_phase(&h, &instance, SignInPhase::Cancelled).await;
     until("the readiness refresh", || !h.readiness.calls().is_empty()).await;
     settle().await;
@@ -672,7 +733,7 @@ async fn cancel_cancels_the_attempt() {
     assert!(h.credentials.changed().is_empty());
     // A finished flow takes no code.
     assert!(matches!(
-        h.service.submit_code(&instance, "late").await,
+        h.service.submit_code(&instance, None, "late").await,
         Err(SignInError::NotRunning(_))
     ));
 }
@@ -843,7 +904,7 @@ async fn an_exclusive_kind_signs_in_with_codes_side_by_side() {
     assert_eq!(h.service.flow(&first).unwrap().phase, SignInPhase::Waiting);
 
     // Nor does one with the browser here end one with a code.
-    h.service.cancel(&second);
+    h.service.cancel(&second, None);
     until_phase(&h, &second, SignInPhase::Cancelled).await;
     h.service.start(second.clone(), None, LOCAL).await.unwrap();
     until_phase(&h, &second, SignInPhase::Waiting).await;
@@ -944,15 +1005,15 @@ async fn a_browser_offered_to_a_remote_client_is_refused() {
 }
 
 #[tokio::test]
-async fn an_unresolvable_instance_is_an_error_and_leaves_no_flow() {
+async fn an_unresolvable_instance_is_an_error_and_a_flow_that_failed() {
     let h = harness(FakeResolver::default());
     let instance = id("claude_code@gone");
     let started = h.service.start(instance.clone(), None, LOCAL).await;
     assert!(matches!(started, Err(SignInError::Resolve(_))));
-    assert!(h.service.flow(&instance).is_none());
-    assert!(h.recorder.all().is_empty());
+    // Kept as any that failed, so that a login being added isn't forgotten.
+    assert_eq!(h.service.flow(&instance).unwrap().phase, SignInPhase::Failed);
     assert!(matches!(
-        h.service.submit_code(&instance, "x").await,
+        h.service.submit_code(&instance, None, "x").await,
         Err(SignInError::NotRunning(_))
     ));
 }
@@ -998,8 +1059,11 @@ async fn the_terminal_fallback_runs_the_catalog_login_under_the_launch() {
     assert_eq!(command.env_remove, vec!["FIXTURE_API_KEY".to_owned()]);
     assert_eq!(command.cwd, PathBuf::from("/fixture/data"));
 
-    let Some(SignInInteraction::Terminal { command: shown }) =
-        h.service.flow(&instance).unwrap().interaction
+    let Some(SignInInteraction::Terminal {
+        command: shown,
+        asks: true,
+        ..
+    }) = h.service.flow(&instance).unwrap().interaction
     else {
         panic!("a terminal interaction");
     };
@@ -1240,11 +1304,11 @@ async fn cancelling_a_terminal_sign_in_closes_the_terminal() {
     until_phase(&h, &instance, SignInPhase::Waiting).await;
     // A terminal flow takes no code.
     assert!(matches!(
-        h.service.submit_code(&instance, "x").await,
+        h.service.submit_code(&instance, None, "x").await,
         Err(SignInError::NoCode(_))
     ));
     let closed_before = h.terminal.closed.lock().unwrap().len();
-    h.service.cancel(&instance);
+    h.service.cancel(&instance, None);
     until_phase(&h, &instance, SignInPhase::Cancelled).await;
     let closed = h.terminal.closed.lock().unwrap().clone();
     assert_eq!(closed.len(), closed_before + 1);
@@ -1290,6 +1354,218 @@ async fn asking_for_the_terminal_skips_the_in_app_login() {
     let command = &spawned[0];
     assert_eq!(command.program, PathBuf::from("/fixture/bin/agent"));
     assert_eq!(command.args, ["auth", "login"]);
+}
+
+/// A login that comes to be there ends the sign-in though the command runs on,
+/// once its files are written.
+#[tokio::test]
+async fn a_login_that_comes_ends_a_command_that_runs_on() {
+    let instance = id("gemini@work");
+    let h = harness(FakeResolver::default().with(launch("gemini@work", "gemini:work")));
+    *h.readiness.state.lock().unwrap() = AuthState::SignedOut;
+    h.service.start(instance.clone(), None, LOCAL).await.unwrap();
+    until_phase(&h, &instance, SignInPhase::Waiting).await;
+    assert!(!h.service.flow(&instance).unwrap().can_confirm, "Codeg sees it come");
+    // Half written.
+    h.readiness.holds(AuthState::Unknown, None);
+    settle().await;
+    assert_eq!(h.service.flow(&instance).unwrap().phase, SignInPhase::Waiting);
+    h.readiness.holds(AuthState::SignedIn, None);
+    until_phase(&h, &instance, SignInPhase::Succeeded).await;
+    assert_eq!(h.sources.signed_in(), vec![instance]);
+    assert_eq!(h.terminal.closed.lock().unwrap().len(), 2, "before it, and at its end");
+    until("the look after it", || h.readiness.anew() == [true]).await;
+}
+
+/// A session in the same folder writes its token again: no sign-in. Another
+/// account is one, and else the user says it.
+#[tokio::test]
+async fn a_token_written_again_is_no_sign_in() {
+    let instance = id("gemini@work");
+    let start = || async {
+        let h = harness(FakeResolver::default().with(launch("gemini@work", "gemini:work")));
+        h.readiness.holds(AuthState::SignedIn, Some("me"));
+        h.service.start(instance.clone(), None, LOCAL).await.unwrap();
+        until_phase(&h, &instance, SignInPhase::Waiting).await;
+        h.readiness.holds(AuthState::SignedIn, Some("me"));
+        settle().await;
+        let flow = h.service.flow(&instance).unwrap();
+        assert_eq!(flow.phase, SignInPhase::Waiting);
+        assert!(flow.can_confirm);
+        (h, flow.id)
+    };
+    let (h, _) = start().await;
+    h.readiness.holds(AuthState::SignedIn, Some("somebody else"));
+    until_phase(&h, &instance, SignInPhase::Succeeded).await;
+
+    // It couldn't be read when it began: it may have been there.
+    let h = harness(FakeResolver::default().with(launch("gemini@work", "gemini:work")));
+    h.readiness.holds(AuthState::Unknown, None);
+    h.service.start(instance.clone(), None, LOCAL).await.unwrap();
+    until_phase(&h, &instance, SignInPhase::Waiting).await;
+    h.readiness.holds(AuthState::SignedIn, Some("me"));
+    settle().await;
+    assert_eq!(h.service.flow(&instance).unwrap().phase, SignInPhase::Waiting);
+
+    let (h, flow) = start().await;
+    let other = h.service.confirm(&instance, Some(flow + 1)).await;
+    assert!(matches!(other, Err(SignInError::NotRunning(_))), "{other:?}");
+    h.service.confirm(&instance, Some(flow)).await.unwrap();
+    until_phase(&h, &instance, SignInPhase::Succeeded).await;
+    until("the credentials hook", || !h.credentials.changed().is_empty()).await;
+}
+
+/// Leaving the whole agent says nothing about a login.
+#[tokio::test]
+async fn an_agent_that_is_left_did_not_sign_in_by_that() {
+    let instance = id("gemini@work");
+    let left = |state: AuthState| {
+        let instance = instance.clone();
+        async move {
+            let h = harness(FakeResolver::default().with(launch("gemini@work", "gemini:work")));
+            *h.readiness.state.lock().unwrap() = state;
+            h.service.start(instance.clone(), None, LOCAL).await.unwrap();
+            until_phase(&h, &instance, SignInPhase::Waiting).await;
+            h.terminal.exit_with(TerminalExit::Exited(Some(0)));
+            until_phase(&h, &instance, SignInPhase::Failed).await;
+            h
+        }
+    };
+    let h = left(AuthState::SignedOut).await;
+    let flow = h.service.flow(&instance).unwrap();
+    assert_eq!(flow.failure, Some(SignInFailure::StillSignedOut));
+    assert!(!flow.can_confirm);
+    until("the look after it", || h.readiness.anew() == [false]).await;
+
+    // Let go of in another window: nobody says any more that it is done.
+    let h = left(AuthState::Unknown).await;
+    let flow = h.service.flow(&instance).unwrap();
+    h.service.cancel(&instance, Some(flow.id));
+    assert_eq!(h.service.flow(&instance).unwrap().phase, SignInPhase::Cancelled);
+    let late = h.service.confirm(&instance, Some(flow.id)).await;
+    assert!(matches!(late, Err(SignInError::NotRunning(_))), "{late:?}");
+    assert!(h.sources.signed_in().is_empty());
+
+    let h = left(AuthState::Unknown).await;
+    let flow = h.service.flow(&instance).unwrap();
+    assert_eq!(flow.failure, Some(SignInFailure::CannotTell));
+    assert!(h.sources.signed_in().is_empty());
+    let done = h.service.confirm(&instance, Some(flow.id)).await.unwrap();
+    assert_eq!(done.phase, SignInPhase::Succeeded);
+    assert_eq!(done.failure, None);
+    assert_eq!(h.sources.signed_in(), vec![instance.clone()]);
+    assert_eq!(h.credentials.changed().len(), 1);
+    assert_eq!(h.readiness.anew().last(), Some(&true));
+}
+
+/// Nobody is there to finish it: it ends, and nothing is left of a login that
+/// was being added; one that failed is kept as long to be tried again.
+#[tokio::test]
+async fn a_sign_in_ends_by_itself_after_a_while() {
+    let instance = id("pi@work");
+    let limit = Duration::from_millis(150);
+    let h = harness_with(FakeResolver::default().with(pi_launch()), limit);
+    h.service.start(instance.clone(), None, LOCAL).await.unwrap();
+    until_phase(&h, &instance, SignInPhase::Failed).await;
+    let flow = h.service.flow(&instance).unwrap();
+    assert_eq!(flow.failure, Some(SignInFailure::TimedOut));
+    until("it is given up", || h.sources.given_up.lock().unwrap().len() == 1).await;
+    assert_eq!(h.terminal.closed.lock().unwrap().len(), 2);
+
+    let h = harness_with(FakeResolver::default().with(pi_launch()), limit);
+    h.terminal.exit_with(TerminalExit::Exited(Some(1)));
+    h.service.start(instance.clone(), None, LOCAL).await.unwrap();
+    until_phase(&h, &instance, SignInPhase::Failed).await;
+    assert!(h.sources.given_up.lock().unwrap().is_empty());
+    until("it is given up", || h.sources.given_up.lock().unwrap().len() == 1).await;
+}
+
+/// A page from before does nothing to the sign-in that goes on now.
+#[tokio::test]
+async fn an_older_page_does_nothing_to_a_newer_sign_in() {
+    let instance = id("claude_code@work");
+    let h = harness(FakeResolver::default().with(launch("claude_code@work", "claude:work")));
+    h.service.register(AgentType::ClaudeCode, FakeLogin::offering(paste_code()));
+    let first = h.service.start(instance.clone(), None, LOCAL).await.unwrap();
+    until_phase(&h, &instance, SignInPhase::Waiting).await;
+    h.service.cancel(&instance, Some(first.id));
+    until_phase(&h, &instance, SignInPhase::Cancelled).await;
+    assert_eq!(*h.sources.given_up.lock().unwrap(), vec![instance.clone()]);
+
+    let second = h.service.start(instance.clone(), None, LOCAL).await.unwrap();
+    assert!(second.id > first.id);
+    until_phase(&h, &instance, SignInPhase::Waiting).await;
+    h.service.cancel(&instance, Some(first.id));
+    let late = h.service.submit_code(&instance, Some(first.id), "code").await;
+    assert!(matches!(late, Err(SignInError::NotRunning(_))), "{late:?}");
+    settle().await;
+    assert_eq!(h.service.flow(&instance).unwrap().phase, SignInPhase::Waiting);
+}
+
+/// A code goes with its link: a refused one brings the next link.
+#[tokio::test]
+async fn a_refused_code_can_come_with_another_link() {
+    let instance = id("antigravity@work");
+    let h = harness(FakeResolver::default().with(launch("antigravity@work", "agy:work")));
+    let login = FakeLogin::offering(paste_code());
+    h.service.register(AgentType::Antigravity, login.clone());
+    h.service.start(instance.clone(), None, LOCAL).await.unwrap();
+    until_phase(&h, &instance, SignInPhase::Waiting).await;
+    let next = SignInInteraction::PasteCode {
+        url: "https://example.invalid/next".to_owned(),
+    };
+    let attempt = login.attempt(0);
+    attempt.reject_codes.store(true, Ordering::SeqCst);
+    *attempt.renews.lock().unwrap() = Some(next.clone());
+    h.service.submit_code(&instance, None, "wrong").await.unwrap_err();
+    let flow = h.service.flow(&instance).unwrap();
+    assert_eq!((flow.phase, flow.interaction), (SignInPhase::Waiting, Some(next.clone())));
+    // Nothing new: what is shown stands.
+    h.service.submit_code(&instance, None, "wrong").await.unwrap_err();
+    assert_eq!(h.service.flow(&instance).unwrap().interaction, Some(next));
+}
+
+/// The link and the code of the terminal are shown beside it.
+#[tokio::test]
+async fn what_the_terminal_shows_goes_into_the_flow() {
+    let instance = id("copilot@work");
+    let h = harness(FakeResolver::default().with(launch("copilot@work", "copilot:work")));
+    h.service.start(instance.clone(), None, LOCAL).await.unwrap();
+    until_phase(&h, &instance, SignInPhase::Waiting).await;
+    *h.terminal.shows.lock().unwrap() =
+        "To authenticate, visit https://github.com/login/device and enter code AB12-CD34.\r\n"
+            .to_owned();
+    let shown = || match h.service.flow(&instance).unwrap().interaction {
+        Some(SignInInteraction::Terminal { url, user_code, .. }) => url.zip(user_code),
+        _ => None,
+    };
+    until("the link and the code", || shown().is_some()).await;
+    let (url, code) = shown().unwrap();
+    assert_eq!(url, "https://github.com/login/device");
+    assert_eq!(code, "AB12-CD34");
+}
+
+/// One that waits for another says for whose, and which it ends says so too.
+#[tokio::test]
+async fn a_waiting_sign_in_says_whose_it_waits_for() {
+    let (one, two) = (id("claude_code@one"), id("claude_code@two"));
+    let resolver = FakeResolver::default()
+        .with(launch("claude_code@one", "claude:shared"))
+        .with(launch("claude_code@two", "claude:shared"));
+    let h = harness(resolver);
+    h.service.register(AgentType::ClaudeCode, FakeLogin::offering(paste_code()));
+    h.service.start(one.clone(), None, LOCAL).await.unwrap();
+    until_phase(&h, &one, SignInPhase::Waiting).await;
+    h.service.start(two.clone(), None, LOCAL).await.unwrap();
+    let waits_for = || h.service.flow(&two).unwrap().waiting_for;
+    until("it says so", || {
+        let first = h.service.flow(&one).unwrap();
+        waits_for().is_some_and(|other| (other.instance, other.id) == (one.clone(), first.id))
+    })
+    .await;
+    h.service.cancel(&one, None);
+    until_phase(&h, &two, SignInPhase::Waiting).await;
+    assert_eq!(waits_for(), None);
 }
 
 // ─── The command itself ──────────────────────────────────────────────────
@@ -1384,10 +1660,17 @@ fn an_added_antigravity_login_signs_in_to_its_own_folder() {
     );
     assert!(added.env_set.is_empty());
     assert_eq!(added.env_remove, ["FIXTURE_API_KEY", "GEMINI_HOME"]);
-    // The user's own folder, wherever it is: as in a terminal of theirs.
-    let own = sign_in("antigravity");
-    assert_eq!(own.args, ["login", "--no-browser"]);
-    assert!(own.env_set.contains_key("GEMINI_HOME"));
+    // The user's own folder, moved: `agy login` would go to `~/.gemini`.
+    let moved = sign_in("antigravity");
+    assert_eq!(moved.args, added.args);
+    assert!(!moved.env_set.contains_key("GEMINI_HOME"));
+    let mut usual = launch("antigravity", "antigravity");
+    usual.env_set.clear();
+    usual.env_remove.push("GEMINI_HOME".to_owned());
+    let record = catalog::record(AgentType::Antigravity).expect("antigravity's record");
+    let cwd = PathBuf::from("/fixture/data");
+    let usual = SignInCommand::for_launch(record, &usual, true, cwd).expect("it signs in");
+    assert_eq!(usual.args, ["login", "--no-browser"]);
 }
 
 /// An agent that is a script of its app (ZCode).

@@ -295,7 +295,7 @@ fn the_handshake_signs_in_with_the_advertised_method_it_was_seeded_with() {
         Antigravity.handshake_auth(&state, &["gemini-api-key", "oauth-personal"]),
         Some(HandshakeAuth {
             method_id: "oauth-personal".to_string(),
-            timeout: Duration::from_secs(crate::acp::antigravity_login::LOGIN_EXPIRES_SECS),
+            timeout: ANTIGRAVITY_HANDSHAKE_GOOGLE_TIMEOUT,
             required: true,
         }),
         "Google sign-in may run the browser flow, and must not fall through"

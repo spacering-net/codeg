@@ -53,7 +53,8 @@ use futures::FutureExt;
 use tokio::sync::OwnedMutexGuard;
 
 use super::transport::{CodexTransport, Gone, Handshake, RequestError, TransportConfig};
-use super::types::InitializeParams;
+use super::types::{AccountLoginStart, InitializeParams, LoginAccountParams};
+use crate::agents::resolver::codex_built_in_key;
 use crate::driver::process::LaunchSpec;
 use crate::usage_limits::sources::codex::AuthFile;
 
@@ -552,6 +553,8 @@ pub enum PoolError {
     Handshake(#[source] RequestError),
     #[error("codex app-server did not answer initialize within {0:?}")]
     HandshakeTimeout(Duration),
+    #[error("codex app-server did not take the model provider's key: {0}")]
+    Key(#[source] RequestError),
     #[error("the codex app-server that stopped responding is still running, so no new one starts")]
     StillRunning,
 }
@@ -600,6 +603,8 @@ struct PoolState {
     /// Processes that were to be replaced and weren't seen to go. No new one
     /// starts for their key before they are.
     lingering: HashMap<PoolKey, Gone>,
+    /// Processes that were told to end, and their home, until they are gone.
+    ending: Vec<(PathBuf, Gone)>,
 }
 
 struct Slot {
@@ -685,7 +690,7 @@ impl CodexPool {
             }
         };
         if let Some(stale) = stale {
-            stale.transport.close();
+            inner.close(&stale.key.codex_home, &stale.transport);
         }
         let server = inner.start(&plan, epoch, mtime, login).await?;
         Ok(inner.insert(server, plan.connection_env, true))
@@ -714,9 +719,51 @@ impl CodexPool {
             );
         }
         if let Some(server) = idle {
-            server.transport.close();
+            self.inner.close(&key.codex_home, &server.transport);
         }
         drained
+    }
+
+    /// End every process that runs in `home`, whoever holds it, and wait until
+    /// they are gone. The one that is just starting there, too.
+    pub async fn end_in(&self, home: &Path) {
+        let keys: Vec<PoolKey> = {
+            let locks = self.inner.start_locks.lock();
+            let locks = locks.unwrap_or_else(PoisonError::into_inner);
+            let there = locks.keys().filter(|key| key.codex_home() == Some(home));
+            there.cloned().collect()
+        };
+        // Held until all are gone: none starts there meanwhile.
+        let mut starting = Vec::new();
+        for key in keys {
+            starting.push(self.inner.start_lock(&key).lock_owned().await);
+            let servers: Vec<Arc<Server>> = {
+                let mut state = self.inner.lock();
+                let on_it = state.slots.values().filter(|slot| slot.server.key == key);
+                let servers: Vec<_> = on_it.map(|slot| slot.server.clone()).collect();
+                for server in &servers {
+                    take_out(&mut state, server);
+                }
+                servers
+            };
+            for server in servers {
+                self.inner.close(&key.codex_home, &server.transport);
+            }
+        }
+        // Those that were told so before, too.
+        let ends: Vec<Gone> = {
+            let state = self.inner.lock();
+            let there = state.ending.iter().filter(|(at, _)| at == home);
+            there.map(|(_, gone)| gone.clone()).collect()
+        };
+        let gone = tokio::time::timeout(END_WAIT, futures::future::join_all(ends)).await;
+        if !gone.is_ok_and(|gone| gone.into_iter().all(|gone| gone)) {
+            tracing::warn!(
+                target: "codeg_lib::drivers::codex::pool",
+                "[codex] an app-server in {} isn't seen to end",
+                home.display()
+            );
+        }
     }
 
     /// Close the live processes no lease holds.
@@ -734,7 +781,7 @@ impl CodexPool {
                 .collect()
         };
         for server in idle {
-            server.transport.close();
+            self.inner.close(&server.key.codex_home, &server.transport);
         }
     }
 
@@ -842,14 +889,30 @@ impl PoolInner {
         let handshake = match handshake {
             Ok(Ok(handshake)) => handshake,
             Ok(Err(error)) => {
-                transport.close();
+                self.close(&plan.key.codex_home, &transport);
                 return Err(PoolError::Handshake(error));
             }
             Err(_) => {
-                transport.close();
+                self.close(&plan.key.codex_home, &transport);
                 return Err(PoolError::HandshakeTimeout(timeout));
             }
         };
+        if let Some(key) = codex_built_in_key(&plan.key.config, &plan.key.env_set) {
+            // Kept in memory (`cli_auth_credentials_store`).
+            let params = LoginAccountParams::ApiKey {
+                api_key: key.to_owned(),
+            };
+            let signed_in = transport.call::<AccountLoginStart>(&params);
+            let refused = match tokio::time::timeout(timeout, signed_in).await {
+                Ok(Ok(_)) => None,
+                Ok(Err(error)) => Some(PoolError::Key(error)),
+                Err(_) => Some(PoolError::HandshakeTimeout(timeout)),
+            };
+            if let Some(error) = refused {
+                self.close(&plan.key.codex_home, &transport);
+                return Err(error);
+            }
+        }
         let generation = Generation {
             id: self.next_id.fetch_add(1, Ordering::Relaxed),
             program: plan.key.program.clone(),
@@ -918,6 +981,7 @@ impl PoolInner {
     /// End `server`, which nobody gets a lease on any more, and wait until it
     /// is gone. `_starting` is its key's start lock, held as long.
     async fn end(&self, server: &Server, _starting: OwnedMutexGuard<()>) -> Result<(), PoolError> {
+        self.close(&server.key.codex_home, &server.transport);
         let gone = server.transport.end();
         if let Ok(true) = tokio::time::timeout(END_WAIT, gone.clone()).await {
             return Ok(());
@@ -958,7 +1022,7 @@ impl PoolInner {
             replaced
         };
         if let Some(replaced) = replaced {
-            replaced.transport.close();
+            self.close(&replaced.key.codex_home, &replaced.transport);
         }
         self.watch(&server);
         ServerLease {
@@ -966,6 +1030,16 @@ impl PoolInner {
             server,
             connection_env,
             reserved: None,
+        }
+    }
+
+    /// Tell a process in `home` to end, and keep in mind that it does.
+    fn close(&self, home: &Option<PathBuf>, transport: &CodexTransport) {
+        let gone = transport.end();
+        let mut state = self.lock();
+        state.ending.retain(|(_, gone)| gone.clone().now_or_never().is_none());
+        if let Some(home) = home {
+            state.ending.push((home.clone(), gone));
         }
     }
 
@@ -984,7 +1058,7 @@ impl PoolInner {
             }
         };
         if let Some(server) = closing {
-            server.transport.close();
+            self.close(&server.key.codex_home, &server.transport);
         }
     }
 }
@@ -1542,6 +1616,41 @@ mod tests {
         CodexPool::with_spawner(PoolConfig::default(), spawner)
     }
 
+    /// A model provider in the place of Codex's built-in one: its key is Codex's login
+    /// before anybody gets the server, and nowhere but there.
+    #[tokio::test]
+    async fn a_key_for_the_built_in_provider_is_handed_over_first() {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let takes = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let (seen, ok) = (asked.clone(), takes.clone());
+        let pool = scripted(move |_, fake, frame| {
+            seen.lock().unwrap().push((frame["method"].clone(), frame["params"].clone()));
+            if ok.load(Ordering::Relaxed) {
+                fake.respond(frame, json!({"type": "apiKey"}));
+            } else {
+                fake.respond_error(frame, -32600, "API key login is disabled");
+            }
+        });
+        let mut launch = with_args(
+            launch("/fixture/h1", None),
+            &["-c", r#"model_provider="openai""#, "-c", r#"openai_base_url="https://gw.example/v1""#],
+        );
+        drop(pool.acquire(&launch).await.expect("a login's or the user's own: nothing to do"));
+        assert!(asked.lock().unwrap().is_empty());
+
+        let key = crate::agents::resolver::CODEX_PROVIDER_KEY_VAR;
+        launch.env_set.insert(key.to_owned(), "sk-gw".to_owned());
+        drop(pool.acquire(&launch).await.expect("a lease"));
+        let login = json!({"type": "apiKey", "apiKey": "sk-gw"});
+        assert_eq!(*asked.lock().unwrap(), [(json!("account/login/start"), login)]);
+
+        takes.store(false, Ordering::Relaxed);
+        pool.close_idle();
+        let refused = pool.acquire(&launch).await.expect_err("it isn't signed in");
+        assert!(matches!(refused, PoolError::Key(_)), "{refused}");
+        assert!(!refused.to_string().contains("sk-gw"));
+    }
+
     async fn lease(pool: &CodexPool) -> ServerLease {
         pool.acquire(&launch("/fixture/h1", None))
             .await
@@ -1614,6 +1723,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_folder_that_goes_is_left_by_every_process() {
+        let (pool, spawner) = pool(PoolMode::Shared);
+        let idle = lease(&pool).await;
+        let (key, transport) = (idle.key().clone(), idle.transport().clone());
+        drop(idle);
+        // Without a lease it stays, for the next one.
+        assert!(!transport.is_closed());
+        pool.end_in(Path::new("/nowhere/else")).await;
+        assert!(!transport.is_closed());
+
+        pool.end_in(key.codex_home().expect("a home")).await;
+        assert!(transport.is_closed());
+        assert_eq!(pool.live_generation(&key), None);
+
+        // Held or not.
+        let held = lease(&pool).await;
+        assert_eq!(spawner.spawned().len(), 2);
+        pool.end_in(key.codex_home().expect("a home")).await;
+        assert!(held.transport().is_closed());
+    }
+
+    #[tokio::test]
     async fn a_lease_taken_at_the_deadline_is_not_killed() {
         let (pool, _spawner) = pool(PoolMode::Shared);
         let mut stopping = lease(&pool).await;
@@ -1672,6 +1803,24 @@ mod tests {
         spawner.let_go.notify_one();
         let next = next.await.expect("a new server");
         assert_ne!(next.generation().id, old.generation().id);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_folder_that_goes_waits_for_one_that_was_told_to_end_before() {
+        let spawner = Arc::new(Stubborn::default());
+        let pool = CodexPool::with_spawner(PoolConfig::default(), spawner.clone());
+        let idle = lease(&pool).await;
+        let home = idle.key().codex_home().expect("a home").to_owned();
+        drop(idle);
+        pool.close_idle();
+        let left = {
+            let pool = pool.clone();
+            tokio::spawn(async move { pool.end_in(&home).await })
+        };
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert!(!left.is_finished());
+        spawner.let_go.notify_one();
+        left.await.expect("left");
     }
 
     #[tokio::test(start_paused = true)]

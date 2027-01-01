@@ -4199,6 +4199,9 @@
           "viaChatChannel": "por um canal de chat",
           "byPolicy": "pela política de permissões da execução",
           "byAssistant": "respondido por um assistente por você",
+          "byExtension": "respondido por uma extensão",
+          "autoApproved": "aprovado automaticamente",
+          "autoRejected": "recusado pela revisão automática",
           "unattended": "ninguém respondeu, recusado",
           "afterWaiting": "recusado automaticamente após 10 minutos",
           "likeParent": "aprovado automaticamente, como na sessão que o iniciou"
@@ -15315,38 +15318,34 @@
     "waiting": "Aguardando o login…",
     "verifying": "Verificando seu login…",
     "browser": {
-      "title": "Continue no navegador",
-      "body": "O Codeg abriu seu navegador. Conclua o login lá; esta janela se atualiza sozinha.",
-      "fallback": "O navegador não abriu? Use este link:",
-      "bodyWeb": "A página de login abre em uma nova aba. Quando você terminar lá, esta janela se atualiza sozinha.",
-      "open": "Abrir a página de login"
+      "body": "Conclua o login no navegador.",
+      "elsewhere": "Este login está aberto no navegador do computador em que o Codeg é executado. Conclua por lá ou entre com um código.",
+      "reopen": "Abrir a página de novo"
     },
     "deviceCode": {
-      "title": "Digite este código",
-      "body": "Abra a página abaixo em qualquer dispositivo, entre e digite este código quando for pedido.",
-      "copy": "Copiar código",
+      "body": "Abra a página em qualquer dispositivo, entre e digite este código.",
       "copied": "Código copiado",
-      "codexHint": "Na primeira vez, ative a entrada com código de dispositivo nas configurações de segurança do ChatGPT."
+      "codexHint": "Na primeira vez, ative a entrada com código de dispositivo nas configurações de segurança do ChatGPT.",
+      "copyAndOpen": "Copiar o código e abrir a página"
     },
     "pasteCode": {
-      "title": "Cole o código",
-      "body": "Abra a página abaixo em qualquer dispositivo e entre; depois cole aqui o código que ela mostrar.",
+      "body": "Entre nessa página em qualquer dispositivo e cole aqui o código ou o endereço final.",
       "label": "Código de login",
       "placeholder": "Cole o código",
-      "submit": "Continuar"
+      "submit": "Continuar",
+      "paste": "Colar"
     },
     "terminal": {
-      "title": "Entre pelo terminal",
-      "body": "Siga os passos no terminal abaixo. O Codeg verifica seu login quando eles terminarem.",
-      "done": "Terminei",
-      "checking": "Verificando seu login…",
-      "notYet": "O Codeg ainda não detectou um login. Conclua os passos no terminal e tente de novo.",
-      "cantTell": "O Codeg não consegue verificar o login deste agente. Se você concluiu os passos, pode fechar esta janela.",
-      "checkFailed": "Não foi possível verificar o login: {error}"
+      "body": "Siga os passos no terminal abaixo.",
+      "done": "Já entrei",
+      "starting": "Iniciando o comando de login…",
+      "show": "Ver o terminal"
     },
     "ownCommand": {
       "title": "Entre com o comando do próprio {agent}",
-      "body": "O Codeg não pode entrar no {agent} por você. Faça isso em um terminal no computador que executa o Codeg. Se o {agent} aceitar uma chave de API, você também pode adicioná-la em Definições → Agentes → {agent} → Avançado → Variáveis de ambiente."
+      "body": "O Codeg não pode entrar no {agent} por você. Faça isso em um terminal no computador que executa o Codeg. Se o {agent} aceitar uma chave de API, você também pode adicioná-la em Definições → Agentes → {agent} → Avançado → Variáveis de ambiente.",
+      "notYet": "Ainda aparece como desconectado. Conclua o login e tente de novo.",
+      "checkFailed": "Não foi possível verificar o login: {error}"
     },
     "unknown": {
       "title": "Este login não pode ser exibido aqui",
@@ -15355,16 +15354,22 @@
     "useTerminal": "Usar um terminal",
     "succeeded": {
       "title": "Login concluído",
-      "body": "Você entrou em {agent}. Pode fechar esta janela."
+      "body": "Você entrou em {agent}. Pode fechar esta janela.",
+      "as": "Conectado como {account}",
+      "changed": "Antes era {before} e agora é {now}."
     },
     "failed": {
       "title": "O login não foi concluído",
       "noDetail": "O agente não informou o motivo. Tente novamente.",
-      "still_signed_out": "{agent} ainda aparece sem login. Tente novamente.",
-      "command_failed": "O comando de login terminou com um erro. Tente novamente.",
+      "still_signed_out": "{agent} ainda aparece desconectado: talvez nenhuma conta tenha sido escolhida ou o login foi interrompido.",
+      "command_failed": "O comando de login terminou com erro. A mensagem está no terminal abaixo.",
       "no_sign_in": "O Codeg não consegue fazer login no {agent}. Use as ferramentas do próprio agente.",
       "needs_local_browser": "Este login precisa de um navegador no computador em que o Codeg está em execução. Faça login no {agent} por lá.",
-      "not_installed": "O Codeg não encontrou uma versão do {agent} que possa executar. Instale-o ou atualize-o nas configurações de agentes e tente novamente."
+      "not_installed": "O Codeg não encontrou uma versão do {agent} que possa executar. Instale-o ou atualize-o nas configurações de agentes e tente novamente.",
+      "cannotTellTitle": "Você entrou?",
+      "cannot_tell": "{agent} terminou sem dizer se você entrou. Se entrou, confirme aqui.",
+      "timed_out": "Não foi concluído em 15 minutos e por isso foi encerrado.",
+      "own_folder_only": "Esta conta só pode entrar na pasta própria do {agent} (~/.gemini), não em uma pasta separada."
     },
     "cancelled": {
       "title": "Login cancelado",
@@ -15372,12 +15377,28 @@
     },
     "done": "Concluir",
     "close": "Fechar",
-    "cancel": "Cancelar",
+    "cancel": "Cancelar login",
     "tryAgain": "Tentar novamente",
     "useCode": "Usar um código",
     "errors": {
       "codeRefused": "O código não foi aceito: {reason}",
       "notRunning": "Este login não está mais em andamento. Comece de novo."
+    },
+    "openPage": "Abrir a página de login",
+    "openPageBody": "Abra esta página em qualquer dispositivo e conclua o login por lá.",
+    "copyLink": "Copiar link",
+    "linkCopied": "Link copiado",
+    "goesOn": "Você pode fechar esta janela: o login continua e você será avisado quando terminar.",
+    "otherWays": "Não consegue entrar?",
+    "turnOn": "Ativar e continuar",
+    "install": "Instalar ou atualizar",
+    "signInAgain": "Entrar novamente",
+    "waitingFor": "Aguardando o login de “{name}” terminar…",
+    "cancelOther": "Cancelar aquele",
+    "notice": {
+      "done": "“{name}” está conectado",
+      "question": "Pode ser usado automaticamente quando o outro não estiver disponível?",
+      "yes": "Sim"
     }
   },
   "WorkspaceTrust": {
@@ -15616,6 +15637,7 @@
       "shared_folder_repaired": "Pasta compartilhada reparada: {moved}",
       "request_declined": "{agent} pediu algo que esta versão do Codeg não suporta ({name}), então o pedido foi recusado. Atualizar o Codeg pode ajudar.",
       "not_switched": "Não foi possível trocar para {name}; a conversa continua na conexão anterior: {error}",
+      "not_kept_whole": "Não foi possível manter a conversa inteira: {name} continua só com o mais recente.",
       "history_unreadable": "Parte desta conversa não pode mais ser lida nos arquivos do agente."
     },
     "segmentBoundary": {
@@ -15623,7 +15645,7 @@
       "switched": "{why}; trocou para <to>{name}</to>",
       "wentBack": "<to>{name}</to> voltou a funcionar; a conversa voltou para lá",
       "sourceChanged": "<to>{name}</to> agora usa outra conta ou outro provedor",
-      "historyRefused": "<to>{name}</to> não conseguiu ler a sessão anterior",
+      "historyRefused": "<to>{name}</to> não conseguiu ler a sessão anterior e continua em uma nova",
       "billing": " ({billing})",
       "out": {
         "five_hour": "{name} atingiu o limite de 5 horas",
@@ -15885,7 +15907,7 @@
       "used_up_until": "Esgotada, redefine às {time}",
       "needs_repair": "A pasta compartilhada precisa de reparo",
       "checking": "Verificando…",
-      "unknown": "Não foi possível confirmar o login",
+      "unknown": "Login verificado ao usar",
       "no_address": "O provedor não tem nenhum endereço que este agente possa usar",
       "key_refused": "Chave não aceita",
       "no_balance": "Sem saldo",
@@ -15925,7 +15947,8 @@
       "inTerminal": "Compartilhada com o terminal",
       "autoUse": "Usar automaticamente",
       "autoUseHint": "Desativado: só é usada quando você a escolhe",
-      "autoUseOne": "Usar {name} automaticamente"
+      "autoUseOne": "Usar {name} automaticamente",
+      "defaultFolder": "padrão"
     },
     "actions": {
       "repair": "Reparar",
@@ -16041,16 +16064,24 @@
       "add": "Adicionar"
     },
     "login": {
-      "inBrowser": "Você termina de entrar no navegador. No celular ou em outro computador, recebe um link e um código.",
-      "inTerminal": "Um terminal abre aqui com o login já em andamento.",
-      "nothingLeft": "Se fechar antes de terminar, nada fica para trás.",
-      "advanced": "Opções avançadas",
-      "history": "Histórico de conversas",
-      "historyOwn": "Próprio",
-      "historyShared": "Compartilhado com {name}",
-      "folder": "Pasta",
-      "folderPlaceholder": "Deixe vazio para uma nova pasta",
-      "signIn": "Entrar"
+      "folder": "Pasta de configuração",
+      "folderPlaceholder": "Caminho completo da pasta",
+      "signIn": "Entrar",
+      "starting": "Iniciando o login…",
+      "change": "Alterar",
+      "placeDefault": "A pasta padrão",
+      "placeDefaultHint": "O terminal também entrará nesta conta",
+      "placeMade": "Uma pasta nova",
+      "placeMadeHint": "Com configurações e histórico próprios",
+      "placeChosen": "Outra pasta…",
+      "placeShared": "Com o histórico de “{name}”",
+      "placeSharedHint": "As conversas continuam sem interrupção entre os dois",
+      "takenBy": "A pasta padrão já tem {account}",
+      "takenByLogin": "A pasta padrão já tem um login",
+      "takenBySomething": "A pasta padrão talvez já tenha um login ou uma chave",
+      "takenBySignIn": "Há um login em andamento na pasta padrão",
+      "otherProvider": "A pasta padrão está configurada com outro provedor",
+      "endsOther": "Isso encerra o login de “{name}” em andamento no navegador."
     },
     "provider": {
       "loading": "Carregando seus provedores de modelos…",
@@ -16074,11 +16105,6 @@
       "cancel": "Cancelar",
       "ready": "Conectado. Já pode começar.",
       "added": "“{name}” adicionada",
-      "checking": "Verificando o login…",
-      "unsureTitle": "O login foi concluído?",
-      "unsureHint": "Não foi possível confirmar. Se você entrou na conta, mantenha.",
-      "unsureDrop": "Não adicionar",
-      "unsureKeep": "Manter",
       "sameTitle": "“{name}” é a mesma conta",
       "sameHint": "Ela já está na lista. Só vale adicionar de novo se a conta tiver mais de um plano.",
       "sameKeep": "Adicionar mesmo assim",
@@ -16093,7 +16119,8 @@
       "setToSwitch": "Definido: muda sozinha, em ordem, quando uma não puder ser usada",
       "questionFor": "Pode ser usada automaticamente quando a outra não estiver disponível? Agora é a segunda conexão de:",
       "questionForHint": "Vale também para novas conversas e trabalho em segundo plano. Você pode mudar depois na página de cada agente.",
-      "questionPaid": "É paga por uso: o que rodar nela é cobrado."
+      "questionPaid": "É paga por uso: o que rodar nela é cobrado.",
+      "signedIn": "Conectado: {name}"
     },
     "remove": {
       "title": "Remover “{name}”?",
@@ -16126,7 +16153,7 @@
       "signedIn": "Conectado",
       "signedInAs": "Conectado como {account}",
       "signedOut": "Sem login, ou o login expirou",
-      "signInUnknown": "Não foi possível confirmar o login. Você pode tentar assim mesmo.",
+      "signInUnknown": "A primeira mensagem confirmará o login",
       "signInChecking": "Verificando…",
       "signInAgain": "Entrar de novo",
       "recheck": "Verificar de novo",
@@ -16146,7 +16173,7 @@
       "otherWays": "Outras formas",
       "otherWaysHint": "Gravado nos arquivos de configuração do {agent}",
       "advanced": "Avançado",
-      "folder": "Pasta",
+      "folder": "Pasta de configuração",
       "id": "ID",
       "env": "Variáveis de ambiente",
       "envHint": "Um NAME=value por linha; são somadas às do agente.",
@@ -16158,7 +16185,11 @@
       "turnOff": "Desativar",
       "turnOn": "Ativar",
       "remove": "Remover",
-      "useInTerminal": "Usar também no terminal"
+      "useInTerminal": "Usar também no terminal",
+      "signInNotTold": "{agent} não informa se está conectado. Avisaremos quando for preciso entrar.",
+      "folderDefault": "A pasta padrão, também usada pelo terminal",
+      "folderCopy": "Copiar caminho",
+      "folderCopied": "Caminho copiado"
     },
     "models": {
       "title": "Modelos",
@@ -16175,7 +16206,8 @@
       "signOutFailed": "Não foi possível sair",
       "repairFailed": "Não foi possível reparar a pasta compartilhada",
       "repaired": "Pasta compartilhada reparada. O que estava no caminho foi mantido, renomeado com .codeg-conflict.",
-      "savedAsProvider": "Salvo em “Provedores de Modelos”; outros agentes também podem usar. Esta conexão não muda."
+      "savedAsProvider": "Salvo em “Provedores de Modelos”; outros agentes também podem usar. Esta conexão não muda.",
+      "cancelSignInFailed": "Não foi possível cancelar o login"
     },
     "terminal": {
       "title": "Usar “{name}” também no terminal?",
@@ -16197,15 +16229,34 @@
     },
     "errors": {
       "loginShared": "Outra conexão também usa este login, então não é possível sair por aqui.",
-      "noOwnLogin": "Esta conexão não tem um login próprio do qual sair."
+      "noOwnLogin": "Esta conexão não tem um login próprio do qual sair.",
+      "defaultTaken": "A pasta padrão já tem um login ou uma chave. Escolha outra pasta.",
+      "folderInUse": "“{owner}” já usa esta pasta. Escolha outra."
+    },
+    "signingIn": {
+      "name": "Nova conta",
+      "goesOn": "Entrando…",
+      "failed": "O login não foi concluído",
+      "cancel": "Cancelar",
+      "drop": "Não adicionar",
+      "goOn": "Continuar",
+      "again": "Tentar de novo"
     }
   },
   "SourceMenu": {
     "left": "{percent}% restantes",
     "carried": {
       "native": "Continua a mesma sessão",
+      "copied": "Copia a sessão e a continua",
       "recent": "Leva só o mais recente",
       "since_then": "Continua a sua sessão anterior, com o que aconteceu desde então"
+    },
+    "recent": {
+      "provider_mismatch": "Não consegue abrir a sessão com outro provedor: leva só o mais recente",
+      "refused": "Não conseguiu ler a sessão: leva só o mais recente",
+      "other_folder": "Guarda as sessões em outra pasta: leva só o mais recente",
+      "session_taken": "Outra conversa está usando a sessão: leva só o mais recente",
+      "history_unreadable": "A sessão não pode mais ser aberta: leva só o mais recente"
     },
     "switchModel": "com {model}",
     "askModel": "você escolhe um modelo",
@@ -16213,6 +16264,11 @@
     "keep": "Em uso. Clique para continuar nela.",
     "stays": "Não trocar esta conversa automaticamente",
     "staysFailed": "Não foi possível alterar",
+    "keepAll": {
+      "label": "Manter a conversa inteira",
+      "hint": "Copia a sessão para a pasta da outra conexão. Ela relê a sessão inteira, o que gasta um pouco mais do limite.",
+      "hintTokens": "Copia a sessão para a pasta da outra conexão. Ela relê cerca de {tokens} tokens, o que gasta um pouco mais do limite."
+    },
     "manage": "Gerenciar conexões…",
     "unread": "Não foi possível verificar como continuaria: {error}",
     "out": {
@@ -16354,7 +16410,8 @@
       "detail": "Com {agent}, a conversa continua por lá e a mensagem não é enviada de novo. De volta a {before}, a mensagem volta para a caixa de mensagem.",
       "stay": "Continuar usando {agent}",
       "back": "Voltar para {agent}"
-    }
+    },
+    "goOn": "Continuar"
   },
   "SourceNeeded": {
     "none": "{agent} ainda não tem conexão",

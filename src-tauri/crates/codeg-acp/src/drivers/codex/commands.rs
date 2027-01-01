@@ -658,35 +658,59 @@ fn process_warning(notification: ServerNotification) -> Option<(String, Option<S
     Some((text, details.filter(|details| !details.trim().is_empty())))
 }
 
-/// What Codex's own reviewer decided about an action (the auto-review mode):
-/// the action and the decision, and why. `None` for a frame without one.
-pub fn review_notice(params: &Value) -> Option<(NoticeSeverity, String, Option<String>)> {
+/// What Codex's own reviewer decided about an action (the auto-review mode).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Review {
+    /// The turn and the native id of the call it is about, when it is about
+    /// one that shows.
+    pub call: Option<(String, String)>,
+    pub approved: bool,
+    /// The action in a few words.
+    pub action: Option<String>,
+    /// Why, a line each.
+    pub why: Option<String>,
+}
+
+/// The decision an [`REVIEW_COMPLETED`] tells. `None` for a frame without
+/// one: a review that ended with its turn decided nothing.
+pub fn review(params: &Value) -> Option<Review> {
     let review = params.get("review")?;
-    let of = |key: &str| {
-        let text = review.get(key).and_then(Value::as_str).map(str::trim);
-        text.filter(|text| !text.is_empty())
+    let of = |of: &Value, key: &str| {
+        let text = of.get(key).and_then(Value::as_str).map(str::trim);
+        text.filter(|text| !text.is_empty()).map(str::to_owned)
     };
-    let (severity, decision) = match of("status")? {
-        "approved" => (NoticeSeverity::Info, "approved"),
-        "denied" => (NoticeSeverity::Warning, "denied"),
-        "aborted" => (NoticeSeverity::Warning, "aborted"),
-        "timedOut" => (NoticeSeverity::Warning, "timed out"),
+    let (approved, outcome) = match of(review, "status")?.as_str() {
+        "approved" => (true, None),
+        "denied" => (false, None),
+        "timedOut" => (false, Some("Timed out".to_owned())),
         _ => return None,
     };
-    let text = match params.get("action").and_then(reviewed_action) {
-        Some(action) => format!("Guardian Review {decision}: {action}"),
-        None => format!("Guardian Review {decision}"),
-    };
-    let details: Vec<String> = [
-        ("riskLevel", "Risk"),
-        ("userAuthorization", "Authorization"),
-        ("rationale", "Rationale"),
-    ]
-    .into_iter()
-    .filter_map(|(key, label)| Some(format!("{label}: {}", of(key)?)))
-    .collect();
-    let detail = (!details.is_empty()).then(|| details.join("\n"));
-    Some((severity, text, detail))
+    let why: Vec<String> = outcome
+        .into_iter()
+        .chain(
+            [
+                ("riskLevel", "Risk"),
+                ("userAuthorization", "Authorization"),
+                ("rationale", "Rationale"),
+            ]
+            .into_iter()
+            .filter_map(|(key, label)| Some(format!("{label}: {}", of(review, key)?))),
+        )
+        .collect();
+    let action = params.get("action");
+    // The tool that asks for permissions has no item. Nor has what is written
+    // to a running command: it names that command, maybe of an earlier turn,
+    // which was not what was decided about.
+    let kind = action.and_then(|action| action.get("type")).and_then(Value::as_str);
+    let shows = !matches!(kind, Some("requestPermissions" | "writeStdin"));
+    Some(Review {
+        call: of(params, "turnId")
+            .zip(of(params, "targetItemId"))
+            .filter(|_| shows),
+        approved,
+        action: action.and_then(reviewed_action),
+        why: (!why.is_empty()).then(|| why.join("\n")),
+    })
 }
 
 /// A reviewed action (`GuardianApprovalReviewAction`) in a few words.
@@ -1084,25 +1108,54 @@ mod tests {
     }
 
     #[test]
-    fn a_guardian_review_says_what_and_why() {
-        let reviewed = |status: &str| {
-            review_notice(&json!({
+    fn a_review_says_what_was_decided_of_which_call_and_why() {
+        let reviewed = |status: &str, target: Value| {
+            review(&json!({
+                "threadId": "th", "turnId": "u1", "targetItemId": target,
                 "action": {"type": "command", "source": "shell", "command": "rm -rf /"},
                 "review": {"status": status, "riskLevel": "high", "rationale": "Destructive."},
             }))
         };
+        let denied = Review {
+            call: Some(("u1".to_owned(), "call-1".to_owned())),
+            approved: false,
+            action: Some("rm -rf /".to_owned()),
+            why: Some("Risk: high\nRationale: Destructive.".to_owned()),
+        };
+        assert_eq!(reviewed("denied", json!("call-1")), Some(denied.clone()));
         assert_eq!(
-            reviewed("denied"),
-            Some((
-                NoticeSeverity::Warning,
-                "Guardian Review denied: rm -rf /".to_owned(),
-                Some("Risk: high\nRationale: Destructive.".to_owned())
-            ))
+            reviewed("approved", json!("call-1")),
+            Some(Review {
+                approved: true,
+                ..denied.clone()
+            })
         );
-        let (severity, text, _) = reviewed("approved").unwrap();
-        assert_eq!(severity, NoticeSeverity::Info);
-        assert_eq!(text, "Guardian Review approved: rm -rf /");
-        assert_eq!(reviewed("inProgress"), None);
+        assert_eq!(
+            reviewed("timedOut", Value::Null),
+            Some(Review {
+                call: None,
+                why: Some("Timed out\nRisk: high\nRationale: Destructive.".to_owned()),
+                ..denied
+            })
+        );
+        assert_eq!(reviewed("inProgress", json!("call-1")), None);
+        assert_eq!(reviewed("aborted", json!("call-1")), None);
+        // Asked through a tool that has no item to mark.
+        let asked = json!({
+            "turnId": "u1", "targetItemId": "call-2", "review": {"status": "denied"},
+            "action": {"type": "requestPermissions", "reason": "Reach the network"},
+        });
+        let asked = review(&asked).unwrap();
+        assert_eq!(asked.call, None);
+        assert_eq!(asked.action.as_deref(), Some("Reach the network"));
+        // It names the command that runs, which was approved before.
+        let typed = json!({
+            "turnId": "u2", "targetItemId": "call-1", "review": {"status": "denied"},
+            "action": {"type": "writeStdin", "processId": "12"},
+        });
+        let typed = review(&typed).unwrap();
+        assert_eq!(typed.call, None);
+        assert_eq!(typed.action.as_deref(), Some("write to a running process"));
         let patch = json!({"type": "applyPatch", "files": ["a.rs", "b.rs"]});
         assert_eq!(reviewed_action(&patch).as_deref(), Some("edit 2 files"));
     }

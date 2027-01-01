@@ -10,32 +10,31 @@ use std::path::PathBuf;
 use codeg_history::acp::types::PromptInputBlock;
 use codeg_history::segments::segment_label;
 use codeg_protocol::agent::{
-    AgentInstanceId, DispatchOutcome, Issuer, LastRoute, MoveError, MoveFacts, MoveMethod,
+    AgentInstanceId, DispatchOutcome, HandoffReason, LastRoute, MoveError, MoveFacts, MoveMethod,
     MoveOutcome, MovePlan, MoveReason, RefuseReason, SwitchStart,
 };
 use sea_orm::DatabaseConnection;
 
+use super::copy::{self, Copied, CopyError};
 use super::eligibility::{move_eligibility, ConvState, RowFacts};
 use super::handoff::{handoff, Told, FOOTER};
 use super::history::{self, room_ahead_of};
 use super::plan::{goes_on, plan_move, returns_to_sessions};
-use super::record::{self, Commit, MoveRow, NewMove, Pick};
+use super::record::{self, Commit, MoveRow, NewMove, Past, Pick, Place};
 use super::runtime::{
     GoOnTurn, InstanceView, LiveState, MoveRuntime, NotOpened, OnModel, Released, ResumePlan,
     Resumed,
 };
-use super::session::{self, SessionFiles};
+use super::session::{self, CodexRoute, SessionFiles};
 use super::store::{row_lock_key, NativeStore, CODEX_HOME};
 use super::{conversation_lock, store_lock, MoveOpts};
-use crate::acp::provider_binding::PROVIDER_ID_START;
-use crate::agents::resolver::{CODEX_BUILT_IN_PROVIDER, CODEX_OPENAI_ALIAS};
+use crate::agents::resolver::{codex_opens_thread, CODEX_BUILT_IN_PROVIDER};
 use crate::db::entities::conversation::ConversationKind;
 use crate::db::error::DbError;
 use crate::db::service::conversation_source_service::{self, NextSource};
 use crate::db::service::personal_agent_service::stored_instance;
 use crate::driver::shell::NativeFileCheck;
 use crate::models::agent::AgentType;
-use crate::sources::route;
 use crate::sources::stops::last_text;
 
 use self::other_agent::{waiting, Arrival, Opening, Waiting};
@@ -116,8 +115,6 @@ struct NativeSession {
     /// The source it is on, and its store.
     view: InstanceView,
     store: Option<NativeStore>,
-    /// Where its last turn went.
-    last_route: Option<LastRoute>,
 }
 
 /// A session a conversation left, and goes back to.
@@ -130,38 +127,42 @@ struct Earlier {
 }
 
 /// The session of those the conversation left that it goes back to on the target:
-/// the latest that goes on there ([`goes_on`]), of which is known where it is and
+/// the latest that goes on there, one that has all of it before one that was begun with
+/// less ([`Past::has_the_rest`]) ([`goes_on`]), of which is known where it is and
 /// where it ended, that is as it was left ([`MoveRuntime::is_as_left`]), and that no
-/// other conversation has.
+/// other conversation has. `past`: the conversation's moves; `there`: where the target
+/// leads.
 async fn earlier_session(
     conn: &DatabaseConnection,
     runtime: &dyn MoveRuntime,
     subject: &Subject,
     target: &InstanceView,
+    past: &Past,
+    there: &Place,
 ) -> Result<Option<Earlier>, MoveError> {
     let conversation_id = subject.conversation_id;
     let kind = target.launch.instance.kind();
     if !returns_to_sessions(kind) {
         return Ok(None);
     }
-    let left = record::sessions_left(conn, conversation_id, kind)
-        .await
-        .map_err(db_failed)?;
-    // The one it is in was looked at.
-    let mut seen: HashSet<String> = subject.external_id.iter().cloned().collect();
-    for row in left {
+    // One that was copied is in two folders, and ended in each of them where it was
+    // left there last.
+    let mut seen = HashSet::new();
+    let mut shorter = None;
+    for row in past.sessions_left(kind) {
         let Some(id) = row.from_external_id.clone() else {
             continue;
         };
-        // It ended where it was left last. What was refused once isn't tried again.
-        let refused = record::reason_of(&row) == Some(MoveReason::HistoryRefused);
-        let last_route = record::left_route(&row);
-        if !seen.insert(id.clone()) || refused {
+        // The one it is in was looked at. What was refused once isn't tried again.
+        if subject.external_id.as_ref() == Some(&id)
+            || !seen.insert((id.clone(), row.from_store.clone()))
+            || past.refuses(there, &id, None)
+        {
             continue;
         }
         let then = NativeStore::from_row(kind, row.from_store.as_deref());
         let on = row.from_instance.parse::<AgentInstanceId>();
-        let (Some(end), Ok(on)) = (row.from_end, on) else {
+        let (Some(end), Ok(on)) = (row.from_end.clone(), on) else {
             continue;
         };
         let Ok(view) = runtime.instance_view(&on).await else {
@@ -181,20 +182,25 @@ async fn earlier_session(
             id: id.clone(),
             view,
             store: store.clone(),
-            last_route,
         };
         let target = target.clone();
-        let looked = blocking(move || session.look(&target)).await?;
+        let looked = blocking(move || session.look(&target, session.files(), false)).await?;
         let (Ok(()), Some(store)) = (goes_on(&looked.facts(held)), store) else {
             continue;
         };
         let current = looked.current;
         let left = runtime.is_as_left(kind, store.segment, id.clone(), end.clone());
-        if left.await {
-            return Ok(Some(Earlier { id, current, end }));
+        if !left.await {
+            continue;
         }
+        let holds_less = past.has_the_rest(there, &id);
+        let earlier = Earlier { id, current, end };
+        if !holds_less {
+            return Ok(Some(earlier));
+        }
+        shorter.get_or_insert(earlier);
     }
-    Ok(None)
+    Ok(shorter)
 }
 
 /// What [`gather`] read, beyond the facts themselves.
@@ -210,93 +216,36 @@ struct Gathered {
     /// The conversation has something to go on with. Without a session, or
     /// with one nothing was said in, another agent starts it.
     begun: bool,
-    /// Where its session doesn't go on: the one it goes back to.
+    /// Where its session doesn't go on, or holds less: the one it goes back to.
     earlier: Option<Earlier>,
 }
 
-/// Who wrote the session, seen from the target. Only Codex's holds what no other
-/// account can read: Claude Code leaves foreign thinking out itself, the others
-/// take a session over from anybody. Codex says who it was in the session
-/// (`session`: its `model_provider`), else its source does. Reads files.
-///
-/// `last`: where its last turn went. The files say what the agent's own
-/// settings are now, and a tool that swaps those keeps the provider's id. When
-/// nobody saw to that, a session on the source it was on is its login's own.
-fn issuer(
+/// Whether the agent opens the session on the target. Only Codex keeps one on the
+/// provider it was started with, which the session names (`session`), else its source
+/// does. A launch of Codeg's puts the target's provider in that one's place where Codex
+/// lets it ([`codex_opens_thread`]); of the agent's own settings only the built-in one,
+/// for the rest is the user's. Reads files.
+fn opens(
     kind: AgentType,
     session: Option<&str>,
-    last: Option<&LastRoute>,
     source: &InstanceView,
     target: &InstanceView,
-) -> Issuer {
+) -> bool {
     if kind != AgentType::Codex {
-        return Issuer::Same;
+        return true;
     }
-    let wrote = CodexEndpoint::of(session.or(source.provider.as_deref()), source);
-    let goes_on = CodexEndpoint::of(target.provider.as_deref(), target);
-    let routes = last.zip(target.route.as_ref());
-    if wrote != goes_on || routes.is_some_and(|(last, now)| !route::same_address(last, now)) {
-        return Issuer::Other;
+    let started_on = session.or(source.provider.as_deref()).unwrap_or(CODEX_BUILT_IN_PROVIDER);
+    if target.launch.provider_binding.is_some() {
+        return codex_opens_thread(true, started_on);
     }
-    let same = match wrote {
-        CodexEndpoint::Provider(..) => {
-            routes.is_none_or(|(last, now)| last.credential == now.credential)
-        }
-        CodexEndpoint::Login(_) => routes.map_or_else(
-            || source.launch.instance == target.launch.instance,
-            |(last, now)| route::same(last, now),
-        ),
-    };
-    if same {
-        Issuer::Same
-    } else {
-        Issuer::OtherLogin
-    }
-}
-
-/// What a Codex provider id stands for on a source.
-#[derive(Debug, PartialEq)]
-enum CodexEndpoint {
-    /// OpenAI, where every login is its own; or, at this address, what the
-    /// agent's own settings put in its place (`openai_base_url`). Under a
-    /// login it always is OpenAI's (`resolver::route_codex_launch`), so a
-    /// thread of another address never goes on there.
-    Login(Option<String>),
-    /// A provider with one address and key for whoever uses it: one of
-    /// Codeg's, whose id says the address, or one the agent's own
-    /// `config.toml` defines, as it does.
-    Provider(String, Option<toml::Value>),
-}
-
-impl CodexEndpoint {
-    fn of(id: Option<&str>, on: &InstanceView) -> Self {
-        let own = on.launch.instance.is_default();
-        match id.unwrap_or(CODEX_BUILT_IN_PROVIDER) {
-            CODEX_BUILT_IN_PROVIDER => Self::Login(own.then(|| openai_base_url(on)).flatten()),
-            CODEX_OPENAI_ALIAS => Self::Login(None),
-            id => {
-                let codegs = id.starts_with(PROVIDER_ID_START);
-                let defined = (own && !codegs)
-                    .then(|| codex_config(on))
-                    .flatten()
-                    .and_then(|config| config.get("model_providers")?.get(id).cloned());
-                Self::Provider(id.to_owned(), defined)
-            }
+    if target.launch.instance.is_default() {
+        let picked = target.provider.as_deref().unwrap_or(CODEX_BUILT_IN_PROVIDER);
+        if started_on == picked || picked != CODEX_BUILT_IN_PROVIDER {
+            return started_on == picked;
         }
     }
-}
-
-/// The `config.toml` a Codex account reads.
-fn codex_config(on: &InstanceView) -> Option<toml::Table> {
-    let config = on.launch.home.get(CODEX_HOME)?.join("config.toml");
-    std::fs::read_to_string(config).ok()?.parse().ok()
-}
-
-/// Its `openai_base_url`.
-fn openai_base_url(on: &InstanceView) -> Option<String> {
-    let config = codex_config(on)?;
-    let url = config.get("openai_base_url")?.as_str()?.trim();
-    (!url.is_empty()).then(|| url.to_owned())
+    let route = target.launch.home.get(CODEX_HOME).and_then(|home| CodexRoute::read(home));
+    route.is_some_and(|route| route.stands_in_for(started_on))
 }
 
 /// What a native session says to a move that may go on in it.
@@ -304,9 +253,12 @@ fn openai_base_url(on: &InstanceView) -> Option<String> {
 struct Looked {
     same_group: bool,
     gone: bool,
-    issuer: Issuer,
-    compacted: bool,
+    wont_open: bool,
+    /// The target is known not to read it ([`Past::refuses`]).
+    refused: bool,
     current: Option<PathBuf>,
+    /// It is in another folder, and can be copied to the target's.
+    copies: bool,
 }
 
 impl Looked {
@@ -314,12 +266,14 @@ impl Looked {
     fn facts(&self, held: bool) -> MoveFacts {
         MoveFacts {
             same_history_group: self.same_group,
-            issuer: self.issuer,
-            compacted: self.compacted,
+            wont_open: self.wont_open,
+            refused: self.refused,
             held_on_target: held,
             session_gone: self.gone,
             nothing_saved: false,
             goes_back: false,
+            can_copy: self.copies && !held,
+            keeps_all: false,
             target_ready: true,
             native_file_changed: false,
         }
@@ -327,47 +281,82 @@ impl Looked {
 }
 
 impl NativeSession {
-    /// Look at it from the target. In another folder nothing else matters, and
-    /// nothing is read.
-    fn look(&self, target: &InstanceView) -> Looked {
-        let kind = target.launch.instance.kind();
-        if self.view.group_key() != target.group_key() {
-            return Looked::default();
-        }
-        let found = match &self.store {
-            Some(store) => session::find(kind, store, &self.id),
-            // Nobody can say where it is, only that both read the same.
+    /// Its files; `None`: they aren't there.
+    fn files(&self) -> Option<SessionFiles> {
+        match &self.store {
+            Some(store) => session::find(self.view.launch.instance.kind(), store, &self.id),
+            // Nobody can say where it is, only whether both read the same.
             None => Some(SessionFiles::default()),
-        };
-        let Some(files) = found else {
-            return Looked {
-                same_group: true,
-                gone: true,
-                ..Looked::default()
-            };
-        };
-        let last = self.last_route.as_ref();
-        let issuer = issuer(kind, files.provider.as_deref(), last, &self.view, target);
-        Looked {
-            same_group: true,
-            gone: false,
-            issuer,
-            // It only matters between two logins, and reads the whole session.
-            compacted: issuer == Issuer::OtherLogin && files.compacted(),
-            current: files.current,
         }
     }
+
+    /// Look at it, whose `files` are these, from the target. `refused`: that is known
+    /// not to read it.
+    fn look(&self, target: &InstanceView, files: Option<SessionFiles>, refused: bool) -> Looked {
+        let kind = target.launch.instance.kind();
+        let same_group = self.view.group_key() == target.group_key();
+        let provider = files.as_ref().and_then(|files| files.provider.as_deref());
+        let wont_open = !opens(kind, provider, &self.view, target);
+        let fits = |files: &SessionFiles| !same_group && self.may_fit(target, files);
+        Looked {
+            same_group,
+            gone: files.is_none(),
+            wont_open,
+            refused,
+            copies: !wont_open && !refused && files.as_ref().is_some_and(fits),
+            current: files.and_then(|files| files.current),
+        }
+    }
+
+    /// Whether its files look as if they could be copied to where the target keeps
+    /// its own.
+    fn may_fit(&self, target: &InstanceView, files: &SessionFiles) -> bool {
+        let kind = target.launch.instance.kind();
+        match (&self.store, target.store()) {
+            (Some(from), Ok(to)) => copy::may_fit(kind, from, &to, files),
+            _ => false,
+        }
+    }
+}
+
+/// Whether another conversation goes on from the session `session_id`, or may go
+/// back to it, in the folder of the target: whichever source it is on there.
+async fn is_held_in_folder(
+    conn: &DatabaseConnection,
+    runtime: &dyn MoveRuntime,
+    subject: &Subject,
+    session_id: &str,
+    target: &InstanceView,
+) -> Result<bool, MoveError> {
+    let kind = target.launch.instance.kind();
+    let others = record::others_on(conn, subject.conversation_id, session_id, kind)
+        .await
+        .map_err(db_failed)?;
+    let Some(others) = others else {
+        return Ok(true);
+    };
+    let mut views = Vec::with_capacity(others.len());
+    for other in &others {
+        match runtime.instance_view(other).await {
+            Ok(view) => views.push(view),
+            // Nobody can say where it is.
+            Err(_) => return Ok(true),
+        }
+    }
+    let target = target.clone();
+    blocking(move || views.iter().any(|view| view.group_key() == target.group_key())).await
 }
 
 /// Reads only: both instances, the live state and the session's files; where the
 /// session can't go on, what was said and the sessions the conversation left. The
 /// account that is left is asked for nothing: it may be signed out, or its CLI
-/// gone.
+/// gone. `keep_all` as in [`MoveOpts::keep_all`].
 async fn gather(
     conn: &DatabaseConnection,
     runtime: &dyn MoveRuntime,
     subject: &Subject,
     target: &AgentInstanceId,
+    keep_all: bool,
 ) -> Result<Gathered, MoveError> {
     let conversation_id = subject.conversation_id;
     let other_agent = subject.source.kind() != target.kind();
@@ -375,6 +364,8 @@ async fn gather(
     let target_view = runtime.instance_view(target).await?;
     let live = runtime.conversation_state(conversation_id).await;
 
+    let past = Past::of(conn, conversation_id).await.map_err(db_failed)?;
+    let there = Place::new(target, target_view.route.clone());
     let source_store = source_view.store().ok();
     let target_store = target_view.store().ok();
     let session = subject.external_id.clone().filter(|_| !other_agent);
@@ -384,22 +375,30 @@ async fn gather(
             .map_err(db_failed)?,
         _ => false,
     };
-    let looked = match session {
+    let looked = match session.clone() {
         Some(id) => {
+            let files = match &source_store {
+                Some(store) => {
+                    let files = runtime.session_files(target.kind(), store.clone(), id.clone());
+                    files.await
+                }
+                // Nobody can say where it is, only whether both read the same.
+                None => Some(SessionFiles::default()),
+            };
+            let on = Place::new(&subject.source, subject.last_route.clone());
+            let refused = past.refuses(&there, &id, Some(&on));
             let session = NativeSession {
                 id,
                 view: source_view,
                 store: source_store.clone(),
-                last_route: subject.last_route.clone(),
             };
             let target = target_view.clone();
-            blocking(move || session.look(&target)).await?
+            blocking(move || session.look(&target, files, refused)).await?
         }
         // No agent has another one's; a conversation without one has nothing to be
         // apart from.
         None => Looked {
             same_group: !other_agent,
-            issuer: Issuer::Same,
             ..Looked::default()
         },
     };
@@ -408,18 +407,37 @@ async fn gather(
         native_file_changed: live.native_file == Some(NativeFileCheck::Changed),
         ..looked.facts(held_on_target)
     };
+    let mut copied_before = false;
+    if let Some(id) = session.filter(|_| facts.can_copy) {
+        facts.can_copy = !is_held_in_folder(conn, runtime, subject, &id, &target_view).await?;
+        let between = (&subject.source, target);
+        copied_before =
+            record::was_copied_between(conn, conversation_id, &id, between.0, between.1)
+                .await
+                .map_err(db_failed)?;
+    }
     let mut begun = subject.external_id.is_some();
     let mut earlier = None;
-    if begun && goes_on(&facts).is_err() {
+    let goes_on = goes_on(&facts).is_ok();
+    let has_the_rest = || {
+        let session = subject.external_id.as_deref();
+        session.is_some_and(|id| past.has_the_rest(&there, id))
+    };
+    if begun && (!goes_on || has_the_rest()) {
         // It only goes along as what can be read of it.
-        let nothing = nothing_to_tell(runtime, conversation_id).await?;
-        begun = !other_agent || !nothing || subject.messages > 0;
-        facts.nothing_saved = nothing && begun;
+        let nothing = runtime.nothing_to_tell(conversation_id).await;
+        if !goes_on {
+            begun = !other_agent || !nothing || subject.messages > 0;
+            facts.nothing_saved = nothing && begun;
+        }
         if !nothing {
-            earlier = earlier_session(conn, runtime, subject, &target_view).await?;
+            let back = earlier_session(conn, runtime, subject, &target_view, &past, &there);
+            earlier = back.await?;
             facts.goes_back = earlier.is_some();
         }
     }
+    // The session it goes back to has all of it, but for the latest.
+    facts.keeps_all = copied_before || (keep_all && !facts.goes_back);
     Ok(Gathered {
         facts,
         live,
@@ -431,34 +449,52 @@ async fn gather(
     })
 }
 
-/// Whether nothing can be read of the conversation that a new session could be
-/// told.
-async fn nothing_to_tell(
-    runtime: &dyn MoveRuntime,
-    conversation_id: i32,
-) -> Result<bool, MoveError> {
-    let items = runtime.transcript_items(conversation_id).await;
-    blocking(move || history::carried(&items, None).is_empty()).await
+/// How a move would go on, as whoever chooses is told.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MoveOffer {
+    pub plan: MovePlan,
+    /// It would only take the latest along, for the target's folder is another one,
+    /// and could take all of it ([`MoveOpts::keep_all`]).
+    pub can_keep_all: bool,
 }
 
 /// How moving `conversation_id` to `target` would go on, eligibility aside,
 /// from the facts of now (reads only, §5B): the session's files, the provider,
 /// and ConnectionShell's external-writer check of the native file
 /// (`LiveState::native_file`). A conversation with nothing said yet has nothing
-/// to carry: `ResumeInGroup`, with another agent too.
+/// to carry: `ResumeInGroup`, with another agent too. Whether its session can be
+/// copied is told from where the files are and how long: the copy itself may find
+/// that it can't.
+pub async fn move_offer(
+    conn: &DatabaseConnection,
+    runtime: &dyn MoveRuntime,
+    conversation_id: i32,
+    target: &AgentInstanceId,
+) -> Result<MoveOffer, MoveError> {
+    let subject = load_subject(conn, conversation_id).await?;
+    let gathered = gather(conn, runtime, &subject, target, false).await?;
+    let mut plan = plan_move(&subject.source, target, &gathered.facts);
+    if !gathered.begun && !matches!(plan, MovePlan::Refuse { .. }) {
+        plan = MovePlan::ResumeInGroup;
+    }
+    let for_the_folder = MovePlan::FreshWithHandoff {
+        why: HandoffReason::OtherFolder,
+    };
+    Ok(MoveOffer {
+        can_keep_all: gathered.facts.can_copy && plan == for_the_folder,
+        plan,
+    })
+}
+
+/// [`move_offer`]'s plan.
 pub async fn move_plan(
     conn: &DatabaseConnection,
     runtime: &dyn MoveRuntime,
     conversation_id: i32,
     target: &AgentInstanceId,
 ) -> Result<MovePlan, MoveError> {
-    let subject = load_subject(conn, conversation_id).await?;
-    let gathered = gather(conn, runtime, &subject, target).await?;
-    let plan = plan_move(&subject.source, target, &gathered.facts);
-    if !gathered.begun && !matches!(plan, MovePlan::Refuse { .. }) {
-        return Ok(MovePlan::ResumeInGroup);
-    }
-    Ok(plan)
+    let offer = move_offer(conn, runtime, conversation_id, target).await?;
+    Ok(offer.plan)
 }
 
 // ---------------------------------------------------------------------------
@@ -819,10 +855,104 @@ impl<'a> Run<'a> {
         Ok(base)
     }
 
+    /// Step 3 for `ResumeCopied`: the session `session_id` is copied from `stores.0`
+    /// to `stores.1` and goes on there under B, which commits. Where either doesn't
+    /// work out, a new one is told the latest, as if nobody had asked for more.
+    /// `first`, `base` as for [`Self::open_fresh`].
+    async fn copy_and_go_on(
+        &self,
+        session_id: String,
+        stores: (NativeStore, NativeStore),
+        first: Option<First<'_>>,
+        base: MoveOutcome,
+    ) -> Result<MoveOutcome, MoveError> {
+        let why = match self.copy(&session_id, stores).await {
+            Ok(copied) => {
+                let plan = ResumePlan::Copied {
+                    session_id: session_id.clone(),
+                    store: copied.current,
+                    ancestors: copied.ancestors,
+                    owner: self.owner.clone(),
+                };
+                match self.resume(plan).await {
+                    Ok(resumed) if resumed.session_id == session_id => {
+                        let committed = self.commit(Some(&session_id), base.method).await;
+                        if let Err(error) = committed {
+                            self.release_target().await;
+                            self.abandon("commit_failed").await;
+                            return Err(error);
+                        }
+                        return Ok(base);
+                    }
+                    Ok(resumed) => {
+                        self.release_target().await;
+                        format!("the agent opened {} in its place", resumed.session_id)
+                    }
+                    Err(NotOpened { error, session }) => {
+                        if !session {
+                            self.abandon("resume_failed").await;
+                            return Err(error);
+                        }
+                        error.to_string()
+                    }
+                }
+            }
+            Err(error) => error.to_string(),
+        };
+        tracing::info!(target: "codeg_lib::moves::engine",
+            conversation_id = self.conversation_id,
+            move_id = self.row_id,
+            why,
+            "move: the session doesn't go on as a copy; opening a new one"
+        );
+        if let Err(error) = self.can_tell().await {
+            self.abandon("no_history").await;
+            return Err(error);
+        }
+        self.note_end().await;
+        let not_whole = true;
+        self.open_fresh(first, MoveOutcome { not_whole, ..base }).await
+    }
+
+    /// Copy the session. The target's directory is locked while things are compared
+    /// and put in place, not while they are written.
+    async fn copy(
+        &self,
+        session_id: &str,
+        (from, to): (NativeStore, NativeStore),
+    ) -> Result<Copied, CopyError> {
+        let began = std::time::Instant::now();
+        let (kind, id, move_id) = (self.target.kind(), session_id.to_owned(), self.row_id);
+        let stopped = |error: tokio::task::JoinError| CopyError::Stopped(error.to_string());
+        let lock = store_lock(&self.store);
+        let (source, session) = (from.clone(), id.clone());
+        let hold = move || copy::hold(kind, &source, &session);
+        let held = tokio::task::spawn_blocking(hold).await.map_err(stopped)??;
+        let mut prepared = {
+            let _guard = lock.lock().await;
+            let prepare = move || copy::prepare(kind, &from, &to, &id, move_id, held);
+            tokio::task::spawn_blocking(prepare).await.map_err(stopped)??
+        };
+        let write = move || prepared.write().map(|()| prepared);
+        let prepared = tokio::task::spawn_blocking(write).await.map_err(stopped)??;
+        let copied = {
+            let _guard = lock.lock().await;
+            let publish = move || prepared.publish();
+            tokio::task::spawn_blocking(publish).await.map_err(stopped)??
+        };
+        tracing::info!(target: "codeg_lib::moves::engine",
+            conversation_id = self.conversation_id,
+            move_id,
+            ms = began.elapsed().as_millis() as u64,
+            "move: the session was copied"
+        );
+        Ok(copied)
+    }
+
     /// A new session may take the place of one that didn't open: not of one that is
     /// all there is of what was said, which would be gone without a word.
     async fn can_tell(&self) -> Result<(), MoveError> {
-        if self.said && nothing_to_tell(self.runtime, self.conversation_id).await? {
+        if self.said && self.runtime.nothing_to_tell(self.conversation_id).await {
             return Err(refused(RefuseReason::NoHistory));
         }
         Ok(())
@@ -944,6 +1074,7 @@ fn outcome(
     MoveOutcome {
         method,
         pending: false,
+        not_whole: false,
         withdrawn_requests: released.withdrawn_requests,
         stopped_tasks,
     }
@@ -1015,8 +1146,9 @@ async fn leave_waiting(
 /// - To the instance it is on, its session is opened again on what that is
 ///   now. One that can't go on there starts over
 ///   ([`MoveReason::HistoryRefused`], when the reason was only to reopen).
-/// - Where its session doesn't go on, it goes back to the latest it left that
-///   does, told what happened since ([`plan_move`]).
+/// - Where its session doesn't go on, or was begun with less than one it left holds
+///   that the target can go on in, it goes back to the latest it left that does,
+///   told what happened since ([`plan_move`]).
 /// - A session that was to go on and doesn't open after all gives way to a new
 ///   one that is told the conversation. When that doesn't open either, the
 ///   conversation is where it was.
@@ -1088,13 +1220,16 @@ async fn move_locked(
         Waiting::Unsettled(_) => return (Err(refused(RefuseReason::Other)), Parked::Nothing),
         Waiting::Open(row) => {
             let other_agent = record::changes_agent(&row);
+            // One that is to know only the latest is no answer to who wants it all.
             let waits_there = row.to_instance == target.to_string()
                 && !opts.outdated
+                && !(opts.keep_all && !other_agent)
                 && (!other_agent || row.to_external_id.is_some());
             if let Some(method) = record::fresh_method_of(&row).filter(|_| waits_there) {
                 let outcome = MoveOutcome {
                     method,
                     pending: true,
+                    not_whole: false,
                     withdrawn_requests: 0,
                     stopped_tasks: Vec::new(),
                 };
@@ -1129,6 +1264,7 @@ async fn move_locked(
                     Ok(MoveOutcome {
                         method: MoveMethod::ResumeInGroup,
                         pending: false,
+                        not_whole: false,
                         withdrawn_requests: 0,
                         stopped_tasks: stopped,
                     }),
@@ -1161,7 +1297,7 @@ async fn execute(
     if other_agent && !asked_for {
         return (Err(refused(RefuseReason::DifferentKind)), Parked::Nothing);
     }
-    let gathered = match gather(conn, runtime, subject, target).await {
+    let gathered = match gather(conn, runtime, subject, target, opts.keep_all).await {
         Ok(gathered) => gathered,
         Err(error) => return (Err(error), Parked::Nothing),
     };
@@ -1194,6 +1330,7 @@ async fn execute(
         // Nothing to carry, the next send opens a session under B.
         _ if !gathered.begun => MoveMethod::ResumeInGroup,
         MovePlan::ResumeInGroup => MoveMethod::ResumeInGroup,
+        MovePlan::CopyThenResume => MoveMethod::ResumeCopied,
         MovePlan::FreshWithHandoff { .. } => MoveMethod::FreshWithHandoff,
         MovePlan::ResumeWithHandoff { .. } => MoveMethod::ResumeWithHandoff,
         _ => return (Err(refused(RefuseReason::Other)), Parked::Nothing),
@@ -1283,8 +1420,14 @@ async fn execute(
             return (Err(error), Parked::GoOn);
         }
     };
-    let base = outcome(method, &released, stopped);
-    if method.opens_segment() {
+    let base = MoveOutcome {
+        // Something came in between since it was offered.
+        not_whole: opts.keep_all
+            && !gathered.facts.same_history_group
+            && method == MoveMethod::FreshWithHandoff,
+        ..outcome(method, &released, stopped)
+    };
+    if method.opens_segment() || method == MoveMethod::ResumeCopied {
         run.note_end().await;
     }
 
@@ -1297,7 +1440,13 @@ async fn execute(
     };
 
     let first = First::of(&opts).filter(|_| !other_agent);
+    let stores = gathered.source_store.zip(gathered.target_store);
     let result = match (method, earlier) {
+        (MoveMethod::ResumeCopied, _) => match stores {
+            Some(stores) => run.copy_and_go_on(session_id, stores, first, base).await,
+            // It wouldn't have been planned.
+            None => run.open_fresh(first, base).await,
+        },
         (MoveMethod::ResumeInGroup, _) => {
             run.go_on_in(session_id, gathered.current, first, base).await
         }
@@ -1363,6 +1512,7 @@ pub async fn commit_pending_handoff_on_send(
     let committed = MoveOutcome {
         method,
         pending: false,
+        not_whole: false,
         withdrawn_requests: 0,
         stopped_tasks: Vec::new(),
     };
@@ -1453,7 +1603,7 @@ pub async fn start_over(
         if last.and_then(|row| record::method_of(&row)) == Some(MoveMethod::FreshWithHandoff) {
             return Ok((Ok(None), Parked::Nothing));
         }
-        if subject.messages > 0 && nothing_to_tell(runtime, conversation_id).await? {
+        if subject.messages > 0 && runtime.nothing_to_tell(conversation_id).await {
             return Err(refused(RefuseReason::NoHistory));
         }
         // Cancelling one releases its session, whatever becomes of this move.
@@ -1513,10 +1663,28 @@ async fn interrupted(conn: &DatabaseConnection) -> Vec<MoveRow> {
     })
 }
 
+/// Remove what the interrupted move `row` was copying.
+async fn clear_copy(row: &MoveRow) {
+    let Ok(target) = target_of(row) else {
+        return;
+    };
+    let (kind, move_id) = (target.kind(), row.id);
+    let Some(store) = NativeStore::from_row(kind, row.to_store.as_deref()) else {
+        return;
+    };
+    if let Err(error) = blocking(move || copy::clear(kind, &store, move_id)).await {
+        tracing::warn!(target: "codeg_lib::moves::engine",
+            move_id, %error, "move recovery: a copy's temporary files weren't cleared");
+    }
+}
+
 /// Whether the interrupted move `row` is rolled back now.
 async fn roll_back_interrupted(conn: &DatabaseConnection, row: &MoveRow) -> bool {
     let lock = store_lock(&row_lock_key(&row.to_instance, row.to_store.as_deref()));
     let _guard = lock.lock().await;
+    if record::method_of(row) == Some(MoveMethod::ResumeCopied) {
+        clear_copy(row).await;
+    }
     record::mark_rolled_back(conn, row.id, Some("interrupted"), &Pick::Found)
         .await
         .inspect_err(|error| {

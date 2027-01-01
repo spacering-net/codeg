@@ -12,7 +12,10 @@ use std::time::Duration;
 use async_trait::async_trait;
 use codeg_protocol::agent::{AgentInstanceId, ResolvedLaunch};
 
+use crate::acp::file_system_runtime::agent_home_dir;
 use crate::agents::catalog::AgentRecord;
+use crate::agents::history_group::normalized_real_path;
+use crate::commands::acp::launch_env_map;
 use crate::driver::process::LaunchSpec;
 use crate::terminal::manager::{SpawnOptions, TerminalManager};
 use crate::web::event_bridge::EventEmitter;
@@ -71,8 +74,9 @@ impl SignInCommand {
     /// in the terminal, [`Self::asks_provider`]; `remote_args` for a remote client, e.g. Pi's `--no-browser`), then
     /// the instance's own arguments the login needs ([`login_instance_args`]:
     /// a Codex shadow home's credential store), with the launch's env. A command
-    /// that doesn't read the home variable is given an added source's folder in
-    /// its arguments, and not the variable. `None` when the kind has no terminal
+    /// that doesn't read the home variable is given the folder it names in its
+    /// arguments, and not the variable: it would sign in to the folder the
+    /// agent has without it. `None` when the kind has no terminal
     /// sign-in.
     pub fn for_launch(
         record: &AgentRecord,
@@ -82,15 +86,16 @@ impl SignInCommand {
     ) -> Option<Self> {
         let folder = record
             .instance_home_var()
-            .filter(|_| !launch.instance.is_default())
-            .and_then(|var| launch.env_set.get_key_value(var))
-            .and_then(|(var, dir)| Some((var, record.folder_login_args(dir)?)));
+            .and_then(|var| {
+                let dir = moved_home(launch, var)?;
+                Some((var.to_owned(), record.folder_login_args(&dir)?))
+            });
         let mut env_set = launch.env_set.clone();
         let mut env_remove = launch.env_remove.clone();
         let (mut args, asks_provider) = match folder {
             Some((var, args)) => {
-                env_set.remove(var);
-                env_remove.push(var.clone());
+                env_set.remove(&var);
+                env_remove.push(var);
                 (args, None)
             }
             None => (record.login_args(None, remote)?, record.login_provider_index()),
@@ -162,6 +167,25 @@ impl SignInCommand {
     }
 }
 
+/// The folder `var`, the home variable of the agent of `launch`, moves it to:
+/// what the launch sets, else what Codeg itself was started with. `None`: the
+/// agent uses its usual one, whether or not `var` names that.
+fn moved_home(launch: &ResolvedLaunch, var: &str) -> Option<String> {
+    let set = match launch.env_set.get(var) {
+        Some(dir) => Some(dir.clone()),
+        None if launch.env_remove.iter().any(|name| name == var) => None,
+        None => std::env::var(var).ok(),
+    };
+    let dir = set.filter(|dir| !dir.trim().is_empty())?;
+    let real = |value: &str| {
+        let mut env = launch_env_map(launch);
+        env.insert(var.to_owned(), value.to_owned());
+        agent_home_dir(launch.instance.kind(), &env).map(|home| normalized_real_path(&home))
+    };
+    // Without a value the agent has its usual one.
+    (real(&dir) != real("")).then_some(dir)
+}
+
 /// The instance's own arguments (`launch.args`) a terminal sign-in keeps:
 /// only the `-c <key>=<value>` config overrides the kind's catalog record
 /// allows (`config_override_keys`), which change where and how the CLI keeps
@@ -222,6 +246,9 @@ pub trait TerminalSpawner: Send + Sync {
     async fn wait_exit(&self, terminal_id: &str) -> TerminalExit;
     /// End the terminal's program, if it still runs, and close it.
     fn close(&self, terminal_id: &str);
+    /// What it shows, control sequences and all, and how wide it is; `None`
+    /// once it is gone.
+    fn output(&self, terminal_id: &str) -> Option<(String, Option<u16>)>;
 }
 
 /// The owner label of sign-in terminals: no window owns them, so closing a
@@ -299,6 +326,11 @@ impl TerminalSpawner for PtyTerminal {
 
     fn close(&self, terminal_id: &str) {
         let _ = self.manager.kill(terminal_id);
+    }
+
+    fn output(&self, terminal_id: &str) -> Option<(String, Option<u16>)> {
+        let snapshot = self.manager.snapshot(terminal_id);
+        snapshot.exists.then_some((snapshot.data, snapshot.cols))
     }
 }
 

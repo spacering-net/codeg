@@ -204,7 +204,7 @@ fn header_provider(path: &Path) -> Option<String> {
 /// fork's own earlier rollout — so it is read only when `history_base` is
 /// absent. Its id is a thread id, which is also the rollout id of that thread's
 /// original file.
-fn inherited_history_pointer(lines: &[String]) -> Option<(usize, String, u64)> {
+pub fn inherited_history_pointer(lines: &[String]) -> Option<(usize, String, u64)> {
     let (header_idx, header) = lines
         .iter()
         .take(FORK_HEADER_SCAN_LINES)

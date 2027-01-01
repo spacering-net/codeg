@@ -24,7 +24,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use chrono::Utc;
 use codeg_protocol::agent::{
-    AgentInstanceId, AuthState, FoundIn, LastRoute, OwnSettings, ResolvedLaunch,
+    AgentInstanceId, AuthState, FolderTaken, FoundIn, LastRoute, OwnSettings, ResolvedLaunch,
 };
 use futures_util::future::join_all;
 use serde_json::Value;
@@ -34,8 +34,9 @@ use crate::acp::connection::resolve_antigravity_launch_gemini_home;
 use crate::acp::dialect::antigravity::launch::{
     antigravity_cached_auth_method, read_antigravity_cached_auth_method,
 };
-use crate::acp::file_system_runtime::agent_home_dir;
+use crate::acp::file_system_runtime::{agent_home_dir, child_home_dir};
 use crate::acp::provider_binding::binding_protocols;
+use crate::agent_auth::hooks::LoginCheck;
 use crate::agents::catalog;
 use crate::agents::resolver::{
     credential_removals, says_what_runs, LaunchCommand, PROVIDER_SELECTOR_VARS,
@@ -54,13 +55,25 @@ use crate::models::model_provider::{host_of, key_hint, ProviderProtocol};
 use crate::readiness::{self, AuthProbes, UsedCopy};
 use crate::usage_limits::note_account;
 use crate::usage_limits::ownership::EffectiveEnv;
-use crate::usage_limits::sources::{claude, cursor, gemini, grok, jwt_claims, kimi, opencode, pi};
+use crate::usage_limits::sources::{
+    claude, cursor, gemini, grok, holds_nothing, jwt_claims, kimi, opencode, pi,
+};
 use crate::web::event_bridge::EventEmitter;
 
 use super::{announce, credential_fingerprint};
 
-/// Where Cursor's CLI keeps its login on a Mac, as [`Uses::Ask`] names it.
+mod vendors;
+
+/// Where Cursor's and Antigravity's CLIs keep their login on a Mac, as
+/// [`Uses::Ask`] names it.
 const KEYCHAIN: &str = "keychain";
+/// The same where nothing else says that the CLI ever ran: without an item
+/// there is no login.
+const KEYCHAIN_ALONE: &str = "keychain alone";
+
+/// Antigravity's keychain item (`agy` 1.5, `gemini` for every home).
+const AGY_KEYCHAIN_SERVICE: &str = "gemini";
+const AGY_KEYCHAIN_ACCOUNT: &str = "antigravity";
 
 /// How long a CLI may take to say whether it is signed in.
 const ASK_LIMIT: Duration = Duration::from_secs(15);
@@ -142,7 +155,9 @@ async fn read_asking(
     };
     let look = look(kind, &env).await;
     if asks_beside(kind, &env, &look) {
-        let state = cursors_login().await;
+        let state = login_in_keychain(kind, KEYCHAIN)
+            .await
+            .unwrap_or(AuthState::Unknown);
         answers().insert((kind, KEYCHAIN.to_owned()), state);
         // A login that is there now goes before a key of the login shell's.
         return Told::by_files(known(db, data_dir, kind).await);
@@ -150,7 +165,7 @@ async fn read_asking(
     let Uses::Ask { place, .. } = &look.uses else {
         return Told::by_files(look);
     };
-    let report = ask(kind, launch, copy).await;
+    let report = ask(kind, place, launch, copy).await;
     answers().insert((kind, place.clone()), report.state);
     if report.state == AuthState::SignedOut {
         // What the login shell exports may be for it, then.
@@ -495,16 +510,20 @@ pub(super) async fn own_launch(
     }
 }
 
-/// Ask `kind`'s CLI whether it is signed in, Cursor's keychain itself. No
-/// answer in time is `Unknown`.
+/// Ask `kind`'s CLI whether it is signed in; where it keeps its login in the
+/// keychain ([`login_in_keychain`]), that. No answer in time is `Unknown`.
 async fn ask(
     kind: AgentType,
+    place: &str,
     mut launch: ResolvedLaunch,
     copy: Option<&UsedCopy>,
 ) -> AuthReport {
-    if kind == AgentType::Cursor {
+    if let Some(state) = login_in_keychain(kind, place).await {
         return AuthReport {
-            state: cursors_login().await,
+            state,
+            // Whose it is the keychain doesn't say, so not whether it is
+            // another one than before.
+            login: Some(KEYCHAIN.to_owned()),
             ..AuthReport::default()
         };
     }
@@ -524,13 +543,22 @@ async fn ask(
     report
 }
 
-/// What the keychain says of the login of Cursor's CLI.
-async fn cursors_login() -> AuthState {
-    match cursor::keychain_has_login().await {
+/// What the keychain says of the login of `kind`'s CLI, which is at `place`;
+/// `None` for one that is asked itself.
+async fn login_in_keychain(kind: AgentType, place: &str) -> Option<AuthState> {
+    let found = match kind {
+        AgentType::Cursor => cursor::keychain_has_login().await,
+        // Not there says nothing: it may keep it under another name some day.
+        AgentType::Antigravity => cursor::keychain_has(AGY_KEYCHAIN_SERVICE, AGY_KEYCHAIN_ACCOUNT)
+            .await
+            .filter(|there| *there || place == KEYCHAIN_ALONE),
+        _ => return None,
+    };
+    Some(match found {
         Some(true) => AuthState::SignedIn,
         Some(false) => AuthState::SignedOut,
         None => AuthState::Unknown,
-    }
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -606,6 +634,10 @@ fn has_nothing(kind: AgentType, env: &EffectiveEnv, keychain: bool) -> bool {
         // It isn't asked again while there is a key: a login made in its
         // keyring later on would not be seen.
         AgentType::Codex => false,
+        // It never ran here, as far as anything but the keychain says.
+        _ if place == KEYCHAIN_ALONE => {
+            answers().get(&(kind, place)) != Some(&AuthState::SignedIn)
+        }
         _ => answers().get(&(kind, place)) == Some(&AuthState::SignedOut),
     }
 }
@@ -926,18 +958,36 @@ pub(crate) async fn look(kind: AgentType, env: &EffectiveEnv) -> Look {
         .unwrap_or_else(|_| Look::unknown())
 }
 
-/// `keychain`: Claude Code keeps its login in the system's keychain here.
+/// Whether [`look_at`] knows where `kind` keeps its login, or whom to ask: all
+/// but the agents a user adds.
+pub(super) fn tells_sign_in(kind: AgentType) -> bool {
+    catalog::record(kind).is_some()
+}
+
+/// `keychain`: Claude Code and Antigravity keep their login in the system's
+/// keychain here.
 fn look_at(kind: AgentType, env: &EffectiveEnv, keychain: bool) -> Look {
     match kind {
         AgentType::ClaudeCode => claude_code(env, keychain),
         AgentType::Codex => codex(env),
         AgentType::Gemini => gemini_cli(env),
-        AgentType::Antigravity => antigravity(env),
+        AgentType::Antigravity => antigravity(env, keychain),
         AgentType::DeepSeek => deepseek(env),
         AgentType::KimiCode => kimi_code(env),
         AgentType::Grok => grok_build(env),
         AgentType::Cursor => cursor_agent(env),
         AgentType::Copilot => copilot(env),
+        AgentType::Qoder => qoder(env),
+        AgentType::CodeBuddy => code_buddy(env),
+        AgentType::Cline => vendors::cline(env),
+        AgentType::CommandCode => vendors::command_code(env),
+        AgentType::Hermes => vendors::hermes(env),
+        AgentType::Kiro => vendors::kiro(env),
+        AgentType::MiniMaxCode => vendors::minimax_code(env),
+        AgentType::OpenClaw => vendors::open_claw(env),
+        AgentType::OpenCode => vendors::open_code(env),
+        AgentType::Trae => vendors::trae(env),
+        AgentType::ZCode => vendors::zcode(env),
         AgentType::Pi => match pi::PiLocation::from_env(env) {
             Ok(place) => Uses::Ask {
                 place: place.agent_dir.display().to_string(),
@@ -946,7 +996,6 @@ fn look_at(kind: AgentType, env: &EffectiveEnv, keychain: bool) -> Look {
             .into(),
             Err(_) => Look::unknown(),
         },
-        // OpenCode runs without a login too, on its free models.
         _ => vendors_key(kind, env),
     }
 }
@@ -974,7 +1023,11 @@ fn login_account(kind: AgentType, env: &EffectiveEnv) -> Option<String> {
                 _ => None,
             }
         }
-        AgentType::Gemini => gemini_login(&gemini::GeminiLocation::from_env(env)?)?,
+        AgentType::Gemini => gemini_login(&gemini::GeminiLocation::from_env(env)?).account(),
+        AgentType::Antigravity => {
+            let home = resolve_antigravity_launch_gemini_home(env.overrides())?;
+            antigravity_login(&home).account()
+        }
         AgentType::Grok => match grok_login(env) {
             Some(grok::GrokLogin::Session(session)) => session.email,
             _ => None,
@@ -984,6 +1037,7 @@ fn login_account(kind: AgentType, env: &EffectiveEnv) -> Option<String> {
             cursor::parse_cli_email(&text_of(&place.cli_config?)?)
         }
         AgentType::Copilot => copilot_login(&agent_home_dir(kind, env.overrides())?).ok()??,
+        AgentType::CodeBuddy => code_buddy_login(&code_buddy_file(env.overrides())?).account(),
         _ => None,
     }
 }
@@ -1004,6 +1058,190 @@ pub(super) fn optional_text(path: &Path) -> std::io::Result<Option<String>> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+/// What the file says that a CLI keeps its login in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LoginFile {
+    /// There is none, or nothing in it.
+    Nothing,
+    /// The account, when it is known.
+    Login(Option<String>),
+    /// It can't be read, or isn't as Codeg knows it: a login all the same,
+    /// maybe, so never `Nothing`.
+    Unreadable,
+}
+
+impl LoginFile {
+    /// `login`: what the file's text is, `None` for one that isn't a login.
+    fn read(path: &Path, login: impl FnOnce(&str) -> Option<Option<String>>) -> Self {
+        match optional_text(path) {
+            Ok(None) => Self::Nothing,
+            Ok(Some(raw)) => match login(&raw) {
+                Some(account) => Self::Login(account),
+                None if holds_nothing(&raw) => Self::Nothing,
+                None => Self::Unreadable,
+            },
+            Err(_) => Self::Unreadable,
+        }
+    }
+
+    fn account(self) -> Option<String> {
+        match self {
+            Self::Login(account) => account,
+            Self::Nothing | Self::Unreadable => None,
+        }
+    }
+
+    /// As [`Look::login_beside`] has it.
+    fn beside(self) -> Option<Option<String>> {
+        match self {
+            Self::Login(account) => Some(account),
+            Self::Nothing | Self::Unreadable => None,
+        }
+    }
+}
+
+/// The files `kind`'s sign-in and the keys it was given are in, with `env`;
+/// none for a kind whose record lists none.
+pub(crate) fn sign_in_files(kind: AgentType, env: &BTreeMap<String, String>) -> Vec<PathBuf> {
+    let Some((record, home)) = catalog::record(kind).zip(agent_home_dir(kind, env)) else {
+        return Vec::new();
+    };
+    let root = record.sign_in_root(&home);
+    let files = record.login_files.iter().chain(&record.secret_files);
+    files.map(|file| root.join(file)).collect()
+}
+
+/// How a login goes into the folder of a kind's own settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Room {
+    /// Nothing is there: as the login of those settings.
+    Own,
+    /// Beside a key or an address they go by: as a source of its own.
+    Beside,
+}
+
+/// Whether that folder has room for a login of `kind`. `read`: what is in it,
+/// and `env` what it is launched with.
+///
+/// A sign-in there writes to the login files, so whatever is in them is kept,
+/// used or not (a key in Codex's `auth.json` while `config.toml` names another
+/// provider), and what can't be read counts as something. A login beside other
+/// settings has to be what the agent then runs on (`login_beside_settings`). A
+/// kind that keeps one login has no other place for it: only a login that is
+/// known to be there is in the way.
+///
+/// Where the login goes to the system's keyring beside other settings, nobody
+/// says whether there is one: that is no room either.
+pub(crate) async fn room_for_login(
+    kind: AgentType,
+    read: &OwnRead,
+    env: Option<&EffectiveEnv>,
+) -> Result<Room, FolderTaken> {
+    let account = match (&read.settings, &read.login_beside) {
+        (OwnSettings::Login { account }, _) | (_, Some(account)) => Some(account.clone()),
+        _ => None,
+    };
+    if let Some(account) = account {
+        return Err(FolderTaken::Login { account });
+    }
+    let by_key = matches!(read.settings, OwnSettings::Key { .. });
+    let record = catalog::record(kind).filter(|record| !record.account_modes.is_empty());
+    let Some(record) = record else {
+        return Ok(if by_key { Room::Beside } else { Room::Own });
+    };
+    let env = env.ok_or(FolderTaken::Something)?;
+    if by_key && kind == AgentType::Codex && codex_uses_keyring(env) {
+        return Err(FolderTaken::Something);
+    }
+    let files = sign_in_files(kind, env.overrides());
+    let held = tokio::task::spawn_blocking(move || files.iter().any(|file| holds_something(file)));
+    if held.await.unwrap_or(true) {
+        return Err(match account_in_files(kind, env).await {
+            Some(account) => FolderTaken::Login {
+                account: Some(account),
+            },
+            None => FolderTaken::Something,
+        });
+    }
+    match read.settings {
+        OwnSettings::Nothing => Ok(Room::Own),
+        OwnSettings::Key { .. } if record.login_beside_settings => Ok(Room::Beside),
+        OwnSettings::Key { .. } => Err(FolderTaken::OtherProvider),
+        // Its files, which are known, are empty; what else it goes by isn't.
+        _ if vendors::has_room(kind, env) => Ok(Room::Own),
+        _ => Err(FolderTaken::Something),
+    }
+}
+
+/// Whether Codex keeps a login in the system's keyring, or may.
+fn codex_uses_keyring(env: &EffectiveEnv) -> bool {
+    let store = || {
+        let home = agent_home_dir(AgentType::Codex, env.overrides())?;
+        let config = text_of(&home.join("config.toml"))?.parse::<toml::Table>().ok()?;
+        toml_text(config.get("cli_auth_credentials_store"))
+    };
+    matches!(store().as_deref(), Some("keyring" | "auto"))
+}
+
+/// Whether there is anything in `file`; one that can't be read may have.
+fn holds_something(file: &Path) -> bool {
+    match optional_text(file) {
+        Ok(None) => false,
+        Ok(Some(raw)) => !raw.trim().is_empty() && !holds_nothing(&raw),
+        Err(_) => true,
+    }
+}
+
+/// [`room_for_login`] of `kind` as it is now; its CLI is asked where only that
+/// can tell.
+pub(crate) async fn room_now(
+    db: &AppDatabase,
+    data_dir: &Path,
+    kind: AgentType,
+) -> Result<Room, FolderTaken> {
+    let read = read(db, data_dir, kind).await;
+    let env = own_launch(db, data_dir, kind).await.map(|(_, env)| env);
+    room_for_login(kind, &read, env.as_ref()).await
+}
+
+/// [`room_now`] by what is known already: no CLI is asked.
+pub(crate) async fn room_known(
+    db: &AppDatabase,
+    data_dir: &Path,
+    kind: AgentType,
+) -> Result<Room, FolderTaken> {
+    let (read, launched) = known_launched(db, data_dir, kind).await;
+    let env = launched.map(|(_, env)| env);
+    room_for_login(kind, &read, env.as_ref()).await
+}
+
+/// A fingerprint of what is in [`sign_in_files`] and [`vendors::place`]; `None`
+/// where neither lists any.
+fn login_fingerprint(kind: AgentType, env: &EffectiveEnv) -> Option<String> {
+    let place = vendors::place(kind, env);
+    let mut files = sign_in_files(kind, env.overrides());
+    if files.is_empty() && !place.is_known() {
+        return None;
+    }
+    files.extend(place.files);
+    let mut held = Vec::new();
+    for row in vendors::rows(kind, env) {
+        held.extend_from_slice(row.as_bytes());
+        held.push(0);
+    }
+    for file in &files {
+        match std::fs::read(file) {
+            Ok(bytes) => {
+                held.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+                held.extend_from_slice(&bytes);
+            }
+            Err(error) => held.extend_from_slice(error.kind().to_string().as_bytes()),
+        }
+        held.push(0);
+    }
+    Some(fsio::sha256_hex(&held))
 }
 
 fn in_file(path: &Path) -> FoundIn {
@@ -1478,18 +1716,20 @@ fn codex_entry_key(entry: &toml::Table, env: &EffectiveEnv) -> Option<Option<Str
 
 pub(super) const GEMINI_URL: &str = "https://generativelanguage.googleapis.com";
 
-/// The Google login in the CLI's folder: its account, when known.
-fn gemini_login(place: &gemini::GeminiLocation) -> Option<Option<String>> {
+/// The Google login in the CLI's folder.
+fn gemini_login(place: &gemini::GeminiLocation) -> LoginFile {
     if place.encrypted_storage {
-        return None;
+        return LoginFile::Unreadable;
     }
-    let login = gemini::parse_credentials(&text_of(&place.credentials_path())?)?;
-    let named = login
-        .id_token
-        .as_deref()
-        .and_then(jwt_claims)
-        .and_then(|claims| json_text(&claims, "/email"));
-    Some(named.or_else(|| gemini::parse_active_account(&text_of(&place.accounts_path())?)))
+    LoginFile::read(&place.credentials_path(), |raw| {
+        let login = gemini::parse_credentials(raw)?;
+        let named = login
+            .id_token
+            .as_deref()
+            .and_then(jwt_claims)
+            .and_then(|claims| json_text(&claims, "/email"));
+        Some(named.or_else(|| gemini::parse_active_account(&text_of(&place.accounts_path())?)))
+    })
 }
 
 /// `NAME=value` lines as the `dotenv` package reads them.
@@ -1555,12 +1795,12 @@ fn gemini_cli(env: &EffectiveEnv) -> Look {
     let uses = match method {
         "oauth-personal" if moved => Uses::Unknown,
         "oauth-personal" => match gemini_login(&place) {
-            Some(account) => Uses::Login {
+            LoginFile::Login(account) => Uses::Login {
                 provider: None,
                 account,
             },
-            None if place.encrypted_storage => Uses::Unknown,
-            None => Uses::Nothing,
+            LoginFile::Nothing => Uses::Nothing,
+            LoginFile::Unreadable => Uses::Unknown,
         },
         "gemini-api-key" | "gateway" => {
             let key = found("GEMINI_API_KEY");
@@ -1624,9 +1864,9 @@ fn gemini_cli(env: &EffectiveEnv) -> Look {
 
 /// The gateway of the environment, then the one of `config/config.json` unless
 /// it is switched off there; then the way of signing in of the CLI's settings,
-/// else the one it used last. Its login is in the keychain, which nothing asks
-/// without calling Google, unless it is told to keep it in a file.
-fn antigravity(env: &EffectiveEnv) -> Look {
+/// else the one it used last. Its login is in a file, or in the keychain unless
+/// it is told to keep it in the file, as in a folder of its own.
+fn antigravity(env: &EffectiveEnv, keychain: bool) -> Look {
     // A gateway only Codeg's own environment has never reaches the CLI
     // (`acp::connection::antigravity_launch_env`).
     let launch = env.overrides();
@@ -1635,10 +1875,7 @@ fn antigravity(env: &EffectiveEnv) -> Look {
         return Look::unknown();
     };
     let cli = home.join("antigravity-cli");
-    let login = cli
-        .join("antigravity-oauth-token")
-        .is_file()
-        .then_some(None);
+    let login = antigravity_login(&home);
 
     let config_file = home.join("config").join("config.json");
     let config = text_of(&config_file).and_then(|raw| serde_json::from_str::<Value>(&raw).ok());
@@ -1675,7 +1912,7 @@ fn antigravity(env: &EffectiveEnv) -> Look {
                 login: None,
                 found_in,
             }),
-            login_beside: login,
+            login_beside: login.beside(),
         };
     }
 
@@ -1721,14 +1958,27 @@ fn antigravity(env: &EffectiveEnv) -> Look {
             })
         }
         None | Some("oauth-personal") => {
+            let in_file_only = set("AGY_CLI_FORCE_FILE_TOKEN_STORAGE").is_some();
             return match login {
-                Some(account) => Uses::Login {
+                LoginFile::Login(account) => Uses::Login {
                     provider: None,
                     account,
                 },
-                None if cli.exists() => Uses::Unknown,
+                LoginFile::Unreadable => Uses::Unknown,
+                LoginFile::Nothing if in_file_only => Uses::Nothing,
+                LoginFile::Nothing if keychain => Uses::Ask {
+                    place: match cli.exists() {
+                        true => KEYCHAIN.to_owned(),
+                        false => KEYCHAIN_ALONE.to_owned(),
+                    },
+                    then: Box::new(Uses::Login {
+                        provider: None,
+                        account: None,
+                    }),
+                },
                 // It never ran.
-                None => Uses::Nothing,
+                LoginFile::Nothing if !cli.exists() => Uses::Nothing,
+                LoginFile::Nothing => Uses::Unknown,
             }
             .into()
         }
@@ -1736,8 +1986,20 @@ fn antigravity(env: &EffectiveEnv) -> Look {
     };
     Look {
         uses,
-        login_beside: login,
+        login_beside: login.beside(),
     }
+}
+
+/// The Google login `agy` keeps in a file below `home`, its `GEMINI_HOME`.
+fn antigravity_login(home: &Path) -> LoginFile {
+    let file = home.join("antigravity-cli").join("antigravity-oauth-token");
+    LoginFile::read(&file, |raw| {
+        let stored: Value = serde_json::from_str(raw).ok()?;
+        ["/token/refresh_token", "/token/access_token"]
+            .into_iter()
+            .find_map(|token| json_text(&stored, token))?;
+        Some(json_text(&stored, "/id_token_email"))
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1856,7 +2118,7 @@ fn kimi_code(env: &EffectiveEnv) -> Look {
         (provider != kimi::MANAGED_PROVIDER).then_some(provider)
     });
     if env.non_blank("KIMI_MODEL_NAME") {
-        let beside = provider.is_none() && matches!(login, Ok(true));
+        let beside = provider.is_none() && matches!(login, Ok(Some(true)));
         return Look {
             uses: keyed(
                 None,
@@ -1888,14 +2150,14 @@ fn kimi_code(env: &EffectiveEnv) -> Look {
         .into();
     }
     match login {
-        Ok(true) => Uses::Login {
+        Ok(Some(true)) => Uses::Login {
             provider: None,
             account: None,
         }
         .into(),
-        Ok(false) => Look::nothing(),
-        // Another deployment, whose login lies elsewhere.
-        Err(_) => Look::unknown(),
+        Ok(Some(false)) => Look::nothing(),
+        // It can't be read, or another deployment, whose login lies elsewhere.
+        Ok(None) | Err(_) => Look::unknown(),
     }
 }
 
@@ -2181,30 +2443,215 @@ fn copilot_login(home: &Path) -> std::io::Result<Option<Option<String>>> {
     })))
 }
 
-/// Whether a source of GitHub Copilot is signed in, by its folder: the CLI has
-/// no command that says it. An added login that isn't would run on the account
-/// of `gh`, somebody else's maybe.
-pub(crate) struct CopilotAuthProbe;
+/// Whether a source is signed in, by the files in its folder: for the agents
+/// whose CLI has no command that says it. Only what is certain is said: an
+/// added login that has nothing in its folder isn't signed in (Copilot would
+/// run on the account of `gh` there, somebody else's maybe), and what can't be
+/// read or told is unknown and stops nobody.
+pub(crate) struct FilesAuthProbe;
 
 #[async_trait]
-impl AuthProbe for CopilotAuthProbe {
+impl AuthProbe for FilesAuthProbe {
     async fn probe(&self, launch: &ResolvedLaunch) -> AuthReport {
+        let (kind, added) = (launch.instance.kind(), !launch.instance.is_default());
         let env = EffectiveEnv::new(launch_env_map(launch));
-        let uses = tokio::task::spawn_blocking(move || copilot(&env).uses).await;
-        let (state, account) = match uses.unwrap_or(Uses::Unknown) {
+        let read = tokio::task::spawn_blocking(move || {
+            // Without the keychain: whoever may ask it has done so by now.
+            (look_at(kind, &env, false).uses, login_fingerprint(kind, &env))
+        });
+        let (uses, login) = read.await.unwrap_or((Uses::Unknown, None));
+        let (state, account) = match uses {
             Uses::Login { account, .. } => (AuthState::SignedIn, account),
-            Uses::Endpoint(_) => (AuthState::SignedIn, None),
-            Uses::Elsewhere if !launch.instance.is_default() => (AuthState::SignedOut, None),
-            _ => (AuthState::Unknown, None),
+            Uses::Several => (AuthState::SignedIn, None),
+            Uses::Endpoint(Endpoint { key: Some(_), .. }) => (AuthState::SignedIn, None),
+            Uses::Nothing => (AuthState::SignedOut, None),
+            Uses::Elsewhere if added => (AuthState::SignedOut, None),
+            Uses::Endpoint(_) | Uses::Ask { .. } | Uses::Elsewhere | Uses::Unknown => {
+                (AuthState::Unknown, None)
+            }
         };
         AuthReport {
             state,
             account: account.map(|account| {
-                let seed = format!("copilot\0{account}");
+                let seed = format!("{kind}\0{account}");
                 AccountIdentity(fsio::sha256_hex(seed.as_bytes()))
             }),
             expires_at: None,
+            login,
         }
+    }
+}
+
+/// [`LoginCheck`] as readiness' probes tell it, and by the files they read.
+pub(crate) struct LoginFiles;
+
+/// How often the keychain is asked while a sign-in goes on: that starts a
+/// program each time.
+const KEYCHAIN_EVERY_SECS: i64 = 5;
+
+/// Where in the keychain of this computer the login of `launch` would be.
+async fn place_in_keychain(launch: &ResolvedLaunch) -> Option<String> {
+    let env = EffectiveEnv::new(launch_env_map(launch));
+    let look = look(launch.instance.kind(), &env).await;
+    let beside = asks_beside(launch.instance.kind(), &env, &look);
+    match look.uses {
+        Uses::Ask { place, .. } if [KEYCHAIN, KEYCHAIN_ALONE].contains(&&*place) => Some(place),
+        _ => beside.then(|| KEYCHAIN.to_owned()),
+    }
+}
+
+#[async_trait]
+impl LoginCheck for LoginFiles {
+    async fn look(&self, launch: &ResolvedLaunch) -> AuthReport {
+        let kind = launch.instance.kind();
+        if let Some(place) = place_in_keychain(launch).await {
+            if let Some(state) = login_in_keychain(kind, &place).await {
+                return AuthReport {
+                    state,
+                    ..AuthReport::default()
+                };
+            }
+        }
+        let probe = AuthProbes::global().get(kind);
+        tokio::time::timeout(ASK_LIMIT, probe.probe(launch))
+            .await
+            .unwrap_or_default()
+    }
+
+    async fn stamp(&self, launch: &ResolvedLaunch) -> Option<String> {
+        let kind = launch.instance.kind();
+        let env = EffectiveEnv::new(launch_env_map(launch));
+        let mut files = sign_in_files(kind, env.overrides());
+        files.extend(vendors::place(kind, &env).watched());
+        let mut stamp = String::new();
+        if place_in_keychain(launch).await.is_some() {
+            stamp = (Utc::now().timestamp() / KEYCHAIN_EVERY_SECS).to_string();
+        } else if files.is_empty() {
+            return None;
+        }
+        let told = tokio::task::spawn_blocking(move || {
+            for file in files {
+                let there = std::fs::metadata(&file)
+                    .ok()
+                    .map(|meta| (meta.len(), meta.modified().ok()));
+                stamp.push_str(&format!("{there:?};"));
+            }
+            stamp
+        });
+        told.await.ok()
+    }
+}
+
+/// Qoder's token before its login, which it keeps encrypted in one file: whose
+/// it is, only the CLI can read. Without either it opens no session.
+fn qoder(env: &EffectiveEnv) -> Look {
+    let mut look = vendors_key(AgentType::Qoder, env);
+    let Some(home) = agent_home_dir(AgentType::Qoder, env.overrides()) else {
+        return look;
+    };
+    let login = LoginFile::read(&home.join(".auth").join("user"), |raw| {
+        let raw = raw.trim();
+        let is_base64 = |c: u8| c.is_ascii_alphanumeric() || b"+/=".contains(&c);
+        (!raw.is_empty() && raw.bytes().all(is_base64)).then_some(None)
+    });
+    if matches!(look.uses, Uses::Endpoint(_)) {
+        look.login_beside = login.beside();
+        return look;
+    }
+    match login {
+        LoginFile::Login(account) => Uses::Login {
+            provider: None,
+            account,
+        },
+        LoginFile::Nothing => Uses::Nothing,
+        LoginFile::Unreadable => Uses::Unknown,
+    }
+    .into()
+}
+
+/// Where CodeBuddy keeps its login: beside its editors' data, whatever
+/// `CODEBUDDY_CONFIG_DIR` says (`FilePathService`, 2.192.0).
+fn code_buddy_file(env: &BTreeMap<String, String>) -> Option<PathBuf> {
+    let home = child_home_dir(env)?;
+    let data = if cfg!(target_os = "macos") {
+        home.join("Library").join("Application Support")
+    } else if cfg!(windows) {
+        home.join("AppData").join("Local")
+    } else {
+        home.join(".local").join("share")
+    };
+    let shared = data.join("CodeBuddyExtension").join("Data").join("Public");
+    Some(shared.join("auth").join("Tencent-Cloud.coding-copilot.info"))
+}
+
+/// The login in `file`. The tokens may be encrypted there, the name isn't. One
+/// that was signed out of has a mark beside it until the next sign-in.
+fn code_buddy_login(file: &Path) -> LoginFile {
+    let mut mark = file.as_os_str().to_owned();
+    mark.push(".logged-out");
+    if Path::new(&mark).exists() {
+        return LoginFile::Nothing;
+    }
+    LoginFile::read(file, |raw| {
+        let stored: Value = serde_json::from_str(raw).ok()?;
+        let has = |part: &str| stored.get(part).is_some_and(Value::is_object);
+        (has("auth") && has("account")).then(|| json_text(&stored, "/account/nickname"))
+    })
+}
+
+/// A token, a helper command and a key come before the login, each from the
+/// settings or the environment. Without any of them no session opens; but a
+/// project's settings may have one too, which nobody looks at here.
+fn code_buddy(env: &EffectiveEnv) -> Look {
+    let kind = AgentType::CodeBuddy;
+    let settings_file = agent_home_dir(kind, env.overrides()).map(|dir| dir.join("settings.json"));
+    let settings: Option<Value> = settings_file
+        .as_deref()
+        .and_then(text_of)
+        .and_then(|raw| serde_json::from_str(&raw).ok());
+    let stored = |pointer: &str| json_text(settings.as_ref()?, pointer);
+    let setting = |name: &str| {
+        let in_settings = stored(&format!("/env/{name}")).zip(settings_file.as_deref());
+        in_settings
+            .map(|(value, file)| (value, in_file(file)))
+            .or_else(|| Some((var(env, name)?, in_variable(name))))
+    };
+    let key = setting("CODEBUDDY_AUTH_TOKEN")
+        .map(|(key, found_in)| (Some(key), found_in))
+        .or_else(|| {
+            stored("/apiKeyHelper")?;
+            Some((None, in_file(settings_file.as_deref()?)))
+        })
+        .or_else(|| {
+            setting("CODEBUDDY_API_KEY").map(|(key, found_in)| (Some(key), found_in))
+        });
+    let login = code_buddy_file(env.overrides())
+        .map_or(LoginFile::Unreadable, |file| code_buddy_login(&file));
+    let Some((key, found_in)) = key else {
+        return match login {
+            LoginFile::Login(account) => Uses::Login {
+                provider: None,
+                account,
+            },
+            LoginFile::Nothing => Uses::Elsewhere,
+            LoginFile::Unreadable => Uses::Unknown,
+        }
+        .into();
+    };
+    let base_url = vendors_key_address(kind, |name| Some(setting(name)?.0));
+    // One in the settings comes first whichever source is picked.
+    let is_settings = matches!(found_in, FoundIn::File { .. });
+    Look {
+        login_beside: login.beside().filter(|_| !is_settings),
+        uses: Uses::Endpoint(Endpoint {
+            provider: None,
+            protocol: None,
+            host: base_url.as_deref().and_then(host_of),
+            base_url,
+            key,
+            login: None,
+            found_in,
+        }),
     }
 }
 
@@ -2691,6 +3138,9 @@ pub(super) mod tests {
         home.put(".gemini/oauth_creds.json", r#"{"access_token": "tok"}"#);
         home.put(".gemini/google_accounts.json", r#"{"active": "me@example.com"}"#);
         assert_eq!(gemini_with(&home, &[]).uses, login(None, Some("me@example.com")));
+        home.put(".gemini/oauth_creds.json", r#"{"access_token": "#);
+        assert_eq!(gemini_with(&home, &[]).uses, Uses::Unknown);
+        home.put(".gemini/oauth_creds.json", r#"{"access_token": "tok"}"#);
         // Google's service, reached somewhere else.
         let moved = [("CODE_ASSIST_ENDPOINT", "https://proxy.example")];
         assert_eq!(gemini_with(&home, &moved).uses, Uses::Unknown);
@@ -2758,19 +3208,48 @@ pub(super) mod tests {
         // Its login is in the keychain, if there is one.
         home.put("antigravity-cli/settings.json", "{}");
         assert_eq!(look(&[], &[]).uses, Uses::Unknown);
-        home.put("antigravity-cli/antigravity-oauth-token", "tok");
-        assert_eq!(look(&[], &[]).uses, login(None, None));
+        // Half written, or in a format Codeg doesn't know.
+        for broken in ["", "tok", r#"{"token": {}}"#] {
+            home.put("antigravity-cli/antigravity-oauth-token", broken);
+            assert_eq!(look(&[], &[]).uses, Uses::Unknown, "{broken}");
+        }
+        let token = r#"{"token": {"refresh_token": "tok"}, "id_token_email": "me@example.com"}"#;
+        home.put("antigravity-cli/antigravity-oauth-token", token);
+        let mine = Some("me@example.com");
+        assert_eq!(look(&[], &[]).uses, login(None, mine));
 
         let used = r#"{"methodId": "gemini-api-key"}"#;
         home.put("antigravity-cli/cache/acp-auth-state.json", used);
         assert_eq!(look(&[], &[]).uses, Uses::Unknown);
         let keyed = look(&[], &[("GEMINI_API_KEY", "sk-gem")]);
         assert_eq!(endpoint_of(&keyed).key.as_deref(), Some("sk-gem"));
-        assert_eq!(keyed.login_beside, Some(None));
+        assert_eq!(keyed.login_beside, Some(mine.map(str::to_owned)));
         // The settings name another way than the last one used.
         let chosen = r#"{"auth": {"type": "oauth-personal"}}"#;
         home.put("antigravity-cli/settings.json", chosen);
-        assert_eq!(look(&[], &[]).uses, login(None, None));
+        assert_eq!(look(&[], &[]).uses, login(None, mine));
+    }
+
+    /// Where it may be in the keychain, that is asked; a folder of its own
+    /// keeps it in the file, so without the file there is none.
+    #[test]
+    fn antigravitys_login_is_in_the_keychain_or_in_its_file() {
+        let home = Home::with(&[("antigravity-cli/settings.json", "{}")]);
+        let root = home.text();
+        let look = |set: &[(&str, &str)]| {
+            let mut vars = vec![("GEMINI_HOME", root.as_str())];
+            vars.extend_from_slice(set);
+            look_at(AgentType::Antigravity, &home.env_with(&vars, &[]), true)
+        };
+        let asked = look(&[]);
+        assert!(matches!(asked.uses, Uses::Ask { .. }), "{asked:?}");
+        assert_eq!(asked.answered(AuthState::SignedIn).uses, login(None, None));
+        let own_folder = [("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1")];
+        assert_eq!(look(&own_folder).uses, Uses::Nothing);
+        // Its folder is gone, or never was: the item may be there all the same.
+        std::fs::remove_dir_all(home.path("antigravity-cli")).unwrap();
+        let alone = look(&[]).uses;
+        assert!(matches!(alone, Uses::Ask { place, .. } if place == KEYCHAIN_ALONE));
     }
 
     // DeepSeek
@@ -2849,6 +3328,12 @@ pub(super) mod tests {
         home.put("config.toml", "");
         assert_eq!(look(&[]).uses, login(None, None));
         assert_eq!(look(&shell).login_beside, Some(None));
+        home.put("credentials/kimi-code.json", r#"{"access_"#);
+        assert_eq!(look(&[]).uses, Uses::Unknown);
+        for none in ["{}", r#"{"_codeg_synthetic": true, "access_token": "codeg-local-gate"}"#] {
+            home.put("credentials/kimi-code.json", none);
+            assert_eq!(look(&[]).uses, Uses::Nothing, "{none}");
+        }
         std::fs::remove_file(home.path("credentials/kimi-code.json")).unwrap();
         assert_eq!(look(&[]).uses, Uses::Nothing);
     }
@@ -3067,7 +3552,7 @@ pub(super) mod tests {
                 credential_binding: CredentialBinding::new(instance),
                 provider_binding: None,
             };
-            async move { CopilotAuthProbe.probe(&launch).await }
+            async move { FilesAuthProbe.probe(&launch).await }
         };
         assert_eq!(probe("copilot@work").await.state, AuthState::SignedOut);
         assert_eq!(probe("copilot").await.state, AuthState::Unknown);
@@ -3084,15 +3569,205 @@ pub(super) mod tests {
         assert_eq!(probe("copilot@work").await.state, AuthState::Unknown);
     }
 
+    /// Whatever the login files hold keeps a login out, used or not; and beside
+    /// other settings one goes in only where the agent would run on it.
+    #[tokio::test]
+    async fn a_login_goes_only_where_it_replaces_nothing() {
+        let room = |kind: AgentType, var: &'static str, home: &Home| {
+            let env = home.env(var, &[]);
+            async move {
+                let read = look_at(kind, &env, false).answered(AuthState::SignedOut).into();
+                room_for_login(kind, &read, Some(&env)).await
+            }
+        };
+        let taken = |account: Option<&str>| {
+            Err(FolderTaken::Login {
+                account: account.map(str::to_owned),
+            })
+        };
+        const CODEX: AgentType = AgentType::Codex;
+        let home = Home::with(&[]);
+        assert_eq!(room(CODEX, "CODEX_HOME", &home).await, Ok(Room::Own));
+        for nothing in ["", "{}", "null"] {
+            home.put("auth.json", nothing);
+            assert_eq!(room(CODEX, "CODEX_HOME", &home).await, Ok(Room::Own), "{nothing}");
+        }
+        let provider = "model_provider = \"gw\"\n[model_providers.gw]\nname = \"gw\"\n\
+                        base_url = \"https://gw.example/v1\"\nexperimental_bearer_token = \"sk\"\n";
+        home.put("config.toml", provider);
+        assert_eq!(room(CODEX, "CODEX_HOME", &home).await, Ok(Room::Beside));
+        // Not what is used, and it would be written over.
+        home.put("auth.json", r#"{"OPENAI_API_KEY": "sk-own"}"#);
+        assert_eq!(
+            room(CODEX, "CODEX_HOME", &home).await,
+            Err(FolderTaken::Something)
+        );
+        home.put("auth.json", r#"{"tokens": {"#);
+        assert_eq!(
+            room(CODEX, "CODEX_HOME", &home).await,
+            Err(FolderTaken::Something)
+        );
+
+        let agy = r#"{"token": {"refresh_token": "t"}, "id_token_email": "me@example.com"}"#;
+        let home = Home::with(&[("antigravity-cli/antigravity-oauth-token", agy)]);
+        let agys = room(AgentType::Antigravity, "GEMINI_HOME", &home).await;
+        assert_eq!(agys, taken(Some("me@example.com")));
+
+        // A login may be in the keyring, which nobody asks beside a provider.
+        let home = Home::with(&[(
+            "config.toml",
+            &format!("cli_auth_credentials_store = \"keyring\"\n{provider}"),
+        )]);
+        assert_eq!(
+            room(CODEX, "CODEX_HOME", &home).await,
+            Err(FolderTaken::Something)
+        );
+
+        // Kimi Code would go on with that provider.
+        let kimi = "default_model = \"mine\"\n[models.mine]\nprovider = \"ds\"\n\
+                    [providers.ds]\nbase_url = \"https://api.deepseek.com\"\napi_key = \"sk\"\n";
+        let home = Home::with(&[("config.toml", kimi)]);
+        let kimis = room(AgentType::KimiCode, "KIMI_CODE_HOME", &home).await;
+        assert_eq!(kimis, Err(FolderTaken::OtherProvider));
+
+        let home = Home::with(&[]);
+        let qoders = room(AgentType::Qoder, "QODER_CONFIG_DIR", &home).await;
+        assert_eq!(qoders, Ok(Room::Own));
+        home.put(".auth/user", "b3BhcXVl");
+        let qoders = room(AgentType::Qoder, "QODER_CONFIG_DIR", &home).await;
+        assert_eq!(qoders, taken(None));
+    }
+
+    /// Every kind by the same rule: a login, nothing, or what can't be told;
+    /// another login has another fingerprint.
+    #[tokio::test]
+    async fn the_files_of_an_added_login_tell_whether_it_is_signed_in() {
+        let probe = |kind: AgentType, var: &'static str, home: String| async move {
+            let instance = format!("{}@work", kind.as_wire());
+            let mut env_set = BTreeMap::from([(var.to_owned(), home)]);
+            for name in catalog::record(kind).unwrap().folder_stores.keys() {
+                env_set.insert(name.clone(), "1".to_owned());
+            }
+            let launch = ResolvedLaunch {
+                instance: instance.parse().unwrap(),
+                program: PathBuf::from("agent"),
+                args: Vec::new(),
+                env_set,
+                env_remove: credential_removals(kind, &[], false),
+                home: BTreeMap::new(),
+                credential_binding: CredentialBinding::new(&instance),
+                provider_binding: None,
+            };
+            FilesAuthProbe.probe(&launch).await
+        };
+        let google = r#"{"security": {"auth": {"selectedType": "oauth-personal"}}}"#;
+        let agy = r#"{"token": {"refresh_token": "NAME"}, "id_token_email": "NAME@example.com"}"#;
+        let grok = r#"{"https://auth.x.ai::1": {"key": "NAME", "email": "NAME@example.com"}}"#;
+        let cases = [
+            (
+                AgentType::Antigravity,
+                "GEMINI_HOME",
+                "antigravity-cli/antigravity-oauth-token",
+                agy,
+            ),
+            (
+                AgentType::Gemini,
+                "GEMINI_CLI_HOME",
+                ".gemini/oauth_creds.json",
+                r#"{"access_token": "NAME"}"#,
+            ),
+            (
+                AgentType::KimiCode,
+                "KIMI_CODE_HOME",
+                "credentials/kimi-code.json",
+                r#"{"access_token": "NAME"}"#,
+            ),
+            (AgentType::Grok, "GROK_HOME", "auth.json", grok),
+            (AgentType::Qoder, "QODER_CONFIG_DIR", ".auth/user", "NAME=="),
+        ];
+        for (kind, var, file, text) in cases {
+            let home = Home::with(&[(".gemini/settings.json", google)]);
+            let now = || probe(kind, var, home.text());
+            let none = now().await;
+            assert_eq!(none.state, AuthState::SignedOut, "{kind}");
+            home.put(file, &text.replace("NAME", "one"));
+            let one = now().await;
+            assert_eq!(one.state, AuthState::SignedIn, "{kind}");
+            assert_eq!(one.login, now().await.login, "{kind}");
+            home.put(file, &text.replace("NAME", "two"));
+            let two = now().await;
+            assert!(two.login.is_some() && two.login != one.login, "{kind}");
+            home.put(file, "{");
+            assert_eq!(now().await.state, AuthState::Unknown, "{kind}");
+        }
+    }
+
+    /// Its login is in no folder of its own, so its settings are given a folder
+    /// here and the login another.
     #[test]
-    fn an_agent_whose_files_say_nothing_is_unknown_without_its_vendors_key() {
+    fn code_buddy_is_signed_in_by_the_file_its_editors_share() {
+        let (home, settings) = (Home::with(&[]), Home::with(&[]));
+        let (root, folder) = (home.text(), settings.text());
+        let vars = [
+            (if cfg!(windows) { "USERPROFILE" } else { "HOME" }, root.as_str()),
+            ("CODEBUDDY_CONFIG_DIR", folder.as_str()),
+        ];
+        let look = |shell: &[(&str, &str)]| {
+            look_at(AgentType::CodeBuddy, &home.env_with(&vars, shell), false)
+        };
+        // A project's settings may have a key.
+        assert_eq!(look(&[]).uses, Uses::Elsewhere);
+
+        let env = home.env_with(&vars, &[]);
+        let file = code_buddy_file(env.overrides()).unwrap();
+        assert!(file.starts_with(&root), "{}", file.display());
+        let listed = vendors::place(AgentType::CodeBuddy, &env).watched();
+        assert_eq!(listed.as_slice(), std::slice::from_ref(&file));
+        let put = |text: &str| {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, text).unwrap();
+        };
+        put(r#"{"account": {"uid": "u", "nickname": "Me"}, "auth": {"accessToken": {"v": 1}}}"#);
+        assert_eq!(look(&[]).uses, login(None, Some("Me")));
+        assert_eq!(login_account(AgentType::CodeBuddy, &env).as_deref(), Some("Me"));
+        let keyed = look(&[("CODEBUDDY_API_KEY", "key")]);
+        assert_eq!(endpoint_of(&keyed).key.as_deref(), Some("key"));
+        assert_eq!(keyed.login_beside, Some(Some("Me".to_owned())));
+
+        settings.put("settings.json", r#"{"env": {"CODEBUDDY_API_KEY": "stored"}}"#);
+        assert_eq!(endpoint_of(&look(&[])).key.as_deref(), Some("stored"));
+        assert_eq!(look(&[]).login_beside, None);
+        settings.put("settings.json", r#"{"apiKeyHelper": "/bin/token"}"#);
+        assert_eq!(endpoint_of(&look(&[])).key, None);
+        let token = look(&[("CODEBUDDY_AUTH_TOKEN", "tok")]);
+        assert_eq!(endpoint_of(&token).key.as_deref(), Some("tok"));
+        settings.put("settings.json", "{}");
+
+        let mark = file.with_file_name("Tencent-Cloud.coding-copilot.info.logged-out");
+        std::fs::write(&mark, "").unwrap();
+        assert_eq!(look(&[]).uses, Uses::Elsewhere, "signed out");
+        std::fs::remove_file(&mark).unwrap();
+        put("{\"acc");
+        assert_eq!(look(&[]).uses, Uses::Unknown);
+    }
+
+    #[test]
+    fn qoder_takes_a_token_of_the_environment_before_its_login() {
         let home = Home::with(&[]);
         let look = |shell: &[(&str, &str)]| {
-            look_at(AgentType::Qoder, &home.env("HOME", shell), false)
+            look_at(AgentType::Qoder, &home.env("QODER_CONFIG_DIR", shell), false)
         };
-        assert_eq!(look(&[]).uses, Uses::Unknown);
-        let keyed = look(&[("QODER_PERSONAL_ACCESS_TOKEN", "pat")]);
+        let token = [("QODER_PERSONAL_ACCESS_TOKEN", "pat")];
+        assert_eq!(look(&[]).uses, Uses::Nothing);
+        assert_eq!(look(&token).login_beside, None);
+        home.put(".auth/user", "b3BhcXVl\n");
+        assert_eq!(look(&[]).uses, login(None, None));
+        let keyed = look(&token);
         assert_eq!(endpoint_of(&keyed).key.as_deref(), Some("pat"));
+        assert_eq!(keyed.login_beside, Some(None));
+        // A format Codeg doesn't know may be a login all the same.
+        home.put(".auth/user", "{\"v\": 2}");
+        assert_eq!(look(&[]).uses, Uses::Unknown);
     }
 
     // What is kept of it

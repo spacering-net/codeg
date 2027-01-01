@@ -100,6 +100,11 @@
 //! model request `Pe` in five, and the other way round on darwin/x64. The
 //! anchor takes either order of the comparison and any parameter name.
 //!
+//! `2026.12.29-c9d2c23` keeps that minifier's form and names the options `$e`,
+//! in all six archives. `$` is part of a JavaScript name but not of `\w`, so
+//! every pattern here spells a name `[\w$]+`: read as `e`, the options were not
+//! the ones the closure passes, and the closure stayed without its splice.
+//!
 //! So nothing about the splice is transcribed by hand any more:
 //!
 //!   * the anchor ([`RUN_OPTIONS_ANCHOR`]) is matched structurally, with the
@@ -166,6 +171,7 @@ const TRIAGED_AFFECTED_VERSIONS: &[&str] = &[
     "2026.12.14-b001b4d",
     "2026.12.15-99da7c2",
     "2026.12.23-045d656",
+    "2026.12.29-c9d2c23",
 ];
 
 /// Cursor agent-cli versions whose bundle was inspected and found to already
@@ -197,7 +203,8 @@ const AGENT_SESSION_MODULE: &str = "\"./src/acp/agent-session.ts\"";
 /// `2026.12.23-045d656`, whose minifier also names the callbacks' parameters
 /// freely.
 ///
-/// Every identifier Cursor's minifier owns is a wildcard: the debug-log callee
+/// Every identifier Cursor's minifier owns is a wildcard (`[\w$]+`: a name may
+/// hold a `$`, which `\w` leaves out): the debug-log callee
 /// (`S.debugLog` in the September 2 generation, `w.debugLog` from September 15,
 /// `I.cY` once exports were minified too) and the `onErrorNotRetried` module
 /// (`P` → `I` → `y`) and its export. What is pinned is the shape — two
@@ -207,12 +214,13 @@ const AGENT_SESSION_MODULE: &str = "\"./src/acp/agent-session.ts\"";
 /// the ACP chunk, and [`plan_splice`] refuses to touch a bundle where it does
 /// not.
 const RUN_OPTIONS_ANCHOR: &str = concat!(
-    r#"(\)\),\{|\),)onConnectionStateChange:\w+=>\{"#,
-    r#"(?:"reconnecting"===\w+\.state|\w+\.state==="reconnecting")\?"#,
-    r#"\(0,(\w+\.\w+)\)\("Connection state: reconnecting"\):"#,
-    r#"(?:"connected"===\w+\.state|\w+\.state==="connected")&&"#,
-    r#"\(0,(\w+\.\w+)\)\("Connection state: connected"\)\},"#,
-    r#"onErrorNotRetried:\w+=>\{\(0,\w+\.\w+\)\(\{configProvider:this\.sharedServices\.configProvider,info:\w+\}\)\}\}"#,
+    r#"(\)\),\{|\),)onConnectionStateChange:[\w$]+=>\{"#,
+    r#"(?:"reconnecting"===[\w$]+\.state|[\w$]+\.state==="reconnecting")\?"#,
+    r#"\(0,([\w$]+\.[\w$]+)\)\("Connection state: reconnecting"\):"#,
+    r#"(?:"connected"===[\w$]+\.state|[\w$]+\.state==="connected")&&"#,
+    r#"\(0,([\w$]+\.[\w$]+)\)\("Connection state: connected"\)\},"#,
+    r#"onErrorNotRetried:[\w$]+=>\{\(0,[\w$]+\.[\w$]+\)\("#,
+    r#"\{configProvider:this\.sharedServices\.configProvider,info:[\w$]+\}\)\}\}"#,
 );
 
 /// The declarator that starts building the run options the policy lands in:
@@ -221,7 +229,7 @@ const RUN_OPTIONS_ANCHOR: &str = concat!(
 /// declarator and the insertion point is what says both sit in one declarator
 /// list (see [`declaration_reaches`]); the local it captures is the object the
 /// follow-up splice has to write to (see [`run_options_local`]).
-const RUN_OPTIONS_DECL: &str = r"(\w+)=(?:Object\.assign\()*\{conversationId:";
+const RUN_OPTIONS_DECL: &str = r"([\w$]+)=(?:Object\.assign\()*\{conversationId:";
 
 /// The closure every action of a prompt is run through, from the builds that
 /// carry the completion drain: `E=e=>this.sharedServices.agentClient.run(t,…,
@@ -234,8 +242,9 @@ const RUN_OPTIONS_DECL: &str = r"(\w+)=(?:Object\.assign\()*\{conversationId:";
 /// `F` elsewhere in `2026.11.13-eacade1` (darwin/x64 passing its tools as `T`),
 /// `O` in every archive of `2026.11.22-e9042b2`, `2026.11.30-6facbbb`,
 /// `2026.12.02-5c6ebdc` and `2026.12.04-3564be9`, `_` in every archive of
-/// `2026.12.10-bbb5732`, `2026.12.14-b001b4d` and `2026.12.15-99da7c2`, and
-/// `Ce=he=>…` in every archive of `2026.12.23-045d656`.
+/// `2026.12.10-bbb5732`, `2026.12.14-b001b4d` and `2026.12.15-99da7c2`,
+/// `Ce=he=>…` in every archive of `2026.12.23-045d656`, and `we=me=>…` in
+/// `2026.12.29-c9d2c23` (`Se` on windows).
 /// The drain reuses it for follow-ups, run options and all.
 ///
 /// Captures the parameter, the follow-up splice when one is already there, and
@@ -245,14 +254,15 @@ const RUN_OPTIONS_DECL: &str = r"(\w+)=(?:Object\.assign\()*\{conversationId:";
 /// `=>` directly (or through this patch's own prefix) is what keeps an earlier,
 /// unrelated arrow function from being taken for it.
 const RUN_CLOSURE: &str = concat!(
-    r"(\w+)=>(void\(\w+\.enableAgentRetries=[^;]*?\)\|\|)?",
+    r"([\w$]+)=>(void\([\w$]+\.enableAgentRetries=[^;]*?\)\|\|)?",
     r"this\.sharedServices\.agentClient\.run\(((?:[^()]|\(\))*)\)",
 );
 
 /// Declarator that binds the `ConversationAction` the run options are built
 /// for. Its local is the one thing the injected policy has to name, so it is
 /// read out of the bundle rather than remembered.
-const ACTION_LOCAL_DECL: &str = r#"(\w+)=new \w+\.ConversationAction\(\{action:\{case:"userMessageAction""#;
+const ACTION_LOCAL_DECL: &str =
+    r#"([\w$]+)=new [\w$]+\.ConversationAction\(\{action:\{case:"userMessageAction""#;
 
 /// codeg's own earlier splice, which named the local from a table instead of
 /// from the bundle. Matched so the wrong-local installs it left behind can be
@@ -430,17 +440,12 @@ fn unique_action_local(content: &str) -> Option<(usize, String)> {
         return None;
     }
     let whole = first.get(0)?;
-    // `(\w+)=` also matches the last segment of a member-expression target:
+    // The pattern also matches the last segment of a member-expression target:
     // `this.action=new c.ConversationAction({…})` would hand back `action`,
     // which is not a binding at all. Naming it in the policy is the one misread
     // the injected guard cannot survive — an undeclared identifier throws
     // before `!(L&&L.action)` ever runs — so a leading `.` disqualifies it.
-    // A leading `$` does too: `$` is an identifier character that `\w` does
-    // not cover, so a minified `$f` would come back as `f`, a different name.
-    if matches!(
-        content.as_bytes()[..whole.start()].last(),
-        Some(b'.') | Some(b'$')
-    ) {
+    if content.as_bytes()[..whole.start()].last() == Some(&b'.') {
         return None;
     }
     Some((whole.start(), first.get(1)?.as_str().to_string()))
@@ -591,7 +596,7 @@ fn plan_splice(content: &str) -> Option<BundleSplice> {
 /// The local the run options are bound to: the one run-options declarator
 /// between the action's declarator and the splice point, so the object the
 /// first splice went into. `None` when there is not exactly one, or when its
-/// name is the tail of something else (`.w=`, `$w=`).
+/// name is the tail of a member expression (`.w=`).
 fn run_options_local(content: &str, decl_start: usize, splice_at: usize) -> Option<String> {
     let between = content.get(decl_start..splice_at)?;
     let mut decls = run_options_decl().captures_iter(between);
@@ -600,10 +605,7 @@ fn run_options_local(content: &str, decl_start: usize, splice_at: usize) -> Opti
         return None;
     }
     let name = first.get(1)?;
-    if matches!(
-        content.as_bytes()[..decl_start + name.start()].last(),
-        Some(b'.') | Some(b'$')
-    ) {
+    if content.as_bytes()[..decl_start + name.start()].last() == Some(&b'.') {
         return None;
     }
     Some(name.as_str().to_string())
@@ -649,11 +651,6 @@ fn plan_follow_up(content: &str, options_local: &str) -> FollowUpPlan {
     let Some(param) = closure.get(1) else {
         return FollowUpPlan::Unrecognised;
     };
-    // `$e=>` would come back as `e`, a different name (see
-    // `unique_action_local`).
-    if matches!(content.as_bytes()[..param.start()].last(), Some(b'$')) {
-        return FollowUpPlan::Unrecognised;
-    }
     // The call has to be the arrow's whole body for the prefix to wrap exactly
     // it. Followed by `,` `;` `)` or `}` it is; followed by anything else it is
     // the left operand of something, and some operators (`??`) cannot even
@@ -1232,6 +1229,33 @@ mod tests {
         r#"await Ce(Ae)"#,
     );
 
+    /// The statement as `2026.12.29-c9d2c23` ships it on darwin/arm64
+    /// (`dist-package/6349.index.js`), whose options are named `$e`.
+    /// darwin/x64 (`7822`) and both linux archives (`6136`) ship the same
+    /// bytes, and both windows ones (`2774` arm64, `9716` x64) name
+    /// `onErrorNotRetried`'s module `S` instead of `w`.
+    const REAL_2026_12_29_RUN_OPTIONS: &str = concat!(
+        r#"xe=new y.ConversationAction({action:{case:"userMessageAction",value:ue}}),"#,
+        r#"$e={conversationId:this.agentStore.getId(),headers:(0,x.o)(this.agentStore),"#,
+        r#"requestedModel:Me.requestedModel,...(0,C.U)({modelManager:this.sharedServices.modelManager,"#,
+        r#"configProvider:this.sharedServices.configProvider,parentMaxMode:ve?.maxMode}),"#,
+        r#"onConnectionStateChange:me=>{me.state==="reconnecting"?"#,
+        r#"(0,t.cY)("Connection state: reconnecting"):me.state==="connected"&&"#,
+        r#"(0,t.cY)("Connection state: connected")},onErrorNotRetried:me=>{"#,
+        r#"(0,w.Z)({configProvider:this.sharedServices.configProvider,info:me})}}"#,
+    );
+
+    /// What follows [`REAL_2026_12_29_RUN_OPTIONS`] up to the first run. The
+    /// linux archives name the tools `Ne`, and windows also the closure `Se`.
+    const REAL_2026_12_29_RUN_CLOSURE: &str = concat!(
+        r#";(0,V.sx)("cli.request.create",{length:H.length,model:ve?.modelId??"#,
+        r#"this.currentModel.modelId??"unknown",mode:D,conversationId:this.agentStore.getId()});"#,
+        r#"const ke=await this.mcpLease.getTools(A);"#,
+        r#"we=me=>this.sharedServices.agentClient.run(A,this.agentStore.getConversationStateStructure(),"#,
+        r#"me,Me.modelDetails,ye,this.resources,this.agentStore.getBlobStore(),he,this.agentStore,ke,$e),"#,
+        r#"await we(xe)"#,
+    );
+
     /// What follows [`REAL_ES2020_RUN_OPTIONS`] up to the first run, exactly as
     /// `2026.10.01-14929f9` and both `2026.10.14` builds ship it on darwin/arm64:
     /// the closure every action of the prompt is run through, which the
@@ -1327,6 +1351,7 @@ mod tests {
                 "Pe",
                 "}),",
             ),
+            ("2026.12.29", REAL_2026_12_29_RUN_OPTIONS, "xe", "}),"),
         ] {
             let tmp = tempfile::tempdir().unwrap();
             write_bundle(tmp.path(), &chunk(run_options));
@@ -1413,6 +1438,7 @@ mod tests {
             REAL_DARWIN_RUN_OPTIONS,
             REAL_ES2020_RUN_OPTIONS,
             REAL_2026_12_23_RUN_OPTIONS,
+            REAL_2026_12_29_RUN_OPTIONS,
         ] {
             let tmp = tempfile::tempdir().unwrap();
             write_bundle(tmp.path(), &chunk(run_options));
@@ -1590,7 +1616,7 @@ mod tests {
         }
     }
 
-    // `(\w+)=` also fits the tail of a member-expression target. Adopting
+    // The pattern also fits the tail of a member-expression target. Adopting
     // `action` out of `this.action=new c.ConversationAction({…})` would name
     // something that is not a binding at all, and an undeclared identifier
     // throws before the injected `!(L&&L.action)` guard can absorb it — the one
@@ -1609,25 +1635,26 @@ mod tests {
         );
     }
 
-    // Same failure through a different door: `$` is legal in a JavaScript
-    // identifier but not in `\w`, so `$f=new …` would be read as a binding
-    // named `f` — which, absent some other `f` in scope, throws just the same.
+    // `$` is legal in a JavaScript identifier but not in `\w`, so `$f=new …`
+    // would be read as a binding named `f` — which, absent some other `f` in
+    // scope, throws just the same. The name has to come back whole.
     #[test]
-    fn a_dollar_binding_is_not_read_as_its_tail() {
-        for (run_options, declarator) in [
-            (REAL_DARWIN_RUN_OPTIONS, "y=new c.ConversationAction("),
-            (REAL_ES2020_RUN_OPTIONS, "f=new d.ConversationAction("),
+    fn a_dollar_binding_is_read_whole() {
+        for (run_options, declarator, local) in [
+            (REAL_DARWIN_RUN_OPTIONS, "y=new c.ConversationAction(", "$y"),
+            (REAL_ES2020_RUN_OPTIONS, "f=new d.ConversationAction(", "$f"),
         ] {
             let tmp = tempfile::tempdir().unwrap();
             assert!(run_options.contains(declarator));
-            let dollar = format!("${declarator}");
-            write_bundle(
-                tmp.path(),
-                &chunk(&run_options.replace(declarator, &dollar)),
-            );
+            let original = chunk(&run_options.replace(declarator, &format!("${declarator}")));
+            write_bundle(tmp.path(), &original);
             assert_eq!(
                 maybe_apply(tmp.path(), SAMPLE_VERSION),
-                CompatPatchStatus::PatternMismatch
+                CompatPatchStatus::Applied
+            );
+            assert_eq!(
+                patched_bundle(tmp.path()).replacen(&retry_policy_expression(local), "", 1),
+                original
             );
         }
     }
@@ -1837,6 +1864,16 @@ mod tests {
                 "Re",
                 "he",
                 "Ce",
+                "A",
+            ),
+            (
+                chunk(&format!(
+                    "{REAL_2026_12_29_RUN_OPTIONS}{REAL_2026_12_29_RUN_CLOSURE}"
+                )),
+                "xe",
+                "$e",
+                "me",
+                "we",
                 "A",
             ),
         ] {

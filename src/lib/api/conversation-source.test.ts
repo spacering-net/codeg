@@ -35,7 +35,11 @@ it("waits for an agent that is slow to start when it switches", async () => {
   ).resolves.toMatchObject(SOURCE)
   expect(call).toHaveBeenCalledWith(
     "source_switch",
-    expect.objectContaining({ conversationId: 5, to: "codex@work" }),
+    expect.objectContaining({
+      conversationId: 5,
+      to: "codex@work",
+      keepAll: false,
+    }),
     { timeoutMs: 600_000 }
   )
 })

@@ -7,6 +7,7 @@ import { usePathname } from "next/navigation"
 import { useRouter } from "next/navigation"
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
+import { SignInNotices } from "@/components/agents/sign-in/sign-in-notices"
 import { AppToaster } from "@/components/ui/app-toaster"
 import { cn } from "@/lib/utils"
 import { ThemeScene } from "@/components/theme-scene"
@@ -172,6 +173,7 @@ export function SettingsShell({ children }: SettingsShellProps) {
           {children}
         </section>
       </div>
+      <SignInNotices />
       <AppToaster position="bottom-right" closeButton duration={4000} />
     </div>
   )

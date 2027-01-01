@@ -9,7 +9,7 @@
   "home_vars": [["DSH_HOME"], ["DEEPSEEK_ACP_SESSIONS_ROOT", "DSH_HOME"]],
   "account_modes": ["separate_folder"],
   "sign_in": ["terminal"],
-  "login": { "args": ["--setup"] },
+  "login": { "args": ["--setup"], "whole_app": true },
   "static_caps": {
     "fork": "checkpoint",
     "rewind": "conversation",

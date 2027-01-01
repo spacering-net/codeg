@@ -136,6 +136,16 @@ function attachOverlayScrollbars(node: HTMLElement): (() => void) | null {
   const observer = new ResizeObserver(placeRail)
   observer.observe(node)
   if (node.offsetParent) observer.observe(node.offsetParent)
+  // While the box opens it is scaled, and a transformed box holds its fixed
+  // children: the rail then sits off to its side and counts as something to
+  // scroll to. What was measured then is measured again once the box is still,
+  // or a dialog with nothing to scroll shows both bars.
+  const settled = (event: AnimationEvent) => {
+    if (event.target !== node) return
+    placeRail()
+    instance.update(true)
+  }
+  node.addEventListener("animationend", settled)
   // The library cancels a wheel over its bar and hands it on only to a host
   // that is the bar's parent; the rail is in between, so it is handed on
   // here, where the cancelled event bubbles to. (A fixed box's native wheel
@@ -149,6 +159,7 @@ function attachOverlayScrollbars(node: HTMLElement): (() => void) | null {
   }
   rail.addEventListener("wheel", forwardWheel, { passive: true })
   return () => {
+    node.removeEventListener("animationend", settled)
     rail.removeEventListener("wheel", forwardWheel)
     observer.disconnect()
     instance.destroy()

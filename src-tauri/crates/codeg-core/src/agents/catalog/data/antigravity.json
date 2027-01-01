@@ -8,7 +8,7 @@
       "source": "https://github.com/google-antigravity/antigravity-cli/releases"
     }
   ],
-  "tested_version": "1.6.6",
+  "tested_version": "1.6.7",
   "home_vars": [["GEMINI_HOME"]],
   "store_vars": ["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"],
   "folder_stores": { "AGY_CLI_FORCE_FILE_TOKEN_STORAGE": "1" },
@@ -46,5 +46,6 @@
     "mcp",
     "advanced"
   ],
-  "secret_files": ["antigravity-cli/antigravity-oauth-token"]
+  "secret_files": ["antigravity-cli/antigravity-oauth-token"],
+  "sign_out_files": ["antigravity-cli/antigravity-oauth-token"]
 }

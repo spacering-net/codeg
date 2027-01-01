@@ -64,6 +64,7 @@ import { WindowControls } from "@/components/layout/window-controls"
 import { FileWorkspaceTabBar } from "@/components/files/file-workspace-tab-bar"
 import { FileWorkspaceHeader } from "@/components/files/file-workspace-header"
 import { FileWorkspacePanel } from "@/components/files/file-workspace-panel"
+import { SignInNotices } from "@/components/agents/sign-in/sign-in-notices"
 import { AppToaster } from "@/components/ui/app-toaster"
 import { MobileUiOffer } from "@/components/mobile/mobile-ui-offer"
 import {
@@ -1508,6 +1509,7 @@ function FolderLayoutShell({ children }: { children: React.ReactNode }) {
           </div>
         </>
       )}
+      <SignInNotices />
       <AppToaster
         position="bottom-right"
         duration={TOAST_DURATION_MS}

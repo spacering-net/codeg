@@ -202,6 +202,40 @@ async fn qoder_detection_and_diagnostics_probe_the_selected_cli_before_npm() {
     .await;
 }
 
+/// Qoder IDE's `qoder.cmd` comes first on PATH: the CLI is found behind it, and
+/// without one Qoder isn't installed.
+#[cfg(windows)]
+#[tokio::test]
+async fn the_ides_qoder_command_is_not_taken_for_the_cli() {
+    let root = tempfile::tempdir().unwrap();
+    let ide = crate::acp::qoder::tests::ide_fixture(root.path());
+    let npm = crate::acp::qoder::tests::npm_fixture(root.path(), false);
+    std::fs::remove_file(&npm).unwrap();
+    let dirs = [ide.parent().unwrap(), npm.parent().unwrap()];
+    // Before the rest of PATH, which tests that run beside this one need.
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let find = |dirs: &[&Path]| {
+        let first = dirs.iter().map(|dir| dir.to_path_buf());
+        let path = std::env::join_paths(first.chain(std::env::split_paths(&inherited))).unwrap();
+        async move {
+            temp_env::async_with_vars([("PATH", Some(path))], async {
+                let listed = NpxCommandResolver::default()
+                    .resolve_for_list(AgentType::Qoder, "qoder")
+                    .await;
+                (resolve_npx_command_for(AgentType::Qoder, "qoder").await, listed)
+            })
+            .await
+        }
+    };
+    let cli = npm.with_file_name("qodercli.cmd");
+    let (found, listed) = find(&dirs).await;
+    let name = |path: Option<PathBuf>| path.map(|p| p.to_string_lossy().to_lowercase());
+    assert_eq!(name(found), name(Some(cli.clone())));
+    assert_eq!(name(listed), name(Some(cli)));
+    let (alone, _) = find(&dirs[..1]).await;
+    assert_ne!(name(alone), name(Some(ide)));
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_failing_declared_probe_falls_back_to_the_version_convention() {
@@ -668,7 +702,10 @@ fn qoder_resolves_qodercli_outside_windows() {
 fn qoder_native_install_is_the_official_install_directory() {
     let home = tempfile::tempdir().expect("tempdir");
     assert_eq!(qoder_native_install(home.path()), None);
-    let cli = home.path().join(".qoder/bin/qodercli/qodercli");
+    let cli = home
+        .path()
+        .join(".qoder/bin/qodercli")
+        .join(binary_cache::executable_file_name("qodercli"));
     std::fs::create_dir_all(&cli).expect("dir in its place");
     assert_eq!(qoder_native_install(home.path()), None, "a directory is no CLI");
     std::fs::remove_dir(&cli).expect("remove dir");

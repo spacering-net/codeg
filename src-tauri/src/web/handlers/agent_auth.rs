@@ -36,6 +36,7 @@ pub fn routes() -> Router {
     Router::new()
         .route("/agent_auth_start", post(agent_auth_start))
         .route("/agent_auth_submit_code", post(agent_auth_submit_code))
+        .route("/agent_auth_confirm", post(agent_auth_confirm))
         .route("/agent_auth_cancel", post(agent_auth_cancel))
         .route("/agent_auth_sign_out", post(agent_auth_sign_out))
         .route("/agent_auth_flow", post(agent_auth_flow))
@@ -65,7 +66,7 @@ fn client_origin(
     ClientOrigin::Direct { peer, forwarded }
 }
 
-fn request_origin(
+pub(super) fn request_origin(
     channel: Option<Extension<RequestChannel>>,
     auth: Option<Extension<AuthKind>>,
     connect: Option<Extension<ConnectInfo<SocketAddr>>>,
@@ -92,7 +93,17 @@ pub struct StartParams {
 #[serde(rename_all = "camelCase")]
 pub struct SubmitCodeParams {
     pub instance: AgentInstanceId,
+    #[serde(default)]
+    pub flow: Option<u64>,
     pub code: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FlowParams {
+    pub instance: AgentInstanceId,
+    #[serde(default)]
+    pub flow: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -119,16 +130,39 @@ pub async fn agent_auth_submit_code(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<SubmitCodeParams>,
 ) -> Result<Json<SignInFlow>, AppCommandError> {
-    commands::agent_auth_submit_code_core(&state.sign_in, params.instance, params.code)
+    let SubmitCodeParams {
+        instance,
+        flow,
+        code,
+    } = params;
+    commands::agent_auth_submit_code_core(&state.sign_in, instance, flow, code)
+        .await
+        .map(Json)
+}
+
+pub async fn agent_auth_confirm(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<FlowParams>,
+) -> Result<Json<SignInFlow>, AppCommandError> {
+    commands::agent_auth_confirm_core(&state.sign_in, params.instance, params.flow)
         .await
         .map(Json)
 }
 
 pub async fn agent_auth_cancel(
     Extension(state): Extension<Arc<AppState>>,
-    Json(params): Json<InstanceParams>,
+    Json(params): Json<FlowParams>,
 ) -> Result<Json<()>, AppCommandError> {
-    commands::agent_auth_cancel_core(&state.sign_in, params.instance).map(Json)
+    commands::agent_auth_cancel_core(
+        &state.sign_in,
+        &state.db,
+        &state.data_dir,
+        &state.emitter,
+        params.instance,
+        params.flow,
+    )
+    .await
+    .map(Json)
 }
 
 pub async fn agent_auth_sign_out(
@@ -137,6 +171,7 @@ pub async fn agent_auth_sign_out(
 ) -> Result<Json<()>, AppCommandError> {
     commands::agent_auth_sign_out_core(
         &state.sign_in,
+        &state.connection_manager,
         &state.db,
         &state.data_dir,
         &state.emitter,

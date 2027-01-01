@@ -131,8 +131,7 @@ fn gemini_installed() -> Detected {
 fn report(state: AuthState) -> AuthReport {
     AuthReport {
         state,
-        account: None,
-        expires_at: None,
+        ..AuthReport::default()
     }
 }
 
@@ -1563,6 +1562,58 @@ async fn an_agent_tells_its_own_sign_in() {
     h.service.report_auth(&stranger, AuthState::SignedOut);
     assert!(h.service.snapshot(&stranger).is_none());
     assert!(h.published().is_empty());
+}
+
+/// Files that hold a login don't say it is good: the one that was refused
+/// stays refused until another is in them, or the user looks again.
+#[tokio::test]
+async fn a_refused_login_in_a_file_holds_until_there_is_another() {
+    let h = harness().await;
+    h.natives.set(Cli::Claude, claude_installed());
+    let holds = |login: &str| {
+        *h.probe.report.lock().unwrap() = AuthReport {
+            login: Some(login.to_owned()),
+            ..report(AuthState::SignedIn)
+        };
+    };
+    holds("old");
+    assert_eq!(h.snapshot(&claude()).await.auth, AuthState::SignedIn);
+    let auth = || h.service.snapshot(&claude()).unwrap().auth;
+    let looks = || h.probe.calls();
+
+    let before = looks();
+    h.service.report_auth_failure(&claude());
+    assert_eq!(auth(), AuthState::SignedOut);
+    // Which login that was is read at once.
+    wait_until("the look after it", || looks() > before).await;
+    h.service.settings_changed(CLAUDE).await;
+    assert_eq!(auth(), AuthState::SignedOut);
+    holds("new");
+    h.service.settings_changed(CLAUDE).await;
+    assert_eq!(auth(), AuthState::SignedIn);
+
+    h.service.report_auth_failure(&claude());
+    assert_eq!(auth(), AuthState::SignedOut);
+    assert_eq!(h.snapshot(&claude()).await.auth, AuthState::SignedIn);
+}
+
+/// What the agent said of itself is the answer where the files can't tell,
+/// also after another look at them.
+#[tokio::test]
+async fn an_agents_word_stands_where_nothing_else_tells() {
+    let h = harness().await;
+    h.natives.set(Cli::Claude, claude_installed());
+    *h.probe.report.lock().unwrap() = AuthReport::default();
+    let snapshot = h.snapshot(&claude()).await;
+    assert_eq!(snapshot.auth, AuthState::Unknown);
+    assert_eq!(snapshot.launch, LaunchState::Ready, "what isn't known stops nobody");
+
+    h.service.report_auth(&claude(), AuthState::SignedIn);
+    h.service.look_again(&claude()).await;
+    assert_eq!(h.service.snapshot(&claude()).unwrap().auth, AuthState::SignedIn);
+
+    // The user looks again: what it said may be long ago.
+    assert_eq!(h.snapshot(&claude()).await.auth, AuthState::Unknown);
 }
 
 /// Signed in under its new settings, without the user asking to look again.

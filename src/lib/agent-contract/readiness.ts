@@ -122,7 +122,16 @@ export type SignInInteraction =
   | { type: "browser"; url: string }
   | { type: "device_code"; url: string; user_code: string }
   | { type: "paste_code"; url: string }
-  | { type: "terminal"; command: string }
+  | {
+      type: "terminal"
+      command: string
+      /** The page it asks to open, once its output shows one. */
+      url?: string
+      /** The code it asks to enter there. */
+      user_code?: string
+      /** It begins with a question: the terminal has to be seen. */
+      asks?: boolean
+    }
   | { type: "unknown" }
 
 export const SIGN_IN_INTERACTION_TYPES = [
@@ -140,6 +149,12 @@ export const SIGN_IN_FAILURES = [
   "no_sign_in",
   "needs_local_browser",
   "not_installed",
+  /** Nobody finished it in time. */
+  "timed_out",
+  /** It ended, and nothing says whether somebody signed in. */
+  "cannot_tell",
+  /** The agent signs this account in to its own folder only. */
+  "own_folder_only",
   "unknown",
 ] as const
 export type SignInFailure = (typeof SIGN_IN_FAILURES)[number]
@@ -147,11 +162,18 @@ export type SignInFailure = (typeof SIGN_IN_FAILURES)[number]
 /** A sign-in in progress, as the sign-in dialog shows it. */
 export interface SignInFlow {
   instance: AgentInstanceId
+  /** Which sign-in of `instance` this is; a later one's is higher. What is
+   *  done to it names it. */
+  id?: number
   phase: SignInPhase
   interaction?: SignInInteraction
   error?: string
   /** What `error` says, where Codeg has words for it in every language. */
   failure?: SignInFailure
+  /** While it starts: whose sign-in to the same login it waits for. */
+  waiting_for?: { instance: AgentInstanceId; id: number }
+  /** Codeg may not notice that it is done: the user can say so. */
+  can_confirm?: boolean
 }
 
 export type SignInPhase =

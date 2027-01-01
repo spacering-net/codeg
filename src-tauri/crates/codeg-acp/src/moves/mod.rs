@@ -34,10 +34,24 @@
 //! 3. Else a new session, with the conversation as text (`FreshWithHandoff`): not
 //!    where nothing can be read of what was said.
 //!
-//! No session is copied, and none is tried on the chance that it opens. What a
-//! source turns out not to read of a session it was to go on with (it says so to
-//! the first message) starts over in a new one ([`start_over`]), and so does a
-//! session that doesn't open after all.
+//! No session is tried on the chance that it opens. What a source turns out not to
+//! read of a session it was to go on with (it says so to the first message) starts
+//! over in a new one ([`start_over`]), and so does a session that doesn't open after
+//! all.
+//!
+//! # Keeping all of it
+//!
+//! Where only the folder is in the way of the first, the user may have the session's
+//! files copied to the target's ([`MoveOpts::keep_all`], `CopyThenResume`; which
+//! agents' they can be is in the catalog, `session_copy`). It is the same session
+//! there, with all it remembers, and no new segment. From then on it goes back and
+//! forth between the two sources that way without being asked for, and by the rules
+//! too: the copy that is behind is brought up to date. No rule makes the first one.
+//!
+//! [`copy`] says which files, and why one at the destination is only ever replaced
+//! by what begins with it. What can't be copied, or doesn't open as the session it
+//! was, goes on as if that hadn't been asked for, and the outcome says so
+//! ([`MoveOutcome::not_whole`](codeg_protocol::agent::MoveOutcome)).
 //!
 //! The text is 20,000 tokens at most: which agents had the conversation, what
 //! the user asked for first, which files changed, what of the plan is open, and the
@@ -58,6 +72,8 @@
 //!    queued prompts are parked and requests that outlive the turn are
 //!    withdrawn (cause `moved`). Where the session that is left ended goes on
 //!    the row ([`MoveRuntime::saved_end`]).
+//!    A session that goes along whole is copied after that, its last words
+//!    included.
 //! 3. Open it under B ([`MoveRuntime::resume_under`]). A new session with no
 //!    first message to send stays `pending` until the conversation's next
 //!    message ([`commit_pending_handoff_on_send`]), so moving back before that
@@ -100,12 +116,14 @@
 //! only marks its row, under the lock of B's store like the commit. At startup
 //! [`recover_pending_moves`] rolls back every `pending` row between sources of one
 //! agent the same way, and [`recover_agent_switches`] settles the other ones by what
-//! became of their first message.
+//! became of their first message. A copy that was cut off is cleared with its row;
+//! one that is in place stays.
 //!
 //! The runtime side (the live connection, the drivers) is behind
 //! [`MoveRuntime`]; `acp::account_moves` implements it on the connection
 //! manager. Tests use [`FakeMoveRuntime`].
 
+mod copy;
 mod eligibility;
 mod engine;
 mod files;
@@ -132,8 +150,9 @@ use crate::driver::TurnRef;
 
 pub use self::eligibility::{move_eligibility, ConvState, RowFacts};
 pub use self::engine::{
-    commit_pending_handoff_on_send, continue_under, move_plan, recover_agent_switches,
-    recover_pending_moves, settle_pending_handoff, start_over, HandoffSend,
+    commit_pending_handoff_on_send, continue_under, move_offer, move_plan,
+    recover_agent_switches, recover_pending_moves, settle_pending_handoff, start_over,
+    HandoffSend, MoveOffer,
 };
 pub(crate) use self::engine::{drop_waiting_handoff, waiting_handoff, waits_on};
 pub(crate) use self::handoff::{delivered, is_command};
@@ -152,7 +171,8 @@ pub use self::runtime::{
     GoOnTurn, InstanceView, LiveState, MoveRuntime, NotOpened, OnModel, Released, ResumePlan,
     Resumed,
 };
-pub(crate) use self::session::codex_provider_of;
+pub(crate) use self::session::{codex_provider_of, CodexRoute};
+pub use self::session::SessionFiles;
 pub use self::store::NativeStore;
 
 /// How a move was asked for: why, by whom, what it was offered against, and
@@ -205,6 +225,9 @@ pub struct MoveOpts {
     /// Whose connection a new session waits on when nobody has the
     /// conversation open ([`ResumePlan::NewSession`]).
     pub owner: Option<String>,
+    /// The user has the whole conversation go along: where the target keeps its
+    /// sessions in another folder, the session is copied there, if it can be.
+    pub keep_all: bool,
 }
 
 impl MoveOpts {
@@ -228,6 +251,7 @@ impl MoveOpts {
             start: SwitchStart::default(),
             goes_by: None,
             owner: None,
+            keep_all: false,
         }
     }
 }

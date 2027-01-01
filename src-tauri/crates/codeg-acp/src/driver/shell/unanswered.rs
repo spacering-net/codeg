@@ -151,7 +151,7 @@ impl Lookout {
             return false;
         };
         let answer = RequestAnswer::Option {
-            option_id: option_id.clone(),
+            option_id,
             feedback: reason.clone(),
         };
         let by = contract_permission_origin(&origin);
@@ -166,13 +166,10 @@ impl Lookout {
             self.stand_in.allow_tools(false);
             return true;
         }
-        if let PermissionAnswerOrigin::Extension { instance } = &origin {
-            let RequestPayload::Approval { options, .. } = &request.payload else {
-                return true;
-            };
-            let picked = options.iter().find(|option| option.option_id == option_id);
-            let picked = picked.map(permission_option);
-            let notice = answered_notice(instance, picked.as_ref(), reason.as_deref());
+        // About a call, its approval record says it.
+        if let (PermissionAnswerOrigin::Extension { instance }, None) = (&origin, &request.item_id)
+        {
+            let notice = answered_notice(instance, reason.as_deref());
             emit_with_state(&state, &emitter, AcpEvent::SessionNotice { notice }).await;
         }
         true

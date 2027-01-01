@@ -50,6 +50,21 @@ describe("approvalFromItem", () => {
     expect(allow("session")).toBe("allowAlways")
   })
 
+  it("tells a decision of the agent's own reviewer from the user's", () => {
+    expect(
+      approvalFromItem({
+        request_id: "review:call-1",
+        label: "Risk: low",
+        intent: { action: "allow", scope: "once" },
+        origin: { type: "auto_review" },
+      })
+    ).toMatchObject({
+      decision: "allowOnce",
+      optionName: "Risk: low",
+      origin: "auto_review",
+    })
+  })
+
   it("folds every rejection into one decision", () => {
     expect(
       approvalFromItem({

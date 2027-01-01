@@ -1,7 +1,7 @@
 "use client"
 
 import { useId, type ReactNode } from "react"
-import { ChevronRight } from "lucide-react"
+import { ChevronRight, CircleAlert, Loader2 } from "lucide-react"
 import { useTranslations } from "next-intl"
 
 import { TintedSourceIcon } from "@/components/agents/source-picker"
@@ -10,6 +10,7 @@ import { SortableItem, SortableList } from "@/components/shared/sortable-list"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
+import type { SourceFolder } from "@/lib/agent-contract"
 import { keyIsOurs } from "@/lib/source-label"
 import { useNow } from "@/lib/usage-limits/use-now"
 import { cn } from "@/lib/utils"
@@ -98,8 +99,76 @@ export function SourceList({
           )
         })}
       </SortableList>
+      <SigningInRows parts={parts} besideHandles={sortable} />
     </SettingCard>
   )
+}
+
+/** The logins on their way, below the sources: nothing is picked among them,
+ *  and there is nothing about them to set. */
+export function SigningInRows({
+  parts,
+  besideHandles = false,
+}: {
+  parts: AgentSourcesParts
+  /** The rows above can be dragged: these begin where their icons do. */
+  besideHandles?: boolean
+}) {
+  const t = useTranslations("SourceSettings.signingIn")
+  const lines = parts.current?.signing_in ?? []
+  return lines.map((one) => {
+    const failed = one.phase === "failed"
+    return (
+      <div
+        key={one.id}
+        data-signing-in={one.id}
+        className={cn(
+          "flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-border/60 px-3 py-2.5 first:border-t-0",
+          besideHandles && "ps-10"
+        )}
+      >
+        <div className="flex min-w-0 flex-[1_1_9rem] items-center gap-3">
+          {failed ? (
+            <CircleAlert
+              aria-hidden
+              className="size-4 shrink-0 text-destructive"
+            />
+          ) : (
+            <Loader2
+              aria-hidden
+              className="size-4 shrink-0 animate-spin text-muted-foreground"
+            />
+          )}
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-sm font-medium">
+              {one.name || t("name")}
+            </p>
+            <p role="status" className="text-xs text-muted-foreground">
+              {t(failed ? "failed" : "goesOn")}
+            </p>
+          </div>
+        </div>
+        <div className="ms-auto flex shrink-0 items-center gap-2">
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            onClick={() => parts.actions.cancelSignIn(one)}
+          >
+            {t(failed ? "drop" : "cancel")}
+          </Button>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            onClick={() => parts.actions.resumeSignIn(one.id)}
+          >
+            {t(failed ? "again" : "goOn")}
+          </Button>
+        </div>
+      </div>
+    )
+  })
 }
 
 /**
@@ -151,6 +220,7 @@ export function SourceListRow({
         <StatusDot status={status} />
         <span className="truncate">{line(item, now)}</span>
       </span>
+      {source.folder?.short ? <FolderLine folder={source.folder} /> : null}
     </>
   )
   return (
@@ -200,6 +270,32 @@ export function SourceListRow({
         )}
       </div>
     </div>
+  )
+}
+
+/** Where its files are. The last folder's name says the most, so a path without
+ *  room for it all is cut before that. */
+function FolderLine({ folder }: { folder: SourceFolder }) {
+  const t = useTranslations("SourceSettings.row")
+  const { path, place, short = "" } = folder
+  const cut = Math.max(short.lastIndexOf("/"), short.lastIndexOf("\\"))
+  return (
+    <span
+      className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground/80"
+      title={path}
+    >
+      <span className="flex min-w-0 font-mono text-[0.6875rem]" dir="ltr">
+        <span className="min-w-0 truncate">
+          {short.slice(0, Math.max(cut, 0))}
+        </span>
+        <span className="max-w-full shrink-0 truncate">
+          {short.slice(Math.max(cut, 0))}
+        </span>
+      </span>
+      {place === "default" ? (
+        <span className="shrink-0">· {t("defaultFolder")}</span>
+      ) : null}
+    </span>
   )
 }
 
@@ -256,20 +352,6 @@ function RowAction({
         onClick={() => actions.signIn(source.id)}
       >
         {t("signIn")}
-      </Button>
-    )
-  }
-  if (status.type === "unknown") {
-    return (
-      <Button
-        type="button"
-        size="xs"
-        variant="outline"
-        className="relative z-10"
-        disabled={disabled}
-        onClick={() => actions.recheck(source.id)}
-      >
-        {t("recheck")}
       </Button>
     )
   }

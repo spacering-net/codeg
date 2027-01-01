@@ -10,6 +10,7 @@ import {
   parseOnboardingStep,
   resumeQuery,
 } from "@/components/onboarding/onboarding-steps"
+import { SignInNotices } from "@/components/agents/sign-in/sign-in-notices"
 import { AppToaster } from "@/components/ui/app-toaster"
 import { RemoteConnectionGate } from "@/contexts/remote-connection-context"
 import { isWelcomeWindow } from "@/lib/browser/window-label"
@@ -62,6 +63,7 @@ function WelcomePageInner() {
           onExit={exit}
         />
       </div>
+      <SignInNotices />
       <AppToaster
         position="bottom-right"
         duration={TOAST_DURATION_MS}

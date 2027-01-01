@@ -258,13 +258,27 @@ pub async fn resolve_npx_command(cmd: &str) -> Option<PathBuf> {
 /// `~/.local/bin` and the npm copy codeg manages all still win.
 pub async fn resolve_npx_command_for(agent_type: AgentType, cmd: &str) -> Option<PathBuf> {
     let cmd = npx_command_name(agent_type, cmd);
-    if let Some(path) = resolve_npx_command(cmd).await {
-        return Some(path);
+    let found = resolve_npx_command(cmd).await;
+    if !is_shared_qoder(agent_type, cmd) {
+        return found.or_else(|| npx_native_install(agent_type, cmd));
     }
-    npx_native_install(agent_type, cmd)
+    match found.filter(|path| crate::acp::qoder::is_cli_launcher(path)) {
+        Some(launcher) => Some(launcher),
+        None => resolve_npx_command(QODER_CLI_CMD)
+            .await
+            .or_else(|| npx_native_install(agent_type, QODER_CLI_CMD)),
+    }
 }
 
-/// The CLI Qoder's own `qoder` dispatchers run outside Windows.
+/// Whether `cmd` is the `qoder` that [`npx_command_name`] keeps on Windows,
+/// where it can be Qoder IDE's just as well: only one that starts the CLI
+/// counts ([`crate::acp::qoder::is_cli_launcher`]), else the CLI is looked for
+/// by its own name.
+fn is_shared_qoder(agent_type: AgentType, cmd: &str) -> bool {
+    cmd == "qoder" && crate::acp::agent_family::builtin_family(agent_type) == AgentType::Qoder
+}
+
+/// The CLI Qoder's own `qoder` dispatchers run.
 pub const QODER_CLI_CMD: &str = "qodercli";
 
 /// The command codeg resolves for an npx agent: the registry's `cmd`, except
@@ -277,7 +291,8 @@ pub const QODER_CLI_CMD: &str = "qodercli";
 /// window for `--version` or `--acp`. Both dispatchers run `qodercli` from
 /// PATH, `~/.local/bin` or the official install directory, so resolving
 /// `qodercli` directly launches the same CLI and never the IDE. Windows keeps
-/// `qoder`, which [`crate::acp::qoder`] resolves behind its launchers.
+/// `qoder`, which [`crate::acp::qoder`] resolves behind its launchers, and
+/// passes over the IDE's ([`is_shared_qoder`]).
 pub fn npx_command_name(agent_type: AgentType, cmd: &str) -> &str {
     // The Qoder rule is about the CLI, not about the enum arm: a custom agent
     // that launches the `qoder` package on Linux/macOS hits the very same
@@ -309,7 +324,7 @@ pub(super) fn npx_native_install(agent_type: AgentType, cmd: &str) -> Option<Pat
     }
     match crate::acp::agent_family::builtin_family(agent_type) {
         AgentType::Grok => grok_native_install(&home_dir_or_default(), cmd),
-        AgentType::Qoder if !cfg!(windows) && cmd == QODER_CLI_CMD => {
+        AgentType::Qoder if cmd == QODER_CLI_CMD => {
             qoder_native_install(&home_dir_or_default())
         }
         _ => None,
@@ -320,7 +335,9 @@ pub(super) fn npx_native_install(agent_type: AgentType, cmd: &str) -> Option<Pat
 /// place its `qoder` dispatcher (`~/.qoder/entry/qoder`) looks, after PATH and
 /// `~/.local/bin`.
 pub(super) fn qoder_native_install(home: &Path) -> Option<PathBuf> {
-    let cli = home.join(".qoder/bin/qodercli").join(QODER_CLI_CMD);
+    let cli = home
+        .join(".qoder/bin/qodercli")
+        .join(binary_cache::executable_file_name(QODER_CLI_CMD));
     cli.is_file().then_some(cli)
 }
 
@@ -421,9 +438,17 @@ impl NpxCommandResolver {
         let cmd = npx_command_name(agent_type, cmd);
         // Outside the per-command cache, which is keyed by the command alone:
         // whether a native-installer copy counts depends on the agent asking.
-        self.resolve_cmd(cmd)
-            .await
-            .or_else(|| npx_native_install(agent_type, cmd))
+        let found = self.resolve_cmd(cmd).await;
+        if !is_shared_qoder(agent_type, cmd) {
+            return found.or_else(|| npx_native_install(agent_type, cmd));
+        }
+        match found.filter(|path| crate::acp::qoder::is_cli_launcher(path)) {
+            Some(launcher) => Some(launcher),
+            None => self
+                .resolve_cmd(QODER_CLI_CMD)
+                .await
+                .or_else(|| npx_native_install(agent_type, QODER_CLI_CMD)),
+        }
     }
 
     pub(super) async fn resolve_cmd(&mut self, cmd: &str) -> Option<PathBuf> {

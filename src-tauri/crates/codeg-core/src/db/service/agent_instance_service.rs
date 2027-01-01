@@ -192,8 +192,8 @@ pub fn source_type_of(row: &agent_instance::Model) -> SourceType {
 }
 
 /// A source's row as lists show it. `provider` is the row's, when it has one
-/// and it is there. What the kind's own settings hold isn't stored: whoever
-/// reads them adds it (`codeg_acp::sources`).
+/// and it is there. What the kind's own settings hold isn't stored, nor where
+/// they are: whoever reads them adds it (`codeg_acp::sources`).
 pub fn summary_of(
     row: &agent_instance::Model,
     provider: Option<&model_provider::Model>,
@@ -212,6 +212,7 @@ pub fn summary_of(
         auto_use: row.auto_use,
         in_terminal: false,
         can_use_in_terminal: false,
+        can_sign_out: false,
         account: None,
         host: provider
             .zip(protocol)
@@ -226,10 +227,7 @@ pub fn summary_of(
             .as_deref()
             .filter(|_| source_type == SourceType::Login)
             .and_then(parse_account_mode),
-        home_dir: row
-            .home_dir
-            .clone()
-            .filter(|_| source_type == SourceType::Login),
+        folder: None,
         provider: provider.map(|provider| SourceProvider {
             id: provider.id,
             name: provider.name.clone(),

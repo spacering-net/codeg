@@ -337,17 +337,33 @@ async fn current_login(
     Ok(pick_login(found))
 }
 
-/// Whether a sign-in the CLI would use is stored at `location`; the variable
-/// (or `config.toml`) that sends its traffic elsewhere as the error.
+fn is_synthetic(raw: &str) -> bool {
+    let value: Option<Value> = serde_json::from_str(raw.trim()).ok();
+    value.is_some_and(|value| {
+        value.get("_codeg_synthetic").and_then(Value::as_bool) == Some(true)
+            || value.get("access_token").and_then(Value::as_str) == Some(SYNTHETIC_ACCESS_TOKEN)
+    })
+}
+
+/// Whether a sign-in the CLI would use is stored at `location`, `None` when
+/// what is there can't be read as one; the variable (or `config.toml`) that
+/// sends its traffic elsewhere as the error.
 pub(crate) fn has_login(
     location: &KimiLocation,
     config_toml: Option<&str>,
-) -> Result<bool, String> {
+) -> Result<Option<bool>, String> {
     let deployments = resolve_deployments(location, config_toml)?;
-    Ok(deployments.iter().any(|deployment| {
-        std::fs::read_to_string(location.slot_path(deployment))
-            .is_ok_and(|raw| parse_credentials(&raw).is_some())
-    }))
+    let mut found = Some(false);
+    for deployment in &deployments {
+        match std::fs::read_to_string(location.slot_path(deployment)) {
+            Ok(raw) if parse_credentials(&raw).is_some() => return Ok(Some(true)),
+            // Codeg's own stand-in for one is none.
+            Ok(raw) if super::holds_nothing(&raw) || is_synthetic(&raw) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            _ => found = None,
+        }
+    }
+    Ok(found)
 }
 
 /// The fingerprint of the login at `location` now.

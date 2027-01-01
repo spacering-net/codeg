@@ -3,6 +3,7 @@
 import { useCallback, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 
+import { Label } from "@/components/ui/label"
 import {
   Select,
   SelectContent,
@@ -41,21 +42,30 @@ export function usePresetLabel() {
   )
 }
 
-/** A labelled part of a provider's form. */
+/** A labelled part of what a connection is asked for: a provider's form, an
+ *  agent's own key. */
 export function ProviderField({
   label,
+  variable,
   htmlFor,
   children,
 }: {
   label: string
+  /** The variable it is passed in, for those who know the agent by it. */
+  variable?: string
   htmlFor?: string
   children: ReactNode
 }) {
   return (
-    <div className="space-y-1.5">
-      <label htmlFor={htmlFor} className="text-xs font-medium">
+    <div className="grid min-w-0 grid-cols-1 gap-2">
+      <Label htmlFor={htmlFor} className="flex-wrap gap-x-2 gap-y-0.5">
         {label}
-      </label>
+        {variable ? (
+          <span className="font-mono text-2xs font-normal text-muted-foreground">
+            {variable}
+          </span>
+        ) : null}
+      </Label>
       {children}
     </div>
   )
@@ -74,8 +84,8 @@ function hostsOf({ endpoints }: ModelProviderInfo): string {
 }
 
 /**
- * Which provider: the ones there are, then the well-known services, an
- * address of the user's own last.
+ * Which provider: the ones there are, then a new one: an address of the user's
+ * own, or one of the well-known services.
  */
 export function ProviderChoice({
   label,
@@ -116,10 +126,7 @@ export function ProviderChoice({
           disabled={disabled}
           onValueChange={pick}
         >
-          <SelectTrigger
-            className="h-8 min-w-0 flex-1 text-xs"
-            aria-label={label}
-          >
+          <SelectTrigger className="min-w-0 flex-1" aria-label={label}>
             <SelectValue placeholder={t("choosePlaceholder")} />
           </SelectTrigger>
           <SelectContent>
@@ -141,14 +148,14 @@ export function ProviderChoice({
               {existing.length > 0 ? (
                 <SelectLabel>{t("newProvider")}</SelectLabel>
               ) : null}
+              <SelectItem value={CUSTOM_PROVIDER}>
+                {t("presetCustom")}
+              </SelectItem>
               {presets.map((preset) => (
                 <SelectItem key={preset.id} value={preset.id}>
                   {presetLabel(preset)}
                 </SelectItem>
               ))}
-              <SelectItem value={CUSTOM_PROVIDER}>
-                {t("presetCustom")}
-              </SelectItem>
             </SelectGroup>
           </SelectContent>
         </Select>

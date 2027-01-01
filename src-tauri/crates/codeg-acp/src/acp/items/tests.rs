@@ -611,6 +611,57 @@ fn opencode_turn_with_a_subagent() {
 /// Text after a tool call of the same OpenCode message continues that
 /// message's item, as its row has one text.
 #[test]
+fn an_extensions_answer_shows_on_its_call() {
+    let answered = |call: &str, origin: &str| AcpEvent::ToolApproval {
+        approval: ToolApprovalInfo {
+            tool_call_id: call.into(),
+            option_kind: "allow_once".into(),
+            option_name: "Yes · acme.guard: reads only".into(),
+            origin: origin.into(),
+            decided_at: DateTime::from_timestamp(1_766_500_001, 0).unwrap(),
+        },
+    };
+    let runs = |id: &str| tool(id, "ls", "execute", "in_progress", json!({}));
+    let mut live = Live::in_turn(AgentType::Cline);
+    // The call shows already, or comes after.
+    live.send(runs("c1"));
+    live.send(answered("c1", "extension"));
+    live.send(answered("c2", "extension"));
+    live.send(runs("c2"));
+    for native in ["c1", "c2"] {
+        live.send(update(native, json!({ "status": "completed", "output": "a.txt" })));
+        let (item, call) = live.call(native);
+        assert_eq!(item.status, ItemStatus::Completed);
+        assert_eq!(call.output.as_deref(), Some("a.txt"));
+        let approval = call.approval.as_ref().expect("the answer");
+        assert_eq!(approval.label.as_deref(), Some("Yes · acme.guard: reads only"));
+        assert!(matches!(approval.origin, Some(AnswerOrigin::Extension { .. })));
+    }
+    // The user's is on the call by its request.
+    live.send(runs("c3"));
+    live.send(answered("c3", "user"));
+    assert_eq!(live.call("c3").1.approval, None);
+    // One about a call that never shows is told by itself.
+    live.send(answered("c4", "extension"));
+    live.end("end_turn");
+    let told = |live: &Live| {
+        let notices = live.transcript.items().filter_map(|item| match &item.body {
+            ItemBody::Notice { detail, .. } => detail.clone(),
+            _ => None,
+        });
+        notices.collect::<Vec<_>>()
+    };
+    assert_eq!(told(&live), ["Yes · acme.guard: reads only"]);
+    // Between turns, as a sub-agent works on: at once, and not again in the
+    // next turn.
+    live.send(answered("c5", "extension"));
+    assert_eq!(told(&live).len(), 2);
+    live.begin("t2");
+    live.end("end_turn");
+    assert_eq!(told(&live).len(), 2);
+}
+
+#[test]
 fn an_opencode_message_has_one_text_item() {
     let mut live = Live::in_turn(AgentType::OpenCode);
     live.send_all([

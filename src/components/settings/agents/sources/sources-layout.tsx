@@ -7,7 +7,7 @@ import { SettingCard, SettingGroup } from "@/components/shared/setting-card"
 import { SettingsError } from "@/components/shared/settings-section"
 import { Button } from "@/components/ui/button"
 
-import { SourceList, SourceListRow } from "./source-list"
+import { SigningInRows, SourceList, SourceListRow } from "./source-list"
 import type { AgentSourcesParts } from "./sources-parts"
 
 /** The default layout of `AgentSources`. */
@@ -53,6 +53,11 @@ export function SourcesOverview({
             current.removed?.length ? t("empty.hintKept") : t("empty.hint")
           }
         >
+          {current.signing_in?.length ? (
+            <SettingCard>
+              <SigningInRows parts={parts} />
+            </SettingCard>
+          ) : null}
           {parts.start}
         </SettingGroup>
       </>

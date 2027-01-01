@@ -1,5 +1,6 @@
 {
   "instance": "codex@backup",
+  "id": 1767139200123,
   "phase": "waiting",
   "interaction": {
     "type": "device_code",

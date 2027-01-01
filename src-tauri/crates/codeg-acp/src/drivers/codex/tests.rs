@@ -17,11 +17,12 @@ use codeg_history::item_ids::codex::{history_id, HistoryRef};
 use codeg_history::parsers::codex::CodexParser;
 use codeg_history::parsers::AgentParser;
 use codeg_protocol::agent::{
-    AgentEvent, AgentInstanceId, BackgroundTaskKind, CancelCause, ConfigOption, ContextUsage,
-    CredentialBinding, DispatchOutcome, Failure, FailureClass, GoalAction, InitialOption, InitialOptionOutcome, Item,
-    ItemBody, ItemId, ItemStatus, LimitScope, NoticeCode, OptionKind, OptionValue, QuestionReply,
-    Request, RequestAnswer, ResolvedLaunch, SessionPatch, SetterOutcome, SteerOutcome, StopReason,
-    ToolCall, ToolCanonical, TurnId,
+    AgentEvent, AgentInstanceId, AnswerOrigin, BackgroundTaskKind, CancelCause, ConfigOption,
+    ContextUsage, CredentialBinding, DispatchOutcome, Failure, FailureClass, GoalAction,
+    InitialOption, InitialOptionOutcome, IntentAction, Item, ItemBody, ItemId, ItemStatus,
+    LimitScope, NoticeCode, OptionKind, OptionValue, QuestionReply, Request, RequestAnswer,
+    ResolvedLaunch, SessionPatch, SetterOutcome, SteerOutcome, StopReason, ToolApproval, ToolCall,
+    ToolCanonical, TurnId,
 };
 use codeg_protocol::cli_run::CLI_CALLER_ENV;
 use codeg_protocol::models::agent::AgentType;
@@ -891,6 +892,84 @@ async fn resume_sends_the_path_and_never_a_model_provider() {
     assert_eq!(resume["excludeTurns"], true);
     assert!(resume.get("modelProvider").is_none(), "{resume}");
     assert!(rig.fake.requests("thread/unsubscribe").is_empty());
+}
+
+/// What a copied fork goes on from is opened before it, by its id, and let go of
+/// again; one that is put away, or open in a terminal, Codex knows already.
+#[tokio::test(start_paused = true)]
+async fn what_a_copied_thread_goes_on_from_is_opened_first() {
+    let rig = rig(|fake: &FakeCodex, frame: &Value| {
+        let why = match frame["params"]["threadId"].as_str() {
+            Some("thread-away") => "session thread-away is archived",
+            Some("thread-open") => "thread thread-open already has an active writer",
+            _ => return false,
+        };
+        fake.respond_error(frame, -32600, why);
+        true
+    })
+    .await;
+    rig.driver.initialize(FENCE).await.expect("initialize");
+    let ancestors = ["thread-old", "thread-away", "thread-open", "thread-mid"];
+    let open = open_session();
+    let ids = ancestors.map(str::to_owned);
+    let learned = rig.driver.learn_sessions(FENCE, &ids, &open).await;
+    learned.expect("opened, or known");
+    let resume = ResumeSession {
+        session_id: "thread-r".to_owned(),
+        store: None,
+        open,
+    };
+    rig.driver.resume_session(FENCE, resume).await.expect("resumed");
+    let of = |method: &str| -> Vec<Value> {
+        let frames = rig.fake.requests(method);
+        frames.iter().map(|frame| frame["params"]["threadId"].clone()).collect()
+    };
+    assert_eq!(of("thread/resume")[..4], ancestors);
+    assert_eq!(of("thread/resume")[4], "thread-r");
+    for frame in rig.fake.requests("thread/resume") {
+        assert!(frame["params"].get("path").is_none(), "{frame}");
+    }
+    assert_eq!(of("thread/unsubscribe"), ["thread-old", "thread-mid"]);
+    assert!(rig.fake.requests("thread/unarchive").is_empty());
+}
+
+/// A fork without its past isn't opened as if it had none.
+#[tokio::test(start_paused = true)]
+async fn a_past_codex_does_not_open_stops_the_copied_thread() {
+    let rig = rig(|fake: &FakeCodex, frame: &Value| {
+        if frame["method"] != "thread/resume" {
+            return false;
+        }
+        fake.respond_error(frame, -32600, "no rollout found for thread id thread-old");
+        true
+    })
+    .await;
+    rig.driver.initialize(FENCE).await.expect("initialize");
+    let ancestors = ["thread-old".to_owned()];
+    let learned = rig.driver.learn_sessions(FENCE, &ancestors, &open_session()).await;
+    assert!(matches!(learned, Err(DriverError::Failed(_))), "{learned:?}");
+}
+
+/// A copy may be taken for another thread: nothing is sent to that.
+#[tokio::test(start_paused = true)]
+async fn a_thread_that_opens_as_another_one_is_refused() {
+    let rig = rig(|fake: &FakeCodex, frame: &Value| {
+        if frame["method"] != "thread/resume" {
+            return false;
+        }
+        fake.respond(frame, json!({ "thread": { "id": "thread-x" }, "model": MODEL }));
+        true
+    })
+    .await;
+    rig.driver.initialize(FENCE).await.expect("initialize");
+    let resume = ResumeSession {
+        session_id: "thread-r".to_owned(),
+        store: None,
+        open: open_session(),
+    };
+    let refused = rig.driver.resume_session(FENCE, resume).await;
+    assert!(matches!(refused, Err(DriverError::Failed(_))), "{refused:?}");
+    assert_eq!(rig.fake.requests("thread/unsubscribe").len(), 1);
 }
 
 /// A trusted project has settings of its own: what they say of approvals is
@@ -2606,6 +2685,92 @@ async fn stop_ends_the_running_command_as_cancelled() {
     let failed = item_id(&native, "call-0");
     assert_eq!(closes(&log, &failed), vec![ItemStatus::Failed]);
     assert_eq!(tool_call(&log, &failed).exit_code, Some(2));
+}
+
+/// Codex's reviewer decided `status` about `call`, or about network access.
+fn reviews(fake: &FakeCodex, native: &str, call: Option<&str>, status: &str) {
+    let action = match call {
+        Some(_) => json!({ "type": "command", "source": "unifiedExec", "command": "cargo test" }),
+        None => json!({
+            "type": "networkAccess", "target": "https://example.test", "host": "example.test",
+        }),
+    };
+    fake.notify(
+        "item/autoApprovalReview/completed",
+        json!({
+            "threadId": THREAD, "turnId": native, "reviewId": "r1", "targetItemId": call,
+            "decisionSource": "agent", "action": action,
+            "review": { "status": status, "riskLevel": "low", "userAuthorization": "high",
+                        "rationale": "Reads only." },
+        }),
+    );
+}
+
+/// The approvals `id` was sent with.
+fn approvals(log: &FakeHostLog, id: &ItemId) -> Vec<ToolApproval> {
+    log.events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::ItemUpsert { item } if item.id == *id => match &item.body {
+                ItemBody::ToolCall(call) => call.approval.clone(),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_review_marks_its_call_and_says_nothing_else() {
+    let rig = session(plain).await;
+    let native = running(&rig).await;
+    // One that runs already, and has printed something.
+    item(&rig.fake, "item/started", &native, command("call-1", "inProgress"));
+    let id = item_id(&native, "call-1");
+    shown(&rig.host, &id).await;
+    rig.fake.notify(
+        "item/commandExecution/outputDelta",
+        json!({ "threadId": THREAD, "turnId": native, "itemId": "call-1", "delta": "begin\n" }),
+    );
+    reviews(&rig.fake, &native, Some("call-1"), "approved");
+    until(&rig.host, "the review", |log| !approvals(log, &id).is_empty()).await;
+    let log = rig.host.log();
+    let approval = approvals(&log, &id).remove(0);
+    assert_eq!(approval.origin, Some(AnswerOrigin::AutoReview));
+    assert_eq!(approval.intent.unwrap().action, IntentAction::Allow);
+    assert_eq!(
+        approval.label.as_deref(),
+        Some("Risk: low\nAuthorization: high\nRationale: Reads only.")
+    );
+    assert_eq!(tool_call(&log, &id).output.as_deref(), Some("begin\n"));
+    // Told once: what the user may answer later about the call stays.
+    item(&rig.fake, "item/completed", &native, command("call-1", "completed"));
+
+    // One whose review comes before it.
+    reviews(&rig.fake, &native, Some("call-2"), "denied");
+    item(&rig.fake, "item/started", &native, command("call-2", "inProgress"));
+    let second = item_id(&native, "call-2");
+    until(&rig.host, "the second call", |log| {
+        !approvals(log, &second).is_empty()
+    })
+    .await;
+
+    // No call has network access: only a refusal is told.
+    reviews(&rig.fake, &native, None, "approved");
+    reviews(&rig.fake, &native, None, "denied");
+    complete(&rig.fake, &native, "completed");
+    until(&rig.host, "the turn's end", |log| !ends(log).is_empty()).await;
+    let log = rig.host.log();
+    assert_eq!(approvals(&log, &id).len(), 1);
+    let refused = approvals(&log, &second);
+    assert_eq!(refused.len(), 1);
+    assert_eq!(refused[0].intent.unwrap().action, IntentAction::Reject);
+    let told = notices(&log);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(
+        told[0].0,
+        "Codex's auto-review declined: network access to https://example.test"
+    );
 }
 
 /// A command that asked for approval starts without its process (recorded

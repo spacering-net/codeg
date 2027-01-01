@@ -200,6 +200,7 @@ impl DriverFactory for PiFactory {
             started: Mutex::new(None),
             lifecycle: tokio::sync::Mutex::new(()),
             closed: AtomicBool::new(false),
+            copied: AtomicBool::new(false),
         }))
     }
 }
@@ -221,6 +222,8 @@ pub struct PiDriver {
     /// Serializes opening, closing, forking and rewinding.
     lifecycle: tokio::sync::Mutex<()>,
     closed: AtomicBool,
+    /// The session that is opened next was just copied here.
+    copied: AtomicBool,
 }
 
 /// A running process and its session.
@@ -854,6 +857,14 @@ impl PiDriver {
             .filter(|_| resumed)
             .and_then(session::header_id)
             .map(str::to_owned);
+        // Pi may open a session of its own in the place of a file it doesn't take.
+        let reports = opened.session_id.as_deref();
+        let copied = self.copied.swap(false, Ordering::AcqRel);
+        if copied && (header.is_none() || reports != header.as_deref()) {
+            let why = format!("pi opened {reports:?} for the copy of {header:?}");
+            transport.shutdown().await;
+            return Err(request_failure(why));
+        }
         let session_id = header
             .or_else(|| opened.session_id.clone())
             .or_else(|| start.expected_id().map(str::to_owned))
@@ -2309,6 +2320,16 @@ impl AgentDriver for PiDriver {
         resume: ResumeSession,
     ) -> Result<SessionOpened, DriverError> {
         self.open_existing(fence, resume, false).await
+    }
+
+    async fn learn_sessions(
+        &self,
+        _fence: Fence,
+        _ancestors: &[String],
+        _open: &OpenSession,
+    ) -> Result<(), DriverError> {
+        self.copied.store(true, Ordering::Release);
+        Ok(())
     }
 
     async fn prompt(&self, fence: Fence, dispatch: Dispatch) -> DispatchOutcome {

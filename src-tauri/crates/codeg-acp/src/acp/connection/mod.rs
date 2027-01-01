@@ -146,7 +146,7 @@ pub(crate) use self::launch::{args_carry_flag, recipe_flag_value};
 // codeg names them by stay here.
 pub use crate::acp::dialect::antigravity::launch::{
     antigravity_gemini_dir_arg, antigravity_knob_args, antigravity_launch_env,
-    antigravity_skip_permissions_enabled, is_antigravity_auth_method, AntigravityCachedAuth,
+    antigravity_skip_permissions_enabled, AntigravityCachedAuth,
     ANTIGRAVITY_DISABLE_TELEMETRY_ENV, ANTIGRAVITY_SANDBOX_ENV, ANTIGRAVITY_SKIP_PERMISSIONS_ENV,
 };
 pub(crate) use crate::acp::dialect::antigravity::launch::{

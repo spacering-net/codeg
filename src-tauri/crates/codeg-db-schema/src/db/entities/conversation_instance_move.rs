@@ -51,8 +51,8 @@ pub struct Model {
     /// known. The source it leaves may lead somewhere else later.
     #[sea_orm(column_type = "Text", nullable)]
     pub from_route: Option<String>,
-    /// `MoveMethod`'s wire form (`resume_in_group`, `fresh_with_handoff`,
-    /// `resume_with_handoff`).
+    /// `MoveMethod`'s wire form (`resume_in_group`, `resume_copied`,
+    /// `fresh_with_handoff`, `resume_with_handoff`).
     #[sea_orm(column_type = "Text")]
     pub method: String,
     /// `MoveReason`'s wire form (`manual`, `switched`, `answered`, …; what

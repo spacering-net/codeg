@@ -1,0 +1,13 @@
+{
+  "instance": "copilot@work",
+  "id": 1767139200124,
+  "phase": "waiting",
+  "interaction": {
+    "type": "terminal",
+    "command": "copilot login",
+    "url": "https://github.com/login/device",
+    "user_code": "AB12-CD34",
+    "asks": true
+  },
+  "can_confirm": true
+}

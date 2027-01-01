@@ -271,16 +271,20 @@ async fn settle(
         remove_login(id, home)?;
         return Ok(());
     }
-    discard(data_dir, id, home)
+    discard(data_dir, id, home).await
 }
 
 /// Take the login of `id` out of `home` and move the rest to the trash. An
 /// empty one (a sign-in given up before anything came of it) just goes.
-pub(super) fn discard(
+pub(super) async fn discard(
     data_dir: &Path,
     id: &AgentInstanceId,
     home: &Path,
 ) -> Result<(), AppCommandError> {
+    // It would write its files there again.
+    if let Some((_, sign_in)) = super::LIVE.get() {
+        sign_in.leave(id.kind(), home).await;
+    }
     remove_login(id, home)?;
     // Fails on a folder with anything in it.
     if std::fs::remove_dir(home).is_ok() {
@@ -330,23 +334,83 @@ pub(super) async fn other_in_folder_of(
     }
 }
 
-/// The source of `kind` that has the folder a further login would with `dir`
-/// for its home.
+/// The folder a login of `kind` runs in with `dir` for its home.
+fn home_in(kind: AgentType, dir: &str) -> Option<PathBuf> {
+    let var = catalog::record(kind)?.instance_home_var()?;
+    // Gemini CLI has a folder of its own in it.
+    agent_native_home(kind, &BTreeMap::from([(var.to_owned(), dir.to_owned())]))
+}
+
+/// Whether `dir`, as the home of a login of `kind`, is the folder of the kind's
+/// own settings, however either is written.
+pub(super) async fn is_own_folder(
+    db: &AppDatabase,
+    data_dir: &Path,
+    kind: AgentType,
+    dir: &str,
+) -> Result<bool, AppCommandError> {
+    let Some(home) = home_in(kind, dir) else {
+        return Ok(false);
+    };
+    let own = resolve_for_files(db, &AgentInstanceId::default_for(kind), data_dir).await?;
+    let real = |home: &Path| history_group::normalized_real_path(home);
+    Ok(own_home(&own).is_some_and(|own| real(&own) == real(&home)))
+}
+
+/// Whose folder a login of `kind` would have with `dir` for its home, as it is
+/// called: a source of any agent, or an agent. Two that aren't of one kind may
+/// use the same file for their logins (Codex and Pi do).
 pub(super) async fn holder_of(
     db: &AppDatabase,
     data_dir: &Path,
     kind: AgentType,
     dir: &str,
-) -> Result<Option<AgentInstanceId>, AppCommandError> {
-    let home = catalog::record(kind)
-        .and_then(|record| record.instance_home_var())
-        .map(|var| BTreeMap::from([(var.to_owned(), dir.to_owned())]))
-        // Gemini CLI has a folder of its own in it.
-        .and_then(|env| agent_native_home(kind, &env));
-    match home {
-        Some(home) => runs_in(db, data_dir, &AgentInstanceId::default_for(kind), &home).await,
-        None => Ok(None),
+) -> Result<Option<String>, AppCommandError> {
+    let Some(home) = home_in(kind, dir) else {
+        return Ok(None);
+    };
+    if let Some(id) = runs_in(db, data_dir, &AgentInstanceId::default_for(kind), &home).await? {
+        let row = agent_instance_service::get_row(&db.conn, &id)
+            .await
+            .map_err(command_error)?;
+        let name = row.map(|row| row.name).filter(|name| !name.is_empty());
+        return Ok(Some(name.unwrap_or_else(|| match id.is_default() {
+            true => kind.to_string(),
+            false => id.to_string(),
+        })));
     }
+    let home = history_group::normalized_real_path(&home);
+    let is_it = |other: Option<PathBuf>| {
+        other.is_some_and(|other| history_group::normalized_real_path(&other) == home)
+    };
+    for other in catalog::all().iter().map(|record| record.kind) {
+        if other == kind {
+            continue;
+        }
+        let own = AgentInstanceId::default_for(other);
+        let env = agent_instance_service::env_of(&db.conn, &own).await.unwrap_or_default();
+        if is_it(agent_native_home(other, &env)) {
+            return Ok(Some(other.to_string()));
+        }
+    }
+    let rows = agent_instance_service::added_rows(&db.conn, None, false)
+        .await
+        .map_err(command_error)?;
+    for row in rows.iter().filter(|row| has_own_folder(row)) {
+        let Ok(id) = agent_instance_service::id_of(row) else {
+            continue;
+        };
+        if id.kind() == kind {
+            continue;
+        }
+        // One of another agent that can't be resolved is in nobody's way.
+        let launch = resolve_for_files(db, &id, data_dir).await.ok();
+        if is_it(launch.as_ref().and_then(own_home)) {
+            let name = Some(row.name.clone()).filter(|name| !name.is_empty());
+            return Ok(Some(name.unwrap_or_else(|| id.to_string())));
+        }
+    }
+    Ok(None)
 }
 
 /// The first source of `id`'s kind beside `id` whose own folder is `dir`,

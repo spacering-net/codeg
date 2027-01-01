@@ -38,5 +38,6 @@
     "mcp",
     "advanced"
   ],
-  "secret_files": ["auth.json"]
+  "secret_files": ["auth.json"],
+  "sign_out_files": ["auth.json"]
 }

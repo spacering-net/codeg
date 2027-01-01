@@ -51,7 +51,7 @@ export function ModelProviderDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         className={cn(
-          "max-h-[90vh] overflow-y-auto sm:max-w-xl",
+          "max-h-[90vh] overflow-y-auto sm:max-w-lg",
           // A phone: the whole screen, edge to edge, its top and its footer
           // clear of the notch and the home indicator.
           "max-sm:fixed max-sm:inset-0 max-sm:h-dvh max-sm:max-h-none max-sm:w-auto max-sm:max-w-none max-sm:rounded-none max-sm:ring-0 max-sm:pt-[max(1.5rem,env(safe-area-inset-top))] max-sm:pb-[max(1.5rem,env(safe-area-inset-bottom))]"

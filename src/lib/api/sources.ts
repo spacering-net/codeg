@@ -3,12 +3,14 @@
 // from `@/lib/agent-contract`.
 import {
   parsePickOutcome,
+  parseSignInFlow,
   type AccountMode,
   type AgentInstanceId,
   type FoundSource,
   type KindSources,
   type PickOutcome,
   type RemoveImpact,
+  type SignInFlow,
   type SourcePolicy,
   type SourceSummary,
 } from "@/lib/agent-contract"
@@ -69,7 +71,8 @@ export interface AddLoginInput {
   kind: AgentType
   /** Absent or empty: shown by its account. */
   name?: string
-  /** Absent: the kind's first way. */
+  /** Absent: the agent's own folder while that is free, else one of its own.
+   *  `same_folder`: the agent's own, refused once something is in it. */
   accountMode?: AccountMode
   /** As typed; never resolved. Absent: a folder Codeg makes. */
   homeDir?: string
@@ -79,24 +82,19 @@ export interface AddLoginInput {
 }
 
 /**
- * Starts adding a login. The id is what to sign in to with the sign-in calls;
- * it is in no list until that succeeded, and `cancelAddSource` drops it. The
- * bare kind when nothing at all is set up: the login is then the CLI's own.
+ * Adds a login and starts signing it in, or joins the sign-in that goes on
+ * where it would be. It is in no list until that succeeded, and nothing is
+ * left of it otherwise; closing the page ends nothing. The bare kind when
+ * nothing at all is set up: the login is then the CLI's own.
  */
-export function addLoginSource(
+export async function addLoginSource(
   input: AddLoginInput
-): Promise<{ id: AgentInstanceId }> {
-  return getTransport().call("source_add_login", { input })
-}
-
-/** The sign-in of `id` is done: it is in the list from here on. */
-export function finishAddSource(id: AgentInstanceId): Promise<void> {
-  return getTransport().call("source_add_finish", { id })
-}
-
-/** Drops a login that wasn't finished, and the folder Codeg made for it. */
-export function cancelAddSource(id: AgentInstanceId): Promise<void> {
-  return getTransport().call("source_add_cancel", { id })
+): Promise<{ id: AgentInstanceId; flow: SignInFlow | null }> {
+  const { id, flow } = await getTransport().call<{
+    id: AgentInstanceId
+    flow?: unknown
+  }>("source_add_login", { input })
+  return { id, flow: parseSignInFlow(flow) }
 }
 
 export interface AddKeyInput {
@@ -197,12 +195,14 @@ export function getRemoveImpact(id: AgentInstanceId): Promise<RemoveImpact> {
 }
 
 /** Removes it; its conversations stay readable. `signOut` also ends its
- *  login, where the impact says it can. */
+ *  login, where the impact says it can. `alone` leaves the agent's own
+ *  settings, which go with a source of the same account otherwise. */
 export function removeSource(
   id: AgentInstanceId,
-  signOut = false
+  signOut = false,
+  alone = false
 ): Promise<void> {
-  return getTransport().call("source_remove", { id, signOut })
+  return getTransport().call("source_remove", { id, signOut, alone })
 }
 
 /** Its variables, the credentials among them masked (`••••` and the end). */

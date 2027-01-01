@@ -6,9 +6,7 @@ import {
   addKeySource,
   addLoginSource,
   addProviderSource,
-  cancelAddSource,
   changeTerminalSource,
-  finishAddSource,
   getRemoveImpact,
   getSourceEnv,
   listBuiltInProviders,
@@ -70,10 +68,9 @@ describe("source calls", () => {
   })
 
   it("sends each way of adding one", async () => {
+    call.mockResolvedValue({ id: "codex@work" })
     await addFoundSource("codex", "login")
     await addLoginSource({ kind: "codex", name: "Work" })
-    await finishAddSource("codex@work")
-    await cancelAddSource("codex@work")
     await addKeySource({ kind: "grok", env: { XAI_API_KEY: "" } })
     const targets = [
       { kind: "codex", protocol: "openai_responses" as const, model: "glm" },
@@ -84,8 +81,6 @@ describe("source calls", () => {
     expect(call.mock.calls).toEqual([
       ["source_add_found", { kind: "codex", which: "login" }],
       ["source_add_login", { input: { kind: "codex", name: "Work" } }],
-      ["source_add_finish", { id: "codex@work" }],
-      ["source_add_cancel", { id: "codex@work" }],
       ["source_add_key", { input: { kind: "grok", env: { XAI_API_KEY: "" } } }],
       ["source_add_provider", { input: { providerId: 3, targets } }],
       ["source_built_in_providers", { kind: "pi" }, { timeoutMs: 100_000 }],
@@ -111,8 +106,8 @@ describe("source calls", () => {
       ],
       ["sources_reorder", { kind: "codex", ids: ["codex@work", "codex"] }],
       ["source_remove_impact", { id: "codex@work" }],
-      ["source_remove", { id: "codex@work", signOut: false }],
-      ["source_remove", { id: "codex@work", signOut: true }],
+      ["source_remove", { id: "codex@work", signOut: false, alone: false }],
+      ["source_remove", { id: "codex@work", signOut: true, alone: false }],
       ["source_get_env", { id: "codex@work" }],
       ["source_repair_sharing", { id: "codex@work" }],
       ["agent_auth_sign_out", { instance: "codex@work" }],

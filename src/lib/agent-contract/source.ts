@@ -4,6 +4,7 @@ import { type Failure, normalizeFailure } from "./failure"
 import { isRecord, oneOf } from "./guards"
 import type { Timestamp } from "./ids"
 import type { AccountMode, AgentInstanceId } from "./instance"
+import type { SignInPhase } from "./readiness"
 
 /**
  * What a source (the interface's 「接入方式」) runs on: `own` is the CLI's own
@@ -27,6 +28,8 @@ export interface SourceSummary {
   in_terminal?: boolean
   /** The agent's own settings can be made this one (`source_use_in_terminal`). */
   can_use_in_terminal?: boolean
+  /** Codeg can sign it out: nothing else runs on its login. */
+  can_sign_out?: boolean
   /** The account it is signed in to, when known (an e-mail address). */
   account?: string
   /** The host of its endpoint, when that is not the vendor's. */
@@ -42,8 +45,8 @@ export interface SourceSummary {
   out?: SourceOut
   /** How a login keeps its account; absent for the other types. */
   account_mode?: AccountMode
-  /** The folder of a login that has one of its own. */
-  home_dir?: string
+  /** The folder with its settings, its login and its conversations. */
+  folder?: SourceFolder
   /** Its model provider (`provider` only). */
   provider?: SourceProvider
   /** The CLI's id of its provider (`built_in` only). */
@@ -56,6 +59,15 @@ export interface SourceSummary {
   found_in?: FoundIn
   /** Set once deleted: the row stays as a tombstone. */
   removed_at?: Timestamp
+}
+
+export interface SourceFolder {
+  /** `default`: the agent's own, which a terminal uses too; `made`: by Codeg;
+   *  `chosen`: by the user. */
+  place: "default" | "made" | "chosen"
+  path?: string
+  /** `path` with `~` for the home on the computer Codeg runs on. */
+  short?: string
 }
 
 /** What neither a source's usage report nor its readiness says. */
@@ -113,7 +125,22 @@ export interface KindSources {
   by_left?: AgentInstanceId[]
   /** What this computer is set up with that is not in the list. */
   found?: FoundSource[]
+  /** Sign-ins going on, or failed a moment ago, of logins that are in no list
+   *  yet. */
+  signing_in?: SigningIn[]
   add: AddWays
+}
+
+/** A login that is being added. */
+export interface SigningIn {
+  id: AgentInstanceId
+  name?: string
+  phase: SignInPhase
+  /** `SignInFlow.id`. */
+  flow: number
+  /** It uses the browser of the computer Codeg runs on, and another one that
+   *  does ends it. */
+  in_browser_here?: boolean
 }
 
 export interface FoundSource {
@@ -132,11 +159,32 @@ export interface AddWays {
   account_modes?: AccountMode[]
   /** The kind has a login at all. */
   login?: boolean
+  /** Codeg can tell whether it is signed in. */
+  tells_sign_in?: boolean
   /** The provider formats it can talk; absent: no model provider. */
   protocols?: ProviderProtocol[]
   /** It takes a key of its vendor's. */
   key?: KeyForm
+  /** The agent's own folder, for a login. */
+  default_folder?: DefaultFolder
 }
+
+/** The agent's own folder as somewhere to sign in to. */
+export interface DefaultFolder {
+  path?: string
+  short?: string
+  /** Why no login goes there; absent: one can. */
+  taken?: FolderTaken
+}
+
+/** `something`: a key in its sign-in files, or what can't be read;
+ *  `other_provider`: the agent would go on using that. */
+export type FolderTaken =
+  | { type: "login"; account?: string }
+  | { type: "something" }
+  | { type: "signing_in" }
+  | { type: "other_provider" }
+  | { type: "unknown" }
 
 /** The variables a vendor's key and what goes with it are passed in. */
 export interface KeyForm {
@@ -321,6 +369,10 @@ export interface ConversationStop {
 export interface StopOffer {
   instance: AgentInstanceId
   carried: Carried
+  /** As in `SwitchOption.why`. */
+  why?: HandoffReason
+  /** As in `SwitchOption.can_keep_all`. */
+  can_keep_all?: boolean
   /** The model it goes on with, when that is another one. */
   model?: string
   /** Other conversations stopped on the same source that could go on with it
@@ -340,6 +392,8 @@ export type StopAction =
       model?: string
       /** Stop the background work instead of waiting for it. */
       stop_background_work?: boolean
+      /** Copy the whole conversation there, where that can be done. */
+      keep_all?: boolean
       /** What another agent starts with. */
       start?: SwitchStart
     }
@@ -361,11 +415,34 @@ export interface StopAnswered {
  */
 export type Carried = "native" | "recent" | "since_then"
 
+/**
+ * Why a conversation doesn't go on in the session it is in: the agent opens that
+ * only on the provider it was started with (`provider_mismatch`), the other source
+ * couldn't read it or one like it (`refused`) or keeps its own in another folder
+ * (`other_folder`), another conversation has it there (`session_taken`), it can't be
+ * opened again (`history_unreadable`), it is another agent's (`other_agent`), or one
+ * the conversation left holds more (`holds_less`). Open: more may come.
+ */
+export type HandoffReason =
+  | "provider_mismatch"
+  | "refused"
+  | "other_folder"
+  | "session_taken"
+  | "history_unreadable"
+  | "other_agent"
+  | "holds_less"
+  | "other"
+
 /** One row of a conversation's source menu. */
 export interface SwitchOption {
   instance: AgentInstanceId
   /** How it would go on; absent when it can't be picked. */
   carried?: Carried
+  /** Why only the latest would go along (`recent`). */
+  why?: HandoffReason
+  /** It keeps its sessions in another folder, and the conversation can be
+   *  copied there whole: then it goes on in the session it has. */
+  can_keep_all?: boolean
   /** The model it would go on with, when that is another one. */
   model?: string
   /** It has the conversation's model. */
@@ -428,6 +505,8 @@ export interface ConversationSettings {
 export interface NextPick {
   instance: AgentInstanceId
   model?: string
+  /** The whole conversation is copied there. */
+  keep_all?: boolean
   /** What another agent starts with. */
   start?: SwitchStart
 }

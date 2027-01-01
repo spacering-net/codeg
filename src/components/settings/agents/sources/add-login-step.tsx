@@ -1,46 +1,78 @@
 "use client"
 
 import { useEffect, useId, useRef, useState, type FormEvent } from "react"
-import { ChevronRight, Loader2 } from "lucide-react"
+import { Folder, Loader2 } from "lucide-react"
 import { useTranslations } from "next-intl"
 
+import { useSourceName } from "@/components/agents/source-picker"
+import { DirectoryPathInput } from "@/components/shared/directory-path-input"
+import { SettingCard } from "@/components/shared/setting-card"
 import { SettingsError } from "@/components/shared/settings-section"
 import { Button } from "@/components/ui/button"
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/components/ui/collapsible"
 import { DialogFooter } from "@/components/ui/dialog"
-import { Input } from "@/components/ui/input"
-import { Label } from "@/components/ui/label"
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select"
-import type { KindSources } from "@/lib/agent-contract"
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
+import type { FolderTaken, KindSources } from "@/lib/agent-contract"
 import type { AddLoginInput } from "@/lib/api/sources"
-import { toErrorMessage } from "@/lib/app-error"
+import {
+  toLocalizedErrorMessage,
+  type AppErrorTranslator,
+} from "@/lib/app-error"
+import { isOnCodegsComputer } from "@/lib/codegs-computer"
 import { sourceLabel } from "@/lib/source-label"
+import { cn } from "@/lib/utils"
 
-/** The agents that sign in in a browser; the others do in a terminal. */
-const IN_BROWSER: ReadonlySet<string> = new Set([
-  "claude_code",
-  "codex",
-  "antigravity",
-])
+/** Where the login goes: the agent's own folder, one Codeg makes, one the
+ *  user names, or beside another login whose history it shares (its id). */
+type Place = "default" | "made" | "chosen" | `share:${string}`
 
-/** The select's value for a history of its own; no source's id has an `@`
- *  in front. */
-const OWN_HISTORY = "@own"
+/** The places there are for a further login, in the order they are shown. */
+function placesOf(current: KindSources): Place[] {
+  const { account_modes: modes = [], default_folder: own } = current.add
+  const places: Place[] = []
+  if (own) places.push("default")
+  if (modes.includes("separate_folder")) places.push("made", "chosen")
+  if (modes.includes("share_history")) {
+    // A login that shares another's history has none others could share.
+    for (const source of current.sources) {
+      if (
+        source.source_type === "own" ||
+        source.account_mode === "separate_folder"
+      ) {
+        places.push(`share:${source.id}`)
+      }
+    }
+  }
+  return places
+}
+
+/** What a login that goes to `place` is asked for by. */
+function inputFor(
+  current: KindSources,
+  place: Place,
+  folder: string
+): AddLoginInput {
+  const { kind } = current
+  switch (place) {
+    case "default":
+      return { kind, accountMode: "same_folder" }
+    case "made":
+      return { kind, accountMode: "separate_folder" }
+    case "chosen":
+      return { kind, accountMode: "separate_folder", homeDir: folder.trim() }
+    default:
+      return {
+        kind,
+        accountMode: "share_history",
+        shareWith: place.slice("share:".length),
+      }
+  }
+}
 
 /**
- * What a further login may be asked: whose history it shares, and its folder.
- * With nothing set up it is the agent's own, and there is nothing to choose:
- * the sign-in starts at once.
+ * Where a further login goes, in one line; the choices only for who wants
+ * another one. The agent's own folder while it is free, else one of its own.
+ * With nothing set up, or for an agent that keeps one login, there is nothing
+ * to choose: the sign-in starts at once.
  */
 export function LoginStep({
   current,
@@ -51,49 +83,43 @@ export function LoginStep({
 }: {
   current: KindSources
   agent: string
-  /** Asks for the login; this is left once it can be signed in to. */
+  /** Asks for the login; this is left once it is being signed in to. */
   onStart: (input: AddLoginInput) => Promise<void>
   onBack: () => void
   backLabel: string
 }) {
   const t = useTranslations("SourceSettings.login")
   const tLabel = useTranslations("Sources.label")
+  const tRoot = useTranslations()
+  const nameOf = useSourceName()
   const id = useId()
-  const [history, setHistory] = useState<string>(OWN_HISTORY)
-  const [folder, setFolder] = useState("")
-  const modes = current.add.account_modes ?? []
+  const places = placesOf(current)
+  const own = current.add.default_folder
   const [asks] = useState(
     () =>
-      modes.length > 0 &&
+      (current.add.account_modes ?? []).length > 0 &&
       (current.sources.length > 0 || Boolean(current.found?.length))
   )
+  const usual: Place =
+    own && !own.taken ? "default" : places.includes("made") ? "made" : places[0]
+  // `null`: where it usually goes, also when that changes meanwhile.
+  const [chosen, setChosen] = useState<Place | null>(null)
+  const [folder, setFolder] = useState("")
+  const [open, setOpen] = useState(false)
   const [starting, setStarting] = useState(!asks)
   const [error, setError] = useState<string | null>(null)
-
-  // A login that shares another's history has none others could share.
-  const withHistory = modes.includes("share_history")
-    ? current.sources.filter(
-        (source) =>
-          source.source_type === "own" ||
-          source.account_mode === "separate_folder"
-      )
-    : []
-  const inOwnFolder = history === OWN_HISTORY
+  const place = chosen === "default" && own?.taken ? usual : (chosen ?? usual)
 
   const begin = () => {
-    const input: AddLoginInput = { kind: current.kind }
-    if (asks && !inOwnFolder) {
-      input.accountMode = "share_history"
-      input.shareWith = history
-    } else if (asks && folder.trim()) {
-      input.accountMode = "separate_folder"
-      input.homeDir = folder
-    }
     setStarting(true)
     setError(null)
-    onStart(input).catch((failure: unknown) => {
+    onStart(
+      asks ? inputFor(current, place, folder) : { kind: current.kind }
+    ).catch((failure: unknown) => {
       setStarting(false)
-      setError(toErrorMessage(failure))
+      setError(
+        toLocalizedErrorMessage(failure, tRoot as unknown as AppErrorTranslator)
+      )
     })
   }
   const beginRef = useRef(begin)
@@ -114,67 +140,175 @@ export function LoginStep({
     if (!starting) begin()
   }
 
-  return (
-    <form onSubmit={submit} className="grid min-w-0 gap-4" noValidate>
-      <p className="text-xs leading-5 text-muted-foreground">
-        {IN_BROWSER.has(current.kind) ? t("inBrowser") : t("inTerminal")}{" "}
-        {t("nothingLeft")}
+  const why = (taken: FolderTaken): string => {
+    switch (taken.type) {
+      case "login":
+        return taken.account
+          ? t("takenBy", { account: taken.account })
+          : t("takenByLogin")
+      case "other_provider":
+        return t("otherProvider")
+      case "signing_in":
+        return t("takenBySignIn")
+      default:
+        return t("takenBySomething")
+    }
+  }
+  const labelOf = (one: Place): string => {
+    switch (one) {
+      case "default":
+        return t("placeDefault")
+      case "made":
+        return t("placeMade")
+      case "chosen":
+        return t("placeChosen")
+      default: {
+        const shared = one.slice("share:".length)
+        const other = current.sources.find(({ id }) => id === shared)
+        return t("placeShared", {
+          name: other ? sourceLabel(other, agent, tLabel) : "",
+        })
+      }
+    }
+  }
+  const ends = isOnCodegsComputer()
+    ? current.signing_in?.find((one) => one.in_browser_here)
+    : undefined
+
+  if (!asks && !error) {
+    return (
+      <p
+        role="status"
+        className="flex items-center gap-2 text-sm text-muted-foreground"
+      >
+        <Loader2 aria-hidden className="size-4 animate-spin" />
+        {t("starting")}
       </p>
-      {asks ? (
-        <Collapsible>
-          <CollapsibleTrigger className="group flex cursor-pointer items-center gap-1 rounded-sm text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50">
-            <ChevronRight
-              aria-hidden
-              className="size-3.5 transition-transform group-data-[state=open]:rotate-90 rtl:-scale-x-100"
-            />
-            {t("advanced")}
-          </CollapsibleTrigger>
-          <CollapsibleContent className="grid gap-4 pt-3">
-            {withHistory.length > 0 ? (
-              <div className="grid gap-1.5">
-                <Label htmlFor={`${id}-history`}>{t("history")}</Label>
-                <Select value={history} onValueChange={setHistory}>
-                  <SelectTrigger id={`${id}-history`} className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value={OWN_HISTORY}>
-                      {t("historyOwn")}
-                    </SelectItem>
-                    {withHistory.map((source) => (
-                      <SelectItem key={source.id} value={source.id}>
-                        {t("historyShared", {
-                          name: sourceLabel(source, agent, tLabel),
-                        })}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-            ) : null}
-            {inOwnFolder ? (
-              <div className="grid gap-1.5">
-                <Label htmlFor={`${id}-folder`}>{t("folder")}</Label>
-                <Input
-                  id={`${id}-folder`}
-                  value={folder}
-                  spellCheck={false}
-                  autoCapitalize="off"
-                  className="font-mono text-xs"
-                  placeholder={t("folderPlaceholder")}
-                  onChange={(event) => setFolder(event.target.value)}
-                />
-              </div>
-            ) : null}
-          </CollapsibleContent>
-        </Collapsible>
+    )
+  }
+  /** What there is to know of a place: why it can't be had, or what follows. */
+  const hintOf = (one: Place): string | null => {
+    switch (one) {
+      case "default":
+        return own?.taken ? why(own.taken) : t("placeDefaultHint")
+      case "made":
+        // Folded, it says why it isn't the agent's own.
+        return own?.taken && !open ? why(own.taken) : t("placeMadeHint")
+      case "chosen":
+        return null
+      default:
+        return t("placeSharedHint")
+    }
+  }
+  const textOf = (one: Place) => (
+    <PlaceText
+      label={labelOf(one)}
+      path={one === "default" ? own?.short : undefined}
+      hint={hintOf(one)}
+    />
+  )
+  return (
+    <form onSubmit={submit} className="contents" noValidate>
+      {asks || ends || error ? (
+        <div className="grid min-w-0 grid-cols-1 gap-4">
+          {asks ? (
+            <div className="grid min-w-0 grid-cols-1 gap-2">
+              <span
+                id={`${id}-folder`}
+                className="text-sm leading-none font-medium"
+              >
+                {t("folder")}
+              </span>
+              <SettingCard>
+                {open ? (
+                  <RadioGroup
+                    value={place}
+                    onValueChange={(next) => setChosen(next as Place)}
+                    aria-labelledby={`${id}-folder`}
+                    className="grid-cols-1 gap-0 divide-y divide-border/60"
+                  >
+                    {places.map((one) => {
+                      const taken = one === "default" && Boolean(own?.taken)
+                      const picked = one === place
+                      return (
+                        <div
+                          key={one}
+                          className={cn(
+                            "transition-colors",
+                            picked && "bg-primary/5",
+                            !picked && !taken && "hover:bg-muted/60"
+                          )}
+                        >
+                          <label
+                            htmlFor={`${id}-${one}`}
+                            className={cn(
+                              "flex min-w-0 items-start gap-3 p-3",
+                              taken
+                                ? "cursor-default text-muted-foreground"
+                                : "cursor-pointer"
+                            )}
+                          >
+                            <RadioGroupItem
+                              id={`${id}-${one}`}
+                              value={one}
+                              disabled={taken}
+                              // It takes the place of the button pressed.
+                              autoFocus={picked}
+                              className="mt-0.5"
+                            />
+                            {textOf(one)}
+                          </label>
+                          {one === "chosen" && picked ? (
+                            <div className="ps-10 pe-3 pb-3">
+                              <DirectoryPathInput
+                                value={folder}
+                                onValueChange={setFolder}
+                                placeholder={t("folderPlaceholder")}
+                                className="bg-background"
+                              />
+                            </div>
+                          ) : null}
+                        </div>
+                      )
+                    })}
+                  </RadioGroup>
+                ) : (
+                  <div className="flex min-w-0 items-center gap-3 p-3">
+                    <Folder
+                      aria-hidden
+                      className="size-4 shrink-0 text-muted-foreground"
+                    />
+                    {textOf(place)}
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setOpen(true)}
+                    >
+                      {t("change")}
+                    </Button>
+                  </div>
+                )}
+              </SettingCard>
+            </div>
+          ) : null}
+          {ends ? (
+            <p className="text-xs leading-5 text-muted-foreground">
+              {t("endsOther", { name: ends.name || nameOf(ends.id) })}
+            </p>
+          ) : null}
+          {error ? <SettingsError>{error}</SettingsError> : null}
+        </div>
       ) : null}
-      {error ? <SettingsError>{error}</SettingsError> : null}
       <DialogFooter>
         <Button type="button" variant="outline" onClick={onBack}>
           {backLabel}
         </Button>
-        <Button type="submit" autoFocus={asks} disabled={starting}>
+        <Button
+          type="submit"
+          autoFocus={asks}
+          disabled={starting || (place === "chosen" && !folder.trim())}
+        >
           {starting ? (
             <Loader2 aria-hidden className="size-3.5 animate-spin" />
           ) : null}
@@ -182,5 +316,37 @@ export function LoginStep({
         </Button>
       </DialogFooter>
     </form>
+  )
+}
+
+/** One of the places: what it is, where that is, what to know of it. */
+function PlaceText({
+  label,
+  path,
+  hint,
+}: {
+  label: string
+  path?: string
+  hint: string | null
+}) {
+  return (
+    <span className="min-w-0 flex-1">
+      <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-sm leading-5 font-medium">
+        <span className="min-w-0 break-words">{label}</span>
+        {path ? (
+          <span
+            dir="ltr"
+            className="font-mono text-xs font-normal break-all text-muted-foreground"
+          >
+            {path}
+          </span>
+        ) : null}
+      </span>
+      {hint ? (
+        <span className="block text-xs leading-5 break-words text-muted-foreground">
+          {hint}
+        </span>
+      ) : null}
+    </span>
   )
 }

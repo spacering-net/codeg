@@ -1459,7 +1459,7 @@ describe("accountLeftWith", () => {
           toolCall("c3"),
           move("m3", "fresh_with_handoff", "codex@c", "codex@b"),
           toolCall("c4"),
-          move("m4", "resume_in_group", "codex@b", "codex@d"),
+          move("m4", "resume_copied", "codex@b", "codex@d"),
           toolCall("c5"),
         ],
       },

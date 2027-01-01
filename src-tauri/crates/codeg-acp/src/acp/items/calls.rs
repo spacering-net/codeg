@@ -10,7 +10,8 @@ use codeg_history::history_events::{
 use codeg_history::item_ids::opencode;
 use codeg_protocol::agent::{
     AgentEvent, BackgroundTaskKind, Image, Item, ItemBody, ItemId, ItemStatus, Location,
-    NoticeSeverity, SubagentProgress, ToolCall, ToolCanonical, TurnId, UNMODELLED_PAYLOAD_CAP,
+    NoticeSeverity, SubagentProgress, ToolApproval, ToolCall, ToolCanonical, TurnId,
+    UNMODELLED_PAYLOAD_CAP,
 };
 use serde_json::{Map, Value};
 
@@ -518,6 +519,27 @@ impl ItemMapper {
         launch.launch.then_some((parent, &launch.item_id))
     }
 
+    /// The call `native` was answered with `approval`: the call as it shows,
+    /// with that on it; one that doesn't show yet will have it from the start.
+    /// Between turns no call begins, so none is waited for.
+    pub(super) fn approved(
+        &mut self,
+        native: &str,
+        approval: ToolApproval,
+        out: &mut Vec<AgentEvent>,
+    ) {
+        let shown = self.calls.get(native).and_then(|call| call.shown.clone());
+        match shown {
+            Some(item) => out.push(AgentEvent::ItemUpsert {
+                item: with_approval(item, Some(approval)),
+            }),
+            None if self.turn.is_none() => self.tell_approval(approval, out),
+            None => {
+                self.approvals.insert(native.to_owned(), approval);
+            }
+        }
+    }
+
     /// Send what changed about the call since it was last sent.
     fn show_call(&mut self, native: &str, out: &mut Vec<AgentEvent>) {
         let Some(item) = self.calls.get(native).map(|call| self.call_item(native, call)) else {
@@ -531,7 +553,9 @@ impl ItemMapper {
         }
         match call.shown.as_ref() {
             Some(shown) => changes(shown, &item, out),
-            None => out.push(AgentEvent::ItemUpsert { item: item.clone() }),
+            None => out.push(AgentEvent::ItemUpsert {
+                item: with_approval(item.clone(), self.approvals.remove(native)),
+            }),
         }
         call.shown = Some(item);
         self.show_subagent(native, out);
@@ -1081,6 +1105,15 @@ impl ItemMapper {
             }
         }
     }
+}
+
+/// `item` with `approval`, when it is a call. Not what is kept as shown: an
+/// upsert without an approval leaves the one there is.
+fn with_approval(mut item: Item, approval: Option<ToolApproval>) -> Item {
+    if let (Some(approval), ItemBody::ToolCall(call)) = (approval, &mut item.body) {
+        call.approval = Some(approval);
+    }
+    item
 }
 
 fn is_open(status: ItemStatus) -> bool {

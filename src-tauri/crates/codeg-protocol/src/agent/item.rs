@@ -427,7 +427,8 @@ pub struct ToolApproval {
     /// The chosen option's native id; absent while open or when withdrawn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub option_id: Option<String>,
-    /// The chosen option's label, in the agent's words.
+    /// The chosen option's label, in the agent's words; for a review
+    /// ([`AnswerOrigin::AutoReview`]), why it decided so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -497,6 +498,9 @@ pub enum NoticeCode {
     /// was, though nobody asked for that. Params: `to` (an instance id),
     /// `error`.
     NotSwitched,
+    /// The user had all of the conversation go along to another source, and only
+    /// the latest did. Params: `to` (an instance id).
+    NotKeptWhole,
     /// Requests that outlive the turn were withdrawn by a move (§5B).
     /// Params: `count`.
     RequestsWithdrawn,

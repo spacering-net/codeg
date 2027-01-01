@@ -3,9 +3,11 @@
 //! manage agents, not who may reach this computer, and never answer a key.
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::extract::Extension;
+use axum::extract::{ConnectInfo, Extension};
+use axum::http::HeaderMap;
 use axum::routing::post;
 use axum::{Json, Router};
 use codeg_acp::source_conversion::{self, UpgradeNote};
@@ -13,8 +15,8 @@ use codeg_acp::sources::built_in::BuiltInProvider;
 use codeg_acp::sources::own;
 use codeg_acp::sources::terminal::TerminalChange;
 use codeg_protocol::agent::{
-    AgentInstanceId, FoundWhich, KindSources, PickOutcome, RemoveImpact, SourcePolicy,
-    SourceSummary,
+    AgentInstanceId, FoundWhich, KindSources, PickOutcome, RemoveImpact, SignInInteraction,
+    SourcePolicy, SourceSummary,
 };
 use serde::Deserialize;
 
@@ -25,6 +27,9 @@ use crate::commands::sources::{
     UpdateSourceInput,
 };
 use crate::models::AgentType;
+use crate::web::auth::AuthKind;
+use crate::web::handlers::agent_auth::request_origin;
+use crate::web::relay_guard::RequestChannel;
 
 /// This module's routes, merged into the authenticated API router.
 pub fn routes() -> Router {
@@ -38,8 +43,6 @@ pub fn routes() -> Router {
         )
         .route("/source_add_found", post(source_add_found))
         .route("/source_add_login", post(source_add_login))
-        .route("/source_add_finish", post(source_add_finish))
-        .route("/source_add_cancel", post(source_add_cancel))
         .route("/source_add_key", post(source_add_key))
         .route("/source_add_provider", post(source_add_provider))
         .route("/source_add_built_in", post(source_add_built_in))
@@ -131,6 +134,8 @@ pub struct RemoveParams {
     pub id: AgentInstanceId,
     #[serde(default)]
     pub sign_out: Option<bool>,
+    #[serde(default)]
+    pub alone: Option<bool>,
 }
 
 pub async fn sources_list(
@@ -193,31 +198,33 @@ pub async fn source_add_found(
     .map(Json)
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddLoginParams {
+    pub input: AddLoginInput,
+    #[serde(default)]
+    pub interaction: Option<SignInInteraction>,
+}
+
 pub async fn source_add_login(
     Extension(state): Extension<Arc<AppState>>,
-    Json(params): Json<InputParams<AddLoginInput>>,
+    channel: Option<Extension<RequestChannel>>,
+    auth: Option<Extension<AuthKind>>,
+    connect: Option<Extension<ConnectInfo<SocketAddr>>>,
+    headers: HeaderMap,
+    Json(params): Json<AddLoginParams>,
 ) -> Result<Json<AddedLogin>, AppCommandError> {
-    commands::source_add_login_core(&state.db, &state.sign_in, &state.data_dir, params.input)
-        .await
-        .map(Json)
-}
-
-pub async fn source_add_finish(
-    Extension(state): Extension<Arc<AppState>>,
-    Json(params): Json<IdParams>,
-) -> Result<Json<()>, AppCommandError> {
-    commands::source_add_finish_core(&state.db, &state.emitter, params.id)
-        .await
-        .map(Json)
-}
-
-pub async fn source_add_cancel(
-    Extension(state): Extension<Arc<AppState>>,
-    Json(params): Json<IdParams>,
-) -> Result<Json<()>, AppCommandError> {
-    commands::source_add_cancel_core(&state.db, &state.sign_in, &state.data_dir, params.id)
-        .await
-        .map(Json)
+    commands::source_sign_in_core(
+        &state.db,
+        &state.sign_in,
+        &state.data_dir,
+        &state.emitter,
+        params.input,
+        params.interaction,
+        request_origin(channel, auth, connect, &headers),
+    )
+    .await
+    .map(Json)
 }
 
 pub async fn source_add_key(
@@ -323,6 +330,7 @@ pub async fn source_remove(
         &state.data_dir,
         params.id,
         params.sign_out.unwrap_or(false),
+        params.alone.unwrap_or(false),
     )
     .await
     .map(Json)

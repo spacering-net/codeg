@@ -601,6 +601,7 @@ fn report(provider: &str, found: Found) -> Option<AuthReport> {
             state: AuthState::SignedIn,
             account: account.map(|account| identity(provider, &account)),
             expires_at: expires.and_then(DateTime::<Utc>::from_timestamp_millis),
+            login: None,
         }),
     }
 }
@@ -608,16 +609,14 @@ fn report(provider: &str, found: Found) -> Option<AuthReport> {
 fn signed_in() -> AuthReport {
     AuthReport {
         state: AuthState::SignedIn,
-        account: None,
-        expires_at: None,
+        ..AuthReport::default()
     }
 }
 
 fn signed_out() -> AuthReport {
     AuthReport {
         state: AuthState::SignedOut,
-        account: None,
-        expires_at: None,
+        ..AuthReport::default()
     }
 }
 

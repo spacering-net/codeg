@@ -839,7 +839,7 @@ impl AccountMoves {
             conversation_id: Some(conversation_id),
             folder_id: Some(row.folder_id),
             moved_here: true,
-            ..SpawnSeed::default()
+            ..self.accounts.seed(target)
         };
         let spawned = self
             .manager
@@ -1006,6 +1006,27 @@ pub(crate) fn tell_stays(host: &SessionHost, to: &AgentInstanceId, error: String
                 ("to".to_owned(), to.to_string()),
                 ("error".to_owned(), error),
             ]),
+        },
+    };
+    host.publish(AgentEvent::ItemUpsert { item });
+}
+
+/// Say that the conversation goes on with `to` knowing only the latest, though all
+/// of it was to go along.
+pub(crate) fn tell_not_whole(host: &SessionHost, to: &AgentInstanceId) {
+    let item = Item {
+        id: ItemId::new(format!("codeg:move:{}", uuid::Uuid::new_v4())),
+        turn_id: None,
+        parent_id: None,
+        status: ItemStatus::Completed,
+        at: Some(Utc::now()),
+        body: ItemBody::Notice {
+            severity: NoticeSeverity::Warning,
+            text: "The whole conversation couldn't be kept: only its latest part went along"
+                .to_owned(),
+            detail: None,
+            code: Some(NoticeCode::NotKeptWhole),
+            params: BTreeMap::from([("to".to_owned(), to.to_string())]),
         },
     };
     host.publish(AgentEvent::ItemUpsert { item });
@@ -1250,7 +1271,9 @@ impl MoveRuntime for AccountMoves {
             (
                 None,
                 None,
-                ResumePlan::NewSession { owner, .. } | ResumePlan::Returned { owner, .. },
+                ResumePlan::NewSession { owner, .. }
+                | ResumePlan::Returned { owner, .. }
+                | ResumePlan::Copied { owner, .. },
             ) => {
                 let owner = owner.as_deref();
                 self.open_for_fresh(conversation_id, target, owner).await?
@@ -1271,9 +1294,13 @@ impl MoveRuntime for AccountMoves {
                     .await
                     .map_err(failed)?
             }
+            ResumePlan::Copied { .. } => true,
             _ => host.leaves_for(target, route.as_ref()),
         };
-        let goes_on = matches!(plan, ResumePlan::Existing { .. });
+        let goes_on = matches!(
+            plan,
+            ResumePlan::Existing { .. } | ResumePlan::Copied { .. }
+        );
         let (session, segment, boundary) = match plan {
             ResumePlan::Existing { session_id, store } => {
                 let segment = match host.previous_session() {
@@ -1281,6 +1308,22 @@ impl MoveRuntime for AccountMoves {
                     None => host.segment(),
                 };
                 let session = SessionTarget::Resume { session_id, store };
+                (session, segment, None)
+            }
+            ResumePlan::Copied {
+                session_id,
+                store,
+                ancestors,
+                ..
+            } => {
+                // The connection may have been opened for this just now.
+                let conn = Some(&self.db.conn);
+                let segment = hosted::current_segment(conn, Some(conversation_id), target).await;
+                let session = SessionTarget::Copied {
+                    session_id,
+                    store,
+                    ancestors,
+                };
                 (session, segment, None)
             }
             ResumePlan::Returned {
@@ -1305,7 +1348,8 @@ impl MoveRuntime for AccountMoves {
             }
         };
         let resumed = match &session {
-            SessionTarget::Resume { session_id, .. } => Some(session_id.as_str()),
+            SessionTarget::Resume { session_id, .. }
+            | SessionTarget::Copied { session_id, .. } => Some(session_id.as_str()),
             _ => None,
         };
         let launch = self

@@ -3,6 +3,7 @@
 import type { LucideIcon } from "lucide-react"
 import {
   Boxes,
+  ChevronRight,
   KeyRound,
   Loader2,
   LogIn,
@@ -11,6 +12,7 @@ import {
 } from "lucide-react"
 import { useTranslations } from "next-intl"
 
+import { SettingCard } from "@/components/shared/setting-card"
 import type { FoundSource, KindSources } from "@/lib/agent-contract"
 import { hasSignIn } from "@/lib/source-label"
 
@@ -31,6 +33,32 @@ export function waysOf({ kind, add, sources, found }: KindSources): AddWay[] {
   if (add.key) ways.push("vendor_key")
   if (keepsProviders(kind)) ways.push("built_in")
   return ways
+}
+
+/** What a way is called and what it is for: on its button, then over what it
+ *  asks for. */
+export function useWayText(): (
+  way: AddWay,
+  current: KindSources,
+  agent: string
+) => { title: string; hint: string } {
+  const t = useTranslations("SourceSettings.ways")
+  return (way, current, agent) => {
+    const beside = current.sources.length > 0
+    if (way === "login") {
+      return {
+        title: beside ? t("loginAnother") : t("login", { agent }),
+        hint: t("loginHint", { agent }),
+      }
+    }
+    return {
+      title: t(`${way}.title`, { agent }),
+      hint:
+        way === "provider" && beside
+          ? t("provider.hintBeside")
+          : t(`${way}.hint`, { agent }),
+    }
+  }
 }
 
 /**
@@ -57,10 +85,10 @@ export function SourceWays({
 }) {
   const t = useTranslations("SourceSettings.ways")
   const tLabel = useTranslations("Sources.label")
-  const beside = current.sources.length > 0
+  const textOf = useWayText()
   const wait = disabled || adding !== null
   return (
-    <div className="space-y-2">
+    <SettingCard>
       {current.found?.map((found) => {
         // Where it was found is only told of a key.
         const isKey = !!found.found_in
@@ -92,20 +120,8 @@ export function SourceWays({
         <WayButton
           key={way}
           icon={WAY_ICONS[way]}
-          title={
-            way === "login"
-              ? beside
-                ? t("loginAnother")
-                : t("login", { agent })
-              : t(`${way}.title`, { agent })
-          }
-          hint={
-            way === "login"
-              ? t("loginHint", { agent })
-              : way === "provider" && beside
-                ? t("provider.hintBeside")
-                : t(`${way}.hint`, { agent })
-          }
+          {...textOf(way, current, agent)}
+          goesOn
           disabled={wait}
           onClick={() => onWay(way)}
         />
@@ -116,11 +132,12 @@ export function SourceWays({
           icon={Settings2}
           title={other.label}
           hint={other.hint}
+          goesOn
           disabled={wait}
           onClick={other.open}
         />
       ))}
-    </div>
+    </SettingCard>
   )
 }
 
@@ -131,7 +148,8 @@ const WAY_ICONS: Record<AddWay, LucideIcon> = {
   built_in: Boxes,
 }
 
-/** One thing to press, saying what it does and what follows. */
+/** One thing to press, saying what it does and what follows: a row of a
+ *  `SettingCard`. */
 export function WayButton({
   icon: Icon,
   title,
@@ -139,6 +157,7 @@ export function WayButton({
   busy = false,
   disabled = false,
   primary = false,
+  goesOn = false,
   onClick,
 }: {
   icon: LucideIcon
@@ -147,6 +166,8 @@ export function WayButton({
   busy?: boolean
   disabled?: boolean
   primary?: boolean
+  /** It asks for more first; else it is done with the press. */
+  goesOn?: boolean
   onClick: () => void
 }) {
   return (
@@ -155,14 +176,14 @@ export function WayButton({
       disabled={disabled}
       data-primary={primary || undefined}
       onClick={onClick}
-      className="flex w-full cursor-pointer items-center gap-3 rounded-xl border bg-card px-3 py-2.5 text-start transition-colors outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-60 data-primary:border-primary/50 data-primary:bg-primary/5"
+      className="flex w-full cursor-pointer items-center gap-3 p-3 text-start transition-colors outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset disabled:cursor-not-allowed disabled:opacity-60 data-primary:bg-primary/5 data-primary:hover:bg-primary/10"
     >
       {busy ? (
         <Loader2 aria-hidden className="size-4 shrink-0 animate-spin" />
       ) : (
         <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
       )}
-      <span className="min-w-0">
+      <span className="min-w-0 flex-1">
         <span className="block text-sm font-medium break-words">{title}</span>
         {hint ? (
           <span className="block text-xs leading-5 text-muted-foreground">
@@ -170,6 +191,12 @@ export function WayButton({
           </span>
         ) : null}
       </span>
+      {goesOn ? (
+        <ChevronRight
+          aria-hidden
+          className="size-4 shrink-0 text-muted-foreground rtl:rotate-180"
+        />
+      ) : null}
     </button>
   )
 }

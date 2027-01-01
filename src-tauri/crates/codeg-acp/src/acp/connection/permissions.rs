@@ -1037,13 +1037,6 @@ pub(super) async fn settle_chain_outcome<R: PermissionResponder>(
                 PermissionAnswerOrigin::Extension { instance } => Some(instance.clone()),
                 _ => None,
             };
-            let option = queue.responders.get(request_id).and_then(|parked| {
-                parked
-                    .options
-                    .iter()
-                    .find(|option| option.option_id == option_id)
-                    .cloned()
-            });
             match resolve_permission_locked(
                 &mut queue,
                 state,
@@ -1052,25 +1045,12 @@ pub(super) async fn settle_chain_outcome<R: PermissionResponder>(
                 request_id.to_owned(),
                 option_id,
                 origin,
+                reason.as_deref(),
                 deps,
             )
             .await
             {
                 crate::acp::ext_permission::PermissionSettlement::Settled => {
-                    if let Some(instance) = instance {
-                        emit_with_state(
-                            state,
-                            emitter,
-                            AcpEvent::SessionNotice {
-                                notice: crate::acp::ext_permission::answered_notice(
-                                    &instance,
-                                    option.as_ref(),
-                                    reason.as_deref(),
-                                ),
-                            },
-                        )
-                        .await;
-                    }
                     // The answered request may have waited behind the card on
                     // screen: that card's "N more waiting" moved.
                     if queue.showing.is_some() && queue.held.is_none() {
@@ -1221,6 +1201,7 @@ pub(super) async fn resolve_permission(
         option_id,
         origin,
         None,
+        None,
     )
     .await
 }
@@ -1275,10 +1256,6 @@ pub(super) async fn resolve_permission_decision<R: PermissionResponder>(
             );
         }
     };
-    let instance = match &origin {
-        PermissionAnswerOrigin::Extension { instance } => Some(instance.clone()),
-        _ => None,
-    };
     let settlement = resolve_permission_locked(
         &mut queue,
         state,
@@ -1287,24 +1264,10 @@ pub(super) async fn resolve_permission_decision<R: PermissionResponder>(
         request_id,
         option_id.clone(),
         origin,
+        reason.as_deref(),
         None,
     )
     .await;
-    if let (true, Some(instance)) = (settlement.is_settled(), instance) {
-        let option = offered.iter().find(|option| option.option_id == option_id);
-        emit_with_state(
-            state,
-            emitter,
-            AcpEvent::SessionNotice {
-                notice: crate::acp::ext_permission::answered_notice(
-                    &instance,
-                    option,
-                    reason.as_deref(),
-                ),
-            },
-        )
-        .await;
-    }
     (settlement, Some(option_id))
 }
 
@@ -1358,7 +1321,9 @@ async fn decline_permission_locked<R: PermissionResponder>(
 /// installed extension bridge, `None` without one. With `claim_deps` (a
 /// chain's result, and a bridge) the responder is claimed inside
 /// `RevocationGate::commit` on those activations: a result revoked by then
-/// is refused (`InvalidState`) and nothing is claimed.
+/// is refused (`InvalidState`) and nothing is claimed. `reason` is why an
+/// extension answered so: the approval record says it, with whose answer it
+/// was, and only an answer about no call is told as a notice instead.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn resolve_permission_locked<R: PermissionResponder>(
     queue: &mut PermissionQueue<R>,
@@ -1368,6 +1333,7 @@ pub(super) async fn resolve_permission_locked<R: PermissionResponder>(
     request_id: String,
     option_id: String,
     origin: PermissionAnswerOrigin,
+    reason: Option<&str>,
     claim_deps: Option<&[codeg_extension::ActivationRef]>,
 ) -> crate::acp::ext_permission::PermissionSettlement {
     // Extension seam (§7.4): an answer that may not settle this request is
@@ -1437,6 +1403,10 @@ pub(super) async fn resolve_permission_locked<R: PermissionResponder>(
     // Only an answer that took effect gets here (a stale or duplicate one
     // returned above), so this option and origin are the effective ones.
     let origin_kind = origin.kind();
+    let extension = match &origin {
+        PermissionAnswerOrigin::Extension { instance } => Some(instance.clone()),
+        _ => None,
+    };
     emit_with_state(
         state,
         emitter,
@@ -1449,6 +1419,12 @@ pub(super) async fn resolve_permission_locked<R: PermissionResponder>(
     .await;
     publish_waiting(queue, state).await;
     if let Some(decision) = resolved.decision {
+        let option_name = match &extension {
+            Some(instance) => {
+                crate::acp::ext_permission::answered_label(&decision.option_name, instance, reason)
+            }
+            None => decision.option_name,
+        };
         emit_with_state(
             state,
             emitter,
@@ -1456,13 +1432,16 @@ pub(super) async fn resolve_permission_locked<R: PermissionResponder>(
                 approval: ToolApprovalInfo {
                     tool_call_id: decision.tool_call_id,
                     option_kind: decision.option_kind,
-                    option_name: decision.option_name,
+                    option_name,
                     origin: origin_kind.to_string(),
                     decided_at,
                 },
             },
         )
         .await;
+    } else if let Some(instance) = extension {
+        let notice = crate::acp::ext_permission::answered_notice(&instance, reason);
+        emit_with_state(state, emitter, AcpEvent::SessionNotice { notice }).await;
     }
     crate::acp::ext_permission::PermissionSettlement::Settled
 }
@@ -1744,7 +1723,7 @@ pub(super) async fn refuse_unanswered<R: PermissionResponder>(
     let origin = PermissionAnswerOrigin::Unattended;
     if let Some(option_id) = refusal {
         resolve_permission_locked(
-            &mut queue, state, emitter, None, request_id, option_id, origin, None,
+            &mut queue, state, emitter, None, request_id, option_id, origin, None, None,
         )
         .await;
         return;

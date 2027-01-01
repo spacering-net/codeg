@@ -26,7 +26,8 @@ use crate::agents::resolver::{
 use crate::db::service::agent_instance_service;
 use crate::driver::AuthProbe;
 use crate::models::model_provider::host_of;
-use crate::sources::own::{self, CopilotAuthProbe};
+use crate::moves::CodexRoute;
+use crate::sources::own::{self, FilesAuthProbe};
 use crate::usage_limits::model::NotApplicable;
 use crate::usage_limits::ownership::BindingView;
 use crate::usage_limits::service::{account_of, Discovered, LaunchAccount};
@@ -822,7 +823,7 @@ pub(super) async fn resolve_for_spawn_with(
 /// it is signed in to.
 async fn check_own_login(launch: &ResolvedLaunch) -> Result<(), AcpError> {
     if launch.instance.kind() != AgentType::Copilot
-        || CopilotAuthProbe.probe(launch).await.state != AuthState::SignedOut
+        || FilesAuthProbe.probe(launch).await.state != AuthState::SignedOut
     {
         return Ok(());
     }
@@ -994,7 +995,11 @@ async fn resolve_instance_env(
     )
     .await;
     let mut launch_env = resolver::split_env(&plan, runtime_env, environment);
-    if plan.source_type != SourceType::Own && instance.kind() == AgentType::Codex {
+    if plan.source_type == SourceType::Own && instance.kind() == AgentType::Codex {
+        if let Some(thread) = session_id {
+            route_own_codex(&mut plan, &launch_env, thread, environment).await;
+        }
+    } else if instance.kind() == AgentType::Codex {
         route_codex(
             db,
             &mut plan,
@@ -1061,6 +1066,34 @@ async fn route_codex(
         recorded.as_deref(),
         environment,
     );
+}
+
+/// Have the agent's own settings open the Codex thread `thread`, where that was started
+/// with a model provider of Codeg's and they run on Codex's built-in one
+/// (`resolver::route_own_codex_thread`). Else they are taken as they are.
+async fn route_own_codex(
+    plan: &mut InstancePlan,
+    launch_env: &LaunchEnv,
+    thread: &str,
+    environment: &dyn LaunchEnvironment,
+) {
+    let kind = plan.instance.kind();
+    let runtime_env = launch_env.to_runtime_env();
+    let homes = resolver::home_dirs(kind, &runtime_env, environment);
+    let Some(home) = root_of(kind, 0, &homes) else {
+        return;
+    };
+    let Some(route) = CodexRoute::read(home) else {
+        return;
+    };
+    let built_in = |id: &str| id == resolver::CODEX_BUILT_IN_PROVIDER;
+    if route.provider.as_deref().is_some_and(|id| !built_in(id)) {
+        return;
+    }
+    let started_on = thread_provider(thread, home, &runtime_env).await;
+    if let Some(id) = started_on.filter(|id| !built_in(id) && route.stands_in_for(id)) {
+        resolver::route_own_codex_thread(plan, &id, route.address.as_deref());
+    }
 }
 
 /// The model provider the Codex thread `thread` in `home` was started with.

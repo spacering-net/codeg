@@ -73,7 +73,8 @@ export function LinkifiedText({
  *  else (an agent's, or a code this build doesn't know) as it was sent. The
  *  ones that name an agent or a source have their own: a stop
  *  (`StopNoticeText`), a declined request (`DeclinedNoticeText`), a switch
- *  that didn't work (`NotSwitchedNoticeText`). */
+ *  that didn't work (`NotSwitchedNoticeText`), or not as it was to
+ *  (`NotKeptWholeNoticeText`). */
 export function noticeText(part: AdaptedNoticePart, t: Translate): string {
   const params = part.params ?? {}
   switch (part.code) {
@@ -150,6 +151,15 @@ function NotSwitchedNoticeText({ part }: { part: AdaptedNoticePart }) {
   return <>{t("notice.not_switched", { name: nameOf(to), error })}</>
 }
 
+/** Only the latest of the conversation went along to another source. */
+function NotKeptWholeNoticeText({ part }: { part: AdaptedNoticePart }) {
+  const t = useTranslations("ChatTranscript")
+  const nameOf = useSourceName()
+  const { to } = part.params ?? {}
+  if (!to) return <>{part.text}</>
+  return <>{t("notice.not_kept_whole", { name: nameOf(to) })}</>
+}
+
 /** Beside a stop still waiting on the agent: reconnecting ends its turn now.
  *  Only while that turn is open, on a surface with a connection of its own. */
 function StopWaitingAction({ part }: { part: AdaptedNoticePart }) {
@@ -214,6 +224,8 @@ export function NoticePart({ part }: { part: AdaptedNoticePart }) {
                 <DeclinedNoticeText part={part} />
               ) : part.code === "not_switched" ? (
                 <NotSwitchedNoticeText part={part} />
+              ) : part.code === "not_kept_whole" ? (
+                <NotKeptWholeNoticeText part={part} />
               ) : (
                 <LinkifiedText text={noticeText(part, t)} onOpen={open} />
               )}

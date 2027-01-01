@@ -607,9 +607,14 @@ pub(super) async fn build_agent(
                 .as_ref()
                 .map(|p| p.to_string_lossy().to_string())
                 .unwrap_or_else(|| {
-                    // Never the bare `qoder` outside Windows: on PATH it can
-                    // be Qoder IDE (see `npx_command_name`).
-                    let cmd = crate::commands::acp::npx_command_name(agent_type, cmd);
+                    // Never the bare `qoder`: on PATH it can be Qoder IDE (see
+                    // `npx_command_name`).
+                    let cmd = match family {
+                        AgentType::Qoder if cmd == "qoder" => {
+                            crate::commands::acp::QODER_CLI_CMD
+                        }
+                        _ => cmd,
+                    };
                     crate::process::normalized_program(cmd)
                         .to_string_lossy()
                         .to_string()

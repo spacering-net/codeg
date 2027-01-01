@@ -45,7 +45,7 @@ async fn change(
 ) -> Result<ConversationSource, AppCommandError> {
     let (to, model) = (to.clone(), model.map(str::to_owned));
     let (emitter, start) = (EventEmitter::Noop, SwitchStart::default());
-    source_switch_core(&rig.manager, &rig.db, &emitter, id, to, model, when, false, start)
+    source_switch_core(&rig.manager, &rig.db, &emitter, id, to, model, when, false, false, start)
         .await
         .map(bare)
 }
@@ -74,6 +74,7 @@ fn next(to: &AgentInstanceId, model: Option<&str>) -> Option<NextPick> {
     Some(NextPick {
         instance: to.clone(),
         model: model.map(str::to_owned),
+        keep_all: false,
         start: SwitchStart::default(),
     })
 }
@@ -276,7 +277,8 @@ async fn background_work_is_asked_about_before_it_is_stopped() {
 
     let (emitter, now) = (EventEmitter::Noop, SwitchWhen::Now);
     let start = SwitchStart::default();
-    source_switch_core(&rig.manager, &rig.db, &emitter, id, rig.there(), None, now, true, start)
+    let (manager, db, to) = (&rig.manager, &rig.db, rig.there());
+    source_switch_core(manager, db, &emitter, id, to, None, now, true, false, start)
         .await
         .expect("it switches");
     rig.agrees(&live, id, &rig.there(), SESSION).await;
@@ -376,6 +378,8 @@ async fn the_menu_has_every_other_source_that_is_on() {
     let there = SwitchOption {
         instance: rig.there(),
         carried: Some(Carried::Native),
+        why: None,
+        can_keep_all: false,
         model: None,
         same_model: true,
         blocked: None,

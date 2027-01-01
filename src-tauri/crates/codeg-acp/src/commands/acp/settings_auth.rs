@@ -1,4 +1,4 @@
-//! Sign-in and auth status for the settings page: Antigravity, Cursor, Qoder.
+//! Sign-in and auth status for the settings page: Cursor, Qoder.
 
 use super::connect::probed_instance;
 use super::*;
@@ -8,108 +8,16 @@ use crate::sources::mask::unmask;
 use crate::usage_limits::ownership::EffectiveEnv;
 use crate::usage_limits::sources::cursor;
 
-/// The environment a real Antigravity launch would compose from the STORED row.
-///
-/// The read error is PROPAGATED, unlike the `.ok().flatten()` the pi trust path
-/// uses. Treating a failed read as "no row" would not merely lose the method —
-/// it would hand the caller an empty environment, which would point the
-/// browser-free sign-in at the default `~/.gemini` rather than the relocated
-/// `GEMINI_HOME` a session uses.
-pub(super) async fn antigravity_runtime_env(db: &AppDatabase) -> Result<BTreeMap<String, String>, AcpError> {
-    let setting = agent_setting_service::get_by_agent_type(&db.conn, AgentType::Antigravity)
-        .await
-        .map_err(|e| AcpError::protocol(e.to_string()))?;
-    let local_config_json = load_agent_local_config_json(
-        AgentType::Antigravity,
-        &setting_env_overlay(setting.as_ref()),
-    );
-    Ok(build_runtime_env_from_setting(
-        AgentType::Antigravity,
-        setting.as_ref(),
-        local_config_json.as_deref(),
-    ))
-}
-
-/// Start a browser-free Antigravity sign-in and hand back the link to open.
-///
-/// For headless deployments (codeg on a server with no desktop), where the
-/// CLI cannot open a browser itself: drives `agy acp --login`, which prints a
-/// consent link and waits for the pasted code. Personal Google accounts only.
-/// See [`crate::acp::antigravity_login`].
-#[codeg_macros::boxed_async]
-pub async fn acp_antigravity_login_start_core(
-    db: &AppDatabase,
-    method_id: String,
-) -> Result<crate::acp::antigravity_login::AntigravityLoginStart, AcpError> {
-    let runtime_env = antigravity_runtime_env(db).await?;
-    crate::acp::antigravity_login::start(&runtime_env, method_id.trim()).await
-}
-
-/// Deliver the pasted authorization code (or landing-page address) to the
-/// waiting `agy acp --login`, completing the sign-in started by
-/// [`acp_antigravity_login_start_core`].
-#[codeg_macros::boxed_async]
-pub async fn acp_antigravity_login_finish_core(
-    handle: String,
-    redirect: String,
-) -> Result<crate::acp::antigravity_login::AntigravityLoginOutcome, AcpError> {
-    crate::acp::antigravity_login::finish(handle.trim(), &redirect).await
-}
-
-/// Abandon a pending browser-free sign-in and stop its agent process.
-pub async fn acp_antigravity_login_cancel_core(handle: String) -> Result<(), AcpError> {
-    crate::acp::antigravity_login::cancel(handle.trim()).await
-}
-
-/// Sign Antigravity out through the CLI's own ACP `logout`.
-///
-/// `agy acp` owns the credential store (the system keyring, or its file
-/// fallback), so codeg does not delete tokens itself. What it does need from
-/// codeg is quiescing this agent first, and keeping it quiesced: a live
-/// Antigravity process caches OAuth credentials in memory and writes them back
-/// on a silent refresh, which would restore the account being signed out of.
-/// The lockout is taken BEFORE the connections are enumerated and held across
-/// the `logout`, so a session cannot be spawned into the window and inherit
-/// the credential being erased.
-#[codeg_macros::boxed_async]
-pub async fn acp_antigravity_sign_out_core(
-    db: &AppDatabase,
-    connection_manager: &crate::acp::manager::ConnectionManager,
-) -> Result<(), AcpError> {
-    let runtime_env = antigravity_runtime_env(db).await?;
-
-    // Before the enumeration, and held across the `logout`: a connection
-    // spawned into that window would authenticate with the credential about to
-    // be erased and then write it back at its next refresh.
-    let _lockout = connection_manager.lock_out_new_connections().await;
-    let disconnected = connection_manager
-        .disconnect_by_agent_type(AgentType::Antigravity)
-        .await;
-    if disconnected > 0 {
-        tracing::info!(target: "codeg_lib::commands::acp", "[ACP][Antigravity] sign-out ended {disconnected} live connection(s)");
-    }
-
-    let signed_out = crate::acp::antigravity_login::sign_out(&runtime_env).await;
-    drop(_lockout);
-    signed_out
-}
-
 /// The `qoder` binary codeg would launch: managed cache first, then the user's
-/// own install (PATH / ~/.local/bin) — the same order as `build_agent`.
-/// Outside Windows that install is the `qodercli` a launch resolves (see
-/// [`npx_command_name`]): a `qoder` there can be Qoder IDE, which `status`
-/// would open.
+/// own install, as a launch resolves it: never Qoder IDE's `qoder`, which
+/// `status` would open.
 pub(super) async fn resolve_qoder_binary() -> Option<PathBuf> {
     if let Ok(Some((path, _))) =
         binary_cache::find_best_cached_binary_for_agent(AgentType::Qoder, "qoder")
     {
         return Some(path);
     }
-    if cfg!(windows) {
-        resolve_system_agent_binary("qoder")
-    } else {
-        resolve_npx_command_for(AgentType::Qoder, "qoder").await
-    }
+    resolve_npx_command_for(AgentType::Qoder, "qoder").await
 }
 
 /// The Qoder agent's effective probe env: the saved env with the settings
@@ -614,42 +522,4 @@ pub async fn acp_cursor_list_models(
         .map(|p| crate::paths::resolve_effective_data_dir(&p))
         .unwrap_or_else(|_| PathBuf::from("."));
     Ok(acp_cursor_list_models_core(&db, &data_dir).await)
-}
-
-/// Start a browser-free Antigravity sign-in for a machine with no desktop.
-#[cfg(feature = "tauri-runtime")]
-#[cfg_attr(feature = "tauri-runtime", tauri::command)]
-pub async fn acp_antigravity_login_start(
-    db: tauri::State<'_, AppDatabase>,
-    method_id: String,
-) -> Result<crate::acp::antigravity_login::AntigravityLoginStart, AcpError> {
-    acp_antigravity_login_start_core(&db, method_id).await
-}
-
-/// Complete a browser-free Antigravity sign-in from the address the user's
-/// browser was redirected to.
-#[cfg(feature = "tauri-runtime")]
-#[cfg_attr(feature = "tauri-runtime", tauri::command)]
-pub async fn acp_antigravity_login_finish(
-    handle: String,
-    redirect: String,
-) -> Result<crate::acp::antigravity_login::AntigravityLoginOutcome, AcpError> {
-    acp_antigravity_login_finish_core(handle, redirect).await
-}
-
-/// Abandon a pending browser-free Antigravity sign-in.
-#[cfg(feature = "tauri-runtime")]
-#[cfg_attr(feature = "tauri-runtime", tauri::command)]
-pub async fn acp_antigravity_login_cancel(handle: String) -> Result<(), AcpError> {
-    acp_antigravity_login_cancel_core(handle).await
-}
-
-/// Clear the Antigravity credential so another account can be signed in.
-#[cfg(feature = "tauri-runtime")]
-#[cfg_attr(feature = "tauri-runtime", tauri::command)]
-pub async fn acp_antigravity_sign_out(
-    db: tauri::State<'_, AppDatabase>,
-    manager: tauri::State<'_, crate::acp::manager::ConnectionManager>,
-) -> Result<(), AcpError> {
-    acp_antigravity_sign_out_core(&db, &manager).await
 }

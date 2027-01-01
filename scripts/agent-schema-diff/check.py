@@ -36,7 +36,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 CATALOG = HERE.parents[1] / "src-tauri/crates/codeg-core/src/agents/catalog/data"
 NPM = "https://registry.npmjs.org/"
-CODEX_RELEASES = "https://api.github.com/repos/openai/codex/releases?per_page=100"
+CODEX_LATEST = "https://api.github.com/repos/openai/codex/releases/latest"
 CODEX_RAW = "https://raw.githubusercontent.com/openai/codex/rust-v{}/codex-rs/"
 CODEX_BUNDLE = "app-server-protocol/schema/precomputed/app-server-exports-experimental.json.zst"
 CODEX_KINDS = ("ClientRequest", "ServerRequest", "ServerNotification", "ClientNotification")
@@ -47,7 +47,7 @@ CODEX_DEFINITIONS = (
 PI_RPC_TYPES = "dist/modes/rpc/rpc-types.d.ts"
 PI_RETRY = "dist/utils/retry.js"
 PI_LIMIT_PATTERN = "NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN"
-OPENCODE_RELEASES = "https://api.github.com/repos/anomalyco/opencode/releases?per_page=100"
+OPENCODE_LATEST = "https://api.github.com/repos/anomalyco/opencode/releases/latest"
 OPENCODE_API = (
     "https://raw.githubusercontent.com/anomalyco/opencode/v{}/packages/protocol/openapi.json"
 )
@@ -185,17 +185,15 @@ def fetch_json(url: str):
     return json.loads(fetch(url))
 
 
-def github_newest(releases: str, tag_prefix: str) -> str:
-    """The highest stable `<tag_prefix>X.Y.Z` in a GitHub release list."""
-    stable = []
-    for release in fetch_json(releases):
-        tag = release.get("tag_name", "")
-        match = re.fullmatch(re.escape(tag_prefix) + r"(\d+)\.(\d+)\.(\d+)", tag)
-        if match and not release.get("prerelease") and not release.get("draft"):
-            stable.append(tuple(int(part) for part in match.groups()))
-    if not stable:
-        raise CheckError(f"no stable {tag_prefix}* release among the latest 100")
-    return ".".join(map(str, max(stable)))
+def github_newest(latest: str, tag_prefix: str) -> str:
+    """The version of a repository's latest release, which GitHub never makes a
+    draft or a pre-release. The list of releases is 33 MB for Codex, and often
+    broke off."""
+    tag = fetch_json(latest).get("tag_name", "")
+    match = re.fullmatch(re.escape(tag_prefix) + r"(\d+\.\d+\.\d+)", tag)
+    if not match:
+        raise CheckError(f"the latest release is {tag!r}, not a {tag_prefix}X.Y.Z")
+    return match.group(1)
 
 
 def npm_meta(package: str) -> dict:
@@ -677,7 +675,7 @@ def codex_surface(version: str) -> dict:
 
 def check_codex(config: dict, work: Path, out: Path, section: Section) -> None:
     section.baseline = config["baseline"]
-    section.newest = newest = github_newest(CODEX_RELEASES, "rust-v")
+    section.newest = newest = github_newest(CODEX_LATEST, "rust-v")
     new = codex_surface(newest)
     if newest != section.baseline:
         old = codex_surface(section.baseline)
@@ -914,7 +912,7 @@ def opencode_changes(old: dict, new: dict) -> list[str]:
 
 def check_opencode(config: dict, work: Path, out: Path, section: Section) -> None:
     section.baseline = baseline = config["baseline"]
-    section.newest = newest = github_newest(OPENCODE_RELEASES, "v")
+    section.newest = newest = github_newest(OPENCODE_LATEST, "v")
     new = fetch_json(OPENCODE_API.format(newest))
     if newest != baseline:
         section.findings += opencode_changes(fetch_json(OPENCODE_API.format(baseline)), new)
@@ -1105,7 +1103,8 @@ def zcode_server(version: str) -> ZCodeProtocol:
         raise CheckError(f"ZCode {version} has no `.pkg.tar.zst` for Linux")
     data = fetch(build + listed.group(1))
     check_integrity(listed.group(1), data, {"integrity": f"sha512-{listed.group(2)}"})
-    with tarfile.open(fileobj=io.BytesIO(data), mode="r:zst") as archive:
+    # By its content: 4.2.1 and 4.2.4 are xz, under the name of a zstd file.
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as archive:
         for member in archive:
             if member.name.endswith(ZCODE_SERVER):
                 return ZCodeProtocol(archive.extractfile(member).read().decode())

@@ -254,19 +254,25 @@ export function ProviderAgentsField({
   )
   if (shown.length === 0) return null
   return (
-    <div className="space-y-1.5" role="group" aria-label={title ?? t("useFor")}>
-      {title ? <span className="text-xs font-medium">{title}</span> : null}
-      <div className="grid gap-1.5 sm:grid-cols-2">
+    <div
+      className="grid min-w-0 grid-cols-1 gap-2"
+      role="group"
+      aria-label={title ?? t("useFor")}
+    >
+      {title ? (
+        <span className="text-sm leading-none font-medium">{title}</span>
+      ) : null}
+      <div className="grid gap-2 sm:grid-cols-2">
         {shown.map(({ kind }) => {
           const already = used.includes(kind)
           return (
             <label
               key={kind}
               className={cn(
-                "flex min-w-0 items-center gap-2 rounded-lg border px-2.5 py-2 text-xs",
+                "flex min-w-0 items-center gap-2 rounded-xl border border-border/70 bg-muted/40 px-3 py-2.5 text-sm",
                 already || disabled
                   ? "text-muted-foreground"
-                  : "cursor-pointer hover:bg-muted/50"
+                  : "cursor-pointer transition-colors hover:bg-muted/60"
               )}
             >
               <Checkbox

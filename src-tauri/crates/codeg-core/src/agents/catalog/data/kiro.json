@@ -14,7 +14,10 @@
   "folder_stores": { "KIRO_TEST_DB_PATH": "{folder}/data/data.sqlite3" },
   "account_modes": ["separate_folder"],
   "sign_in": ["terminal"],
-  "login": { "args": ["login"] },
+  "login": {
+    "args": ["login"],
+    "code_pattern": "[A-Z0-9]{4}-[A-Z0-9]{4}"
+  },
   "own_key": { "env": "KIRO_API_KEY" },
   "static_caps": {
     "fork": "tip",

@@ -308,6 +308,8 @@ export interface NoticeBody {
  * Codeg's own notices and their `params`. Open: unknown reads as `"other"`.
  * - `not_switched`: the conversation couldn't go on with the source `to` and
  *   stayed where it was, though nobody asked for that; `error` says why.
+ * - `not_kept_whole`: all of the conversation was to go along to the source
+ *   `to`, and only the latest did.
  * - `requests_withdrawn`: `count`.
  * - `background_work_stopped`: `tasks` (newline-separated names).
  * - `folder_config_skipped`: `path`.
@@ -323,6 +325,7 @@ export interface NoticeBody {
  */
 export const NOTICE_CODES = [
   "not_switched",
+  "not_kept_whole",
   "requests_withdrawn",
   "background_work_stopped",
   "folder_config_skipped",

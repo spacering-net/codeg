@@ -55,6 +55,8 @@ const SHELL_ENV_SET: [&str; 2] = ["shell_environment_policy", "set"];
 const PROVIDERS_KEY: &str = "model_providers";
 /// What Codex says about a call on an archived thread.
 const ARCHIVED: &str = " is archived";
+/// What it says about one that is open in another process (`shadow-x2-writer-lock`).
+const OPEN_ELSEWHERE: &str = " already has an active writer";
 /// Starts a turn when another agent writes to an idle conversation.
 const WAKE: [&str; 2] = ["features", "wake_on_agent_messages"];
 /// Codex warns in every thread about a feature it calls unstable.
@@ -488,6 +490,13 @@ pub fn is_archived(error: &RequestError) -> bool {
     error
         .rpc()
         .is_some_and(|error| error.message.contains(ARCHIVED))
+}
+
+/// Whether Codex refused to open a thread because another process has it open.
+pub fn is_open_elsewhere(error: &RequestError) -> bool {
+    error
+        .rpc()
+        .is_some_and(|error| error.message.contains(OPEN_ELSEWHERE))
 }
 
 /// Run `call`; on an "archived" refusal, `thread/unarchive` and run it once

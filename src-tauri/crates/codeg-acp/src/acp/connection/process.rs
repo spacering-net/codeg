@@ -357,9 +357,9 @@ impl Opens {
         }
         let session_id = match &swap.session {
             SessionTarget::New => None,
-            SessionTarget::Load { session_id, .. } | SessionTarget::Resume { session_id, .. } => {
-                Some(session_id.clone())
-            }
+            SessionTarget::Load { session_id, .. }
+            | SessionTarget::Resume { session_id, .. }
+            | SessionTarget::Copied { session_id, .. } => Some(session_id.clone()),
         };
         Self {
             session_id,

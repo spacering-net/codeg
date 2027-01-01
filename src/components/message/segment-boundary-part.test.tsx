@@ -129,7 +129,10 @@ describe("SegmentBoundaryPart", () => {
 
   it.each([
     ["source_changed", "Home now uses another account or provider"],
-    ["history_refused", "Home couldn't read the earlier session"],
+    [
+      "history_refused",
+      "Home couldn't read the earlier session and went on in a new one",
+    ],
   ] as const)("says why its own session is new: %s", (reason, why) => {
     expect(
       show({

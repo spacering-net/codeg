@@ -60,6 +60,9 @@ pub struct SourceSwitchParams {
     pub when: SwitchWhen,
     #[serde(default)]
     pub stop_background_work: Option<bool>,
+    /// Copy the whole conversation there, where that can be done.
+    #[serde(default)]
+    pub keep_all: Option<bool>,
     #[serde(default)]
     pub start: Option<SwitchStart>,
 }
@@ -77,6 +80,7 @@ pub async fn source_switch(
         params.model,
         params.when,
         params.stop_background_work.unwrap_or_default(),
+        params.keep_all.unwrap_or_default(),
         params.start.unwrap_or_default(),
     )
     .await
@@ -144,7 +148,8 @@ mod tests {
             "to": "codex@work",
             "model": null,
             "when": "next_message",
-            "stopBackgroundWork": false
+            "stopBackgroundWork": false,
+            "keepAll": true
         }))
         .unwrap();
         assert_eq!(params.conversation_id, 7);
@@ -152,6 +157,7 @@ mod tests {
         assert_eq!(params.model, None);
         assert_eq!(params.when, SwitchWhen::NextMessage);
         assert_eq!(params.stop_background_work, Some(false));
+        assert_eq!(params.keep_all, Some(true));
 
         let short: SourceSwitchParams = serde_json::from_value(serde_json::json!({
             "conversationId": 7,
@@ -160,6 +166,7 @@ mod tests {
         }))
         .unwrap();
         assert_eq!((short.when, short.stop_background_work), (SwitchWhen::Now, None));
+        assert_eq!(short.keep_all, None);
     }
 
     #[test]

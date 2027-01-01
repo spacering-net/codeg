@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use super::SessionFiles;
+use super::{Records, SessionFiles};
 use crate::moves::files::read_lines;
 use crate::moves::remember::{Remembered, Stamp};
 use crate::moves::store::NativeStore;
@@ -31,10 +31,23 @@ fn read_header_id(path: &Path) -> Option<String> {
 }
 
 /// The file of session `id` under `dir`: the one whose header names it, else
-/// the one whose name ends in `_<id>.jsonl`.
+/// the one whose name ends in `_<id>.jsonl`. The one the name says is looked at
+/// first: only a file that was renamed has the others read.
 fn find_session(dir: &Path, id: &str) -> Option<PathBuf> {
     let suffix = format!("_{id}.jsonl");
-    let mut by_name = None;
+    let named = |path: &PathBuf| {
+        path.file_name()
+            .is_some_and(|name| name.to_string_lossy().ends_with(&suffix))
+    };
+    let is_it = |path: &PathBuf| header_id(path).as_deref() == Some(id);
+    let (by_name, others): (Vec<_>, Vec<_>) = session_files(dir).into_iter().partition(named);
+    let found = by_name.iter().chain(&others).find(|path| is_it(path));
+    found.or(by_name.first()).cloned()
+}
+
+/// Every session file under `dir`.
+fn session_files(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
     let mut pending = vec![(dir.to_path_buf(), 0usize)];
     while let Some((dir, depth)) = pending.pop() {
         let Ok(entries) = fs::read_dir(&dir) else {
@@ -51,27 +64,23 @@ fn find_session(dir: &Path, id: &str) -> Option<PathBuf> {
                 pending.push((path, depth + 1));
                 continue;
             }
-            if !kind.is_file() || path.extension().is_none_or(|ext| ext != "jsonl") {
-                continue;
-            }
-            if header_id(&path).as_deref() == Some(id) {
-                return Some(path);
-            }
-            if by_name.is_none()
-                && path
-                    .file_name()
-                    .is_some_and(|name| name.to_string_lossy().ends_with(&suffix))
-            {
-                by_name = Some(path);
+            if kind.is_file() && path.extension().is_some_and(|ext| ext == "jsonl") {
+                found.push(path);
             }
         }
     }
-    by_name
+    found
 }
 
 pub(super) fn find(store: &NativeStore, session_id: &str) -> Option<SessionFiles> {
     let file = find_session(&store.pi_session_dir().ok()?, session_id)?;
+    // Pi opens another session in the place of one it doesn't take for it.
+    let is_it = header_id(&file).as_deref() == Some(session_id);
     Some(SessionFiles {
+        records: is_it.then(|| Records {
+            own: vec![file.clone()],
+            ancestors: Vec::new(),
+        }),
         current: Some(file),
         ..SessionFiles::default()
     })
@@ -108,7 +117,8 @@ mod tests {
         write(&file, &header(id));
         write(&dir.join("2026-12-20T09-00-00-000Z_other.jsonl"), &header("other"));
         let found = find(&store, id).expect("it is there");
-        assert_eq!(found.current, Some(file));
+        assert_eq!(found.current, Some(file.clone()));
+        assert_eq!(found.records.expect("what a copy takes").own, [file]);
     }
 
     #[test]
@@ -125,6 +135,14 @@ mod tests {
             &real,
             &format!("{}\n", serde_json::json!({"type": "session", "id": id})),
         );
-        assert_eq!(find_session(&dir, id), Some(real));
+        assert_eq!(find_session(&dir, id), Some(real.clone()));
+        // Without it, the one by the name is all there is, and no copy is made.
+        fs::remove_file(real).unwrap();
+        let named = dir.join(format!("a_{id}.jsonl"));
+        assert_eq!(find_session(&dir, id), Some(named));
+        let instance = "pi@test".parse().unwrap();
+        let launch = launch_of(&instance, &[(PI_AGENT_DIR, root.path())], &[]);
+        let store = NativeStore::of_launch(&launch).unwrap();
+        assert_eq!(find(&store, id).expect("by its name").records, None);
     }
 }

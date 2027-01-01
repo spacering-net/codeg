@@ -4199,6 +4199,9 @@
           "viaChatChannel": "über einen Chat-Kanal",
           "byPolicy": "durch die Berechtigungsrichtlinie des Laufs",
           "byAssistant": "von einem Assistenten für dich beantwortet",
+          "byExtension": "von einer Erweiterung beantwortet",
+          "autoApproved": "automatisch erlaubt",
+          "autoRejected": "von der automatischen Prüfung abgelehnt",
           "unattended": "keine Antwort, abgelehnt",
           "afterWaiting": "nach 10 Minuten automatisch abgelehnt",
           "likeParent": "automatisch erlaubt, wie in der Sitzung, die ihn gestartet hat"
@@ -15315,38 +15318,34 @@
     "waiting": "Warten auf die Anmeldung…",
     "verifying": "Deine Anmeldung wird geprüft…",
     "browser": {
-      "title": "Weiter im Browser",
-      "body": "Codeg hat deinen Browser geöffnet. Schließe die Anmeldung dort ab; dieses Fenster aktualisiert sich von selbst.",
-      "fallback": "Browser nicht geöffnet? Verwende diesen Link:",
-      "bodyWeb": "Die Anmeldeseite öffnet sich in einem neuen Tab. Wenn du dort fertig bist, aktualisiert sich dieses Fenster von selbst.",
-      "open": "Anmeldeseite öffnen"
+      "body": "Schließe die Anmeldung im Browser ab.",
+      "elsewhere": "Diese Anmeldung ist im Browser des Computers geöffnet, auf dem Codeg läuft. Schließe sie dort ab oder melde dich mit einem Code an.",
+      "reopen": "Seite erneut öffnen"
     },
     "deviceCode": {
-      "title": "Gib diesen Code ein",
-      "body": "Öffne die Seite unten auf einem beliebigen Gerät, melde dich an und gib diesen Code ein, wenn du dazu aufgefordert wirst.",
-      "copy": "Code kopieren",
+      "body": "Öffne die Seite auf einem beliebigen Gerät, melde dich an und gib diesen Code ein.",
       "copied": "Code kopiert",
-      "codexHint": "Schalte beim ersten Mal die Anmeldung per Gerätecode in den Sicherheitseinstellungen von ChatGPT ein."
+      "codexHint": "Schalte beim ersten Mal die Anmeldung per Gerätecode in den Sicherheitseinstellungen von ChatGPT ein.",
+      "copyAndOpen": "Code kopieren und Seite öffnen"
     },
     "pasteCode": {
-      "title": "Code einfügen",
-      "body": "Öffne die Seite unten auf einem beliebigen Gerät und melde dich an. Füge dann den angezeigten Code hier ein.",
+      "body": "Melde dich auf dieser Seite an, auf einem beliebigen Gerät, und füge den Code oder die letzte Adresse hier ein.",
       "label": "Anmeldecode",
       "placeholder": "Code einfügen",
-      "submit": "Weiter"
+      "submit": "Weiter",
+      "paste": "Einfügen"
     },
     "terminal": {
-      "title": "Im Terminal anmelden",
-      "body": "Folge den Schritten im Terminal unten. Danach prüft Codeg deine Anmeldung.",
-      "done": "Ich bin fertig",
-      "checking": "Deine Anmeldung wird geprüft…",
-      "notYet": "Codeg erkennt noch keine Anmeldung. Schließe die Schritte im Terminal ab und versuche es dann erneut.",
-      "cantTell": "Codeg kann die Anmeldung dieses Agenten nicht prüfen. Wenn du die Schritte abgeschlossen hast, kannst du dieses Fenster schließen.",
-      "checkFailed": "Die Anmeldung konnte nicht geprüft werden: {error}"
+      "body": "Folge den Schritten im Terminal unten.",
+      "done": "Ich bin angemeldet",
+      "starting": "Anmeldebefehl wird gestartet …",
+      "show": "Terminal anzeigen"
     },
     "ownCommand": {
       "title": "Mit dem eigenen Befehl von {agent} anmelden",
-      "body": "Codeg kann die Anmeldung bei {agent} nicht für dich übernehmen. Melde dich in einem Terminal auf dem Computer an, auf dem Codeg läuft. Falls {agent} einen API-Schlüssel unterstützt, kannst du ihn auch unter Einstellungen → Agenten → {agent} → Erweitert → Umgebungsvariablen eintragen."
+      "body": "Codeg kann die Anmeldung bei {agent} nicht für dich übernehmen. Melde dich in einem Terminal auf dem Computer an, auf dem Codeg läuft. Falls {agent} einen API-Schlüssel unterstützt, kannst du ihn auch unter Einstellungen → Agenten → {agent} → Erweitert → Umgebungsvariablen eintragen.",
+      "notYet": "Es gilt noch als abgemeldet. Schließe die Anmeldung erst ab und versuche es dann erneut.",
+      "checkFailed": "Die Anmeldung konnte nicht geprüft werden: {error}"
     },
     "unknown": {
       "title": "Diese Anmeldung kann hier nicht angezeigt werden",
@@ -15355,16 +15354,22 @@
     "useTerminal": "Stattdessen ein Terminal verwenden",
     "succeeded": {
       "title": "Angemeldet",
-      "body": "{agent} ist angemeldet. Du kannst dieses Fenster schließen."
+      "body": "{agent} ist angemeldet. Du kannst dieses Fenster schließen.",
+      "as": "Angemeldet als {account}",
+      "changed": "Vorher war es {before}, jetzt ist es {now}."
     },
     "failed": {
       "title": "Anmeldung nicht abgeschlossen",
       "noDetail": "Der Agent hat keinen Grund genannt. Versuche es erneut.",
-      "still_signed_out": "{agent} meldet weiterhin, nicht angemeldet zu sein. Versuche es erneut.",
-      "command_failed": "Der Anmeldebefehl wurde mit einem Fehler beendet. Versuche es erneut.",
+      "still_signed_out": "{agent} gilt noch als abgemeldet: Vielleicht wurde kein Konto gewählt oder vorzeitig abgebrochen.",
+      "command_failed": "Der Anmeldebefehl endete mit einem Fehler. Die Meldung steht im Terminal unten.",
       "no_sign_in": "Codeg kann {agent} nicht anmelden. Melde dich mit dessen eigenen Werkzeugen an.",
       "needs_local_browser": "Diese Anmeldung braucht einen Browser auf dem Computer, auf dem Codeg läuft. Melde dich dort bei {agent} an.",
-      "not_installed": "Codeg hat kein {agent} gefunden, das es ausführen kann. Installiere oder aktualisiere es in den Agenten-Einstellungen und versuche es erneut."
+      "not_installed": "Codeg hat kein {agent} gefunden, das es ausführen kann. Installiere oder aktualisiere es in den Agenten-Einstellungen und versuche es erneut.",
+      "cannotTellTitle": "Hat die Anmeldung geklappt?",
+      "cannot_tell": "{agent} wurde beendet, ohne zu sagen, ob du angemeldet bist. Falls ja, bestätige es hier.",
+      "timed_out": "Sie wurde nicht innerhalb von 15 Minuten abgeschlossen und daher beendet.",
+      "own_folder_only": "Dieses Konto lässt sich nur im eigenen Ordner von {agent} (~/.gemini) anmelden, nicht in einem separaten."
     },
     "cancelled": {
       "title": "Anmeldung abgebrochen",
@@ -15372,12 +15377,28 @@
     },
     "done": "Fertig",
     "close": "Schließen",
-    "cancel": "Abbrechen",
+    "cancel": "Anmeldung abbrechen",
     "tryAgain": "Erneut versuchen",
     "useCode": "Stattdessen einen Code verwenden",
     "errors": {
       "codeRefused": "Der Code wurde nicht akzeptiert: {reason}",
       "notRunning": "Diese Anmeldung läuft nicht mehr. Starte sie erneut."
+    },
+    "openPage": "Anmeldeseite öffnen",
+    "openPageBody": "Öffne die Seite auf einem beliebigen Gerät und schließe die Anmeldung dort ab.",
+    "copyLink": "Link kopieren",
+    "linkCopied": "Link kopiert",
+    "goesOn": "Du kannst dieses Fenster schließen: Die Anmeldung läuft weiter, und du erfährst, wenn sie fertig ist.",
+    "otherWays": "Klappt es nicht?",
+    "turnOn": "Einschalten und fortfahren",
+    "install": "Installieren oder aktualisieren",
+    "signInAgain": "Erneut anmelden",
+    "waitingFor": "Warten, bis die Anmeldung von „{name}“ fertig ist …",
+    "cancelOther": "Jene abbrechen",
+    "notice": {
+      "done": "„{name}“ ist angemeldet",
+      "question": "Darf sie automatisch verwendet werden, wenn die andere nicht geht?",
+      "yes": "Ja"
     }
   },
   "WorkspaceTrust": {
@@ -15616,6 +15637,7 @@
       "shared_folder_repaired": "Gemeinsamen Ordner repariert: {moved}",
       "request_declined": "{agent} hat etwas angefragt, das diese Codeg-Version nicht unterstützt ({name}), daher wurde es abgelehnt. Ein Update von Codeg hilft vielleicht.",
       "not_switched": "Wechsel zu {name} fehlgeschlagen, die Unterhaltung bleibt bei der bisherigen Verbindung: {error}",
+      "not_kept_whole": "Die ganze Unterhaltung konnte nicht behalten werden: {name} macht nur mit dem Neuesten weiter.",
       "history_unreadable": "Ein Teil dieser Unterhaltung lässt sich nicht mehr aus den Dateien des Agenten lesen."
     },
     "segmentBoundary": {
@@ -15623,7 +15645,7 @@
       "switched": "{why}, gewechselt zu <to>{name}</to>",
       "wentBack": "<to>{name}</to> ist wieder nutzbar, zurückgewechselt",
       "sourceChanged": "<to>{name}</to> verwendet jetzt ein anderes Konto oder einen anderen Anbieter",
-      "historyRefused": "<to>{name}</to> konnte die bisherige Sitzung nicht lesen",
+      "historyRefused": "<to>{name}</to> konnte die bisherige Sitzung nicht lesen und macht in einer neuen weiter",
       "billing": " ({billing})",
       "out": {
         "five_hour": "{name} hat das 5-Stunden-Limit erreicht",
@@ -15885,7 +15907,7 @@
       "used_up_until": "Aufgebraucht, wird um {time} zurückgesetzt",
       "needs_repair": "Der gemeinsame Ordner muss repariert werden",
       "checking": "Wird geprüft…",
-      "unknown": "Anmeldung konnte nicht bestätigt werden",
+      "unknown": "Anmeldung wird bei Verwendung geprüft",
       "no_address": "Der Anbieter hat keine Adresse, die dieser Agent nutzen kann",
       "key_refused": "Schlüssel nicht akzeptiert",
       "no_balance": "Kein Guthaben mehr",
@@ -15925,7 +15947,8 @@
       "inTerminal": "Mit dem Terminal geteilt",
       "autoUse": "Automatisch verwenden",
       "autoUseHint": "Aus: Sie wird nur verwendet, wenn du sie auswählst",
-      "autoUseOne": "{name} automatisch verwenden"
+      "autoUseOne": "{name} automatisch verwenden",
+      "defaultFolder": "Standard"
     },
     "actions": {
       "repair": "Reparieren",
@@ -16041,16 +16064,24 @@
       "add": "Hinzufügen"
     },
     "login": {
-      "inBrowser": "Du schließt die Anmeldung im Browser ab. Auf dem Handy oder einem anderen Computer bekommst du einen Link und einen Code.",
-      "inTerminal": "Hier öffnet sich ein Terminal, in dem die Anmeldung schon läuft.",
-      "nothingLeft": "Wenn du vorher schließt, bleibt nichts zurück.",
-      "advanced": "Erweitert",
-      "history": "Unterhaltungsverlauf",
-      "historyOwn": "Eigener",
-      "historyShared": "Gemeinsam mit {name}",
-      "folder": "Ordner",
-      "folderPlaceholder": "Leer lassen für einen neuen Ordner",
-      "signIn": "Anmelden"
+      "folder": "Einstellungsordner",
+      "folderPlaceholder": "Vollständiger Pfad des Ordners",
+      "signIn": "Anmelden",
+      "starting": "Anmeldung wird gestartet …",
+      "change": "Ändern",
+      "placeDefault": "Standardordner",
+      "placeDefaultHint": "Auch das Terminal wird bei diesem Konto angemeldet",
+      "placeMade": "Ein neuer Ordner",
+      "placeMadeHint": "Mit eigenen Einstellungen und eigenem Verlauf",
+      "placeChosen": "Anderer Ordner …",
+      "placeShared": "Mit dem Verlauf von „{name}“",
+      "placeSharedHint": "Unterhaltungen gehen zwischen beiden nahtlos weiter",
+      "takenBy": "Im Standardordner ist {account} angemeldet",
+      "takenByLogin": "Im Standardordner gibt es schon eine Anmeldung",
+      "takenBySomething": "Im Standardordner gibt es möglicherweise schon eine Anmeldung oder einen Schlüssel",
+      "takenBySignIn": "Im Standardordner läuft gerade eine Anmeldung",
+      "otherProvider": "Der Standardordner ist mit einem anderen Anbieter eingerichtet",
+      "endsOther": "Damit endet die Anmeldung von „{name}“, die gerade im Browser läuft."
     },
     "provider": {
       "loading": "Modellanbieter werden geladen…",
@@ -16074,11 +16105,6 @@
       "cancel": "Abbrechen",
       "ready": "Verbunden. Es kann losgehen.",
       "added": "„{name}“ hinzugefügt",
-      "checking": "Anmeldung wird geprüft…",
-      "unsureTitle": "Hat die Anmeldung geklappt?",
-      "unsureHint": "Das ließ sich nicht bestätigen. Wenn du dich angemeldet hast, behalte sie.",
-      "unsureDrop": "Nicht hinzufügen",
-      "unsureKeep": "Behalten",
       "sameTitle": "„{name}“ ist dasselbe Konto",
       "sameHint": "Es steht schon in der Liste. Ein zweiter Eintrag lohnt sich nur, wenn das Konto mehrere Tarife hat.",
       "sameKeep": "Trotzdem hinzufügen",
@@ -16093,7 +16119,8 @@
       "setToSwitch": "Eingestellt: wechselt der Reihe nach automatisch, wenn eine nicht mehr nutzbar ist",
       "questionFor": "Darf sie automatisch verwendet werden, wenn die andere nicht nutzbar ist? Sie ist jetzt die zweite Verbindung von:",
       "questionForHint": "Das gilt auch für neue Unterhaltungen und Hintergrundarbeit. Du kannst es später auf der Seite des jeweiligen Agenten ändern.",
-      "questionPaid": "Sie wird nach Nutzung abgerechnet: Was darüber läuft, kostet etwas."
+      "questionPaid": "Sie wird nach Nutzung abgerechnet: Was darüber läuft, kostet etwas.",
+      "signedIn": "Angemeldet: {name}"
     },
     "remove": {
       "title": "„{name}“ entfernen?",
@@ -16126,7 +16153,7 @@
       "signedIn": "Angemeldet",
       "signedInAs": "Angemeldet als {account}",
       "signedOut": "Nicht angemeldet, oder die Anmeldung ist abgelaufen",
-      "signInUnknown": "Die Anmeldung ließ sich nicht bestätigen. Du kannst es einfach versuchen.",
+      "signInUnknown": "Mit der ersten Nachricht zeigt sich, ob eine Anmeldung besteht",
       "signInChecking": "Wird geprüft…",
       "signInAgain": "Erneut anmelden",
       "recheck": "Erneut prüfen",
@@ -16146,7 +16173,7 @@
       "otherWays": "Andere Wege",
       "otherWaysHint": "Steht in den Konfigurationsdateien von {agent}",
       "advanced": "Erweitert",
-      "folder": "Ordner",
+      "folder": "Einstellungsordner",
       "id": "ID",
       "env": "Umgebungsvariablen",
       "envHint": "Pro Zeile ein NAME=value, zusätzlich zu den Variablen des Agenten.",
@@ -16158,7 +16185,11 @@
       "turnOff": "Ausschalten",
       "turnOn": "Einschalten",
       "remove": "Entfernen",
-      "useInTerminal": "Auch im Terminal verwenden"
+      "useInTerminal": "Auch im Terminal verwenden",
+      "signInNotTold": "{agent} sagt nicht, ob eine Anmeldung besteht. Du erfährst es, wenn eine nötig ist.",
+      "folderDefault": "Der Standardordner, den auch das Terminal nutzt",
+      "folderCopy": "Pfad kopieren",
+      "folderCopied": "Pfad kopiert"
     },
     "models": {
       "title": "Modelle",
@@ -16175,7 +16206,8 @@
       "signOutFailed": "Abmelden fehlgeschlagen",
       "repairFailed": "Der gemeinsame Ordner konnte nicht repariert werden",
       "repaired": "Gemeinsamer Ordner repariert. Was im Weg war, wurde behalten und mit .codeg-conflict umbenannt.",
-      "savedAsProvider": "Unter „Modellanbieter“ gespeichert, auch für andere Agenten nutzbar. Diese Verbindung bleibt, wie sie ist."
+      "savedAsProvider": "Unter „Modellanbieter“ gespeichert, auch für andere Agenten nutzbar. Diese Verbindung bleibt, wie sie ist.",
+      "cancelSignInFailed": "Die Anmeldung konnte nicht abgebrochen werden"
     },
     "terminal": {
       "title": "„{name}“ auch im Terminal verwenden?",
@@ -16197,15 +16229,34 @@
     },
     "errors": {
       "loginShared": "Eine andere Verbindung verwendet diese Anmeldung ebenfalls, deshalb kannst du dich hier nicht abmelden.",
-      "noOwnLogin": "Diese Verbindung hat keine eigene Anmeldung, von der du dich abmelden könntest."
+      "noOwnLogin": "Diese Verbindung hat keine eigene Anmeldung, von der du dich abmelden könntest.",
+      "defaultTaken": "Im Standardordner gibt es inzwischen eine Anmeldung oder einen Schlüssel. Wähle einen anderen Ordner.",
+      "folderInUse": "„{owner}“ verwendet diesen Ordner bereits. Wähle einen anderen."
+    },
+    "signingIn": {
+      "name": "Neues Konto",
+      "goesOn": "Anmeldung läuft …",
+      "failed": "Die Anmeldung wurde nicht abgeschlossen",
+      "cancel": "Abbrechen",
+      "drop": "Nicht hinzufügen",
+      "goOn": "Fortfahren",
+      "again": "Erneut versuchen"
     }
   },
   "SourceMenu": {
     "left": "{percent} % übrig",
     "carried": {
       "native": "Setzt dieselbe Sitzung fort",
+      "copied": "Kopiert die Sitzung und setzt sie fort",
       "recent": "Nimmt nur das Neueste mit",
       "since_then": "Setzt seine frühere Sitzung fort und erfährt, was seitdem geschah"
+    },
+    "recent": {
+      "provider_mismatch": "Kann die Sitzung nicht mit einem anderen Anbieter öffnen: nimmt nur das Neueste mit",
+      "refused": "Konnte die Sitzung nicht lesen: nimmt nur das Neueste mit",
+      "other_folder": "Hat seine Sitzungen in einem anderen Ordner: nimmt nur das Neueste mit",
+      "session_taken": "Eine andere Unterhaltung nutzt die Sitzung: nimmt nur das Neueste mit",
+      "history_unreadable": "Die Sitzung lässt sich nicht mehr öffnen: nimmt nur das Neueste mit"
     },
     "switchModel": "mit {model}",
     "askModel": "du wählst ein Modell",
@@ -16213,6 +16264,11 @@
     "keep": "Wird gerade verwendet. Klicken, um dabei zu bleiben.",
     "stays": "Diese Unterhaltung nicht automatisch umstellen",
     "staysFailed": "Konnte nicht geändert werden",
+    "keepAll": {
+      "label": "Ganze Unterhaltung behalten",
+      "hint": "Kopiert die Sitzung in den Ordner der anderen Verbindung. Diese liest sie noch einmal ganz, was etwas mehr vom Limit verbraucht.",
+      "hintTokens": "Kopiert die Sitzung in den Ordner der anderen Verbindung. Diese liest etwa {tokens} Tokens noch einmal, was etwas mehr vom Limit verbraucht."
+    },
     "manage": "Verbindungen verwalten…",
     "unread": "Konnte nicht prüfen, wie es weiterginge: {error}",
     "out": {
@@ -16354,7 +16410,8 @@
       "detail": "Mit {agent} geht die Unterhaltung dort weiter, und die Nachricht wird nicht erneut gesendet. Zurück bei {before} steht die Nachricht wieder im Eingabefeld.",
       "stay": "Bei {agent} bleiben",
       "back": "Zurück zu {agent}"
-    }
+    },
+    "goOn": "Fortfahren"
   },
   "SourceNeeded": {
     "none": "{agent} hat noch keine Verbindung",

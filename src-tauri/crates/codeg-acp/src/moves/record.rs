@@ -25,6 +25,7 @@ use crate::db::service::conversation_source_service::{self, NextSource};
 use crate::db::service::{sent_prompt_service, token_usage_service};
 use crate::models::agent::AgentType;
 use crate::models::ConversationSelection;
+use crate::sources::route;
 
 pub(super) type MoveRow = conversation_instance_move::Model;
 
@@ -69,7 +70,7 @@ pub(super) fn reason_of(row: &MoveRow) -> Option<MoveReason> {
 }
 
 /// Where the last turn on the session it leaves went.
-pub(super) fn left_route(row: &MoveRow) -> Option<LastRoute> {
+fn left_route(row: &MoveRow) -> Option<LastRoute> {
     serde_json::from_str(row.from_route.as_deref()?).ok()
 }
 
@@ -94,7 +95,7 @@ fn picked_by(row: &MoveRow) -> Option<PickReason> {
 /// How much of the conversation goes along with `method`.
 pub(crate) fn carried_by(method: MoveMethod) -> Carried {
     match method {
-        MoveMethod::ResumeInGroup => Carried::Native,
+        MoveMethod::ResumeInGroup | MoveMethod::ResumeCopied => Carried::Native,
         MoveMethod::FreshWithHandoff => Carried::Recent,
         MoveMethod::ResumeWithHandoff => Carried::SinceThen,
     }
@@ -326,6 +327,76 @@ pub(super) async fn session_shared(
     };
     Ok(named.iter().any(|row| {
         is(&row.from_external_id, &row.from_instance) || is(&row.to_external_id, &row.to_instance)
+    }))
+}
+
+/// The sources of the other conversations that go on from the native session
+/// `external_id` of an agent of `kind`, or may go back to it, deleted ones included:
+/// the one it is written on, and those they left it on for another. What one of them
+/// had before it was copied away it doesn't read any more. `None`: one of them isn't
+/// known.
+pub(super) async fn others_on(
+    conn: &DatabaseConnection,
+    conversation_id: i32,
+    external_id: &str,
+    kind: AgentType,
+) -> Result<Option<Vec<AgentInstanceId>>, DbError> {
+    let on_it = conversation::Entity::find()
+        .filter(conversation::Column::Id.ne(conversation_id))
+        .filter(conversation::Column::ExternalId.eq(external_id))
+        .filter(conversation::Column::AgentType.eq(kind.as_wire().into_owned()))
+        .all(conn)
+        .await?;
+    let left = conversation_instance_move::Entity::find()
+        .filter(conversation_instance_move::Column::ConversationId.ne(conversation_id))
+        .filter(conversation_instance_move::Column::Status.ne(MoveStatus::RolledBack))
+        .filter(
+            Condition::any()
+                .add(conversation_instance_move::Column::FromExternalId.eq(external_id))
+                .add(conversation_instance_move::Column::ToExternalId.eq(external_id)),
+        )
+        .all(conn)
+        .await?;
+    let on_rows = on_it.iter().map(|row| match row.agent_instance.as_deref() {
+        Some(instance) => instance.parse().ok(),
+        None => Some(AgentInstanceId::default_for(kind)),
+    });
+    let on_moves = left.iter().filter(|row| fresh_method_of(row).is_some()).flat_map(|row| {
+        let from = (&row.from_external_id, &row.from_instance);
+        let to = (&row.to_external_id, &row.to_instance);
+        [from, to]
+            .into_iter()
+            .filter(move |(session, _)| session.as_deref() == Some(external_id))
+            .map(|(_, instance)| instance.parse::<AgentInstanceId>().ok())
+    });
+    let mut found: Vec<AgentInstanceId> = Vec::new();
+    for instance in on_rows.chain(on_moves) {
+        let Some(instance) = instance else {
+            return Ok(None);
+        };
+        if instance.kind() == kind && !found.contains(&instance) {
+            found.push(instance);
+        }
+    }
+    Ok(Some(found))
+}
+
+/// Whether the conversation's native session `external_id` was copied between the
+/// two sources before, either way.
+pub(super) async fn was_copied_between(
+    conn: &DatabaseConnection,
+    conversation_id: i32,
+    external_id: &str,
+    one: &AgentInstanceId,
+    other: &AgentInstanceId,
+) -> Result<bool, DbError> {
+    let (one, other) = (one.to_string(), other.to_string());
+    let rows = committed(conn, conversation_id).await?;
+    Ok(rows.iter().any(|row| {
+        let between = (&row.from_instance, &row.to_instance);
+        method_of(row) == Some(MoveMethod::ResumeCopied)
+            && row.to_external_id.as_deref() == Some(external_id)
+            && (between == (&one, &other) || between == (&other, &one))
     }))
 }
 
@@ -675,19 +746,120 @@ async fn committed(
         .await?)
 }
 
-/// The moves by which the conversation left a session with an agent of `kind`, the
-/// latest first: that session, where it is and where it ended are their `from_*`.
-pub(super) async fn sessions_left(
-    conn: &DatabaseConnection,
-    conversation_id: i32,
-    kind: AgentType,
-) -> Result<Vec<MoveRow>, DbError> {
-    let mut rows = committed(conn, conversation_id).await?;
-    rows.retain(|row| {
-        fresh_method_of(row).is_some() && kind_of(&row.from_instance) == Some(kind)
-    });
-    rows.reverse();
-    Ok(rows)
+/// A source, and where it led when that is known: the agent's own settings may lead
+/// somewhere else by now.
+#[derive(Debug, Clone)]
+pub(super) struct Place {
+    instance: String,
+    route: Option<LastRoute>,
+}
+
+impl Place {
+    pub fn new(instance: &AgentInstanceId, route: Option<LastRoute>) -> Self {
+        let instance = instance.to_string();
+        Self { instance, route }
+    }
+
+    fn is(&self, other: &Self) -> bool {
+        let routes = self.route.as_ref().zip(other.route.as_ref());
+        self.instance == other.instance
+            && routes.is_none_or(|(one, other)| route::same_address(one, other))
+    }
+}
+
+/// The conversation's committed moves, for which source has read what.
+pub(super) struct Past(Vec<MoveRow>);
+
+impl Past {
+    pub async fn of(conn: &DatabaseConnection, conversation_id: i32) -> Result<Self, DbError> {
+        committed(conn, conversation_id).await.map(Self)
+    }
+
+    /// The source that couldn't go on with the session `row` leaves, and began
+    /// another one.
+    fn refuser(row: &MoveRow) -> Option<Place> {
+        let refused = reason_of(row) == Some(MoveReason::HistoryRefused);
+        (refused && row.from_instance == row.to_instance).then(|| Place {
+            instance: row.from_instance.clone(),
+            route: left_route(row),
+        })
+    }
+
+    /// Where the conversation was while it was in `session`. One that refused it
+    /// is among them.
+    fn places_of(&self, session: &str) -> Vec<Place> {
+        let is = |id: &Option<String>| id.as_deref() == Some(session);
+        let of = |row: &MoveRow| {
+            let left = is(&row.from_external_id).then(|| Place {
+                instance: row.from_instance.clone(),
+                route: left_route(row),
+            });
+            let came = is(&row.to_external_id).then(|| Place {
+                instance: row.to_instance.clone(),
+                route: None,
+            });
+            left.into_iter().chain(came)
+        };
+        self.0.iter().flat_map(of).collect()
+    }
+
+    /// Whether `target` is known not to read `session`: it refused that, or one
+    /// that was written where this one was. Which of several sources wrote what it
+    /// couldn't read nobody knows, so it is all of them. `on`: where the session is
+    /// now.
+    pub fn refuses(&self, target: &Place, session: &str, on: Option<&Place>) -> bool {
+        let refused = self.0.iter().filter(|row| {
+            Self::refuser(row).is_some_and(|refuser| refuser.is(target))
+        });
+        let sessions: Vec<&str> =
+            refused.filter_map(|row| row.from_external_id.as_deref()).collect();
+        if sessions.contains(&session) {
+            return true;
+        }
+        let of_others = |session| {
+            let mut places = self.places_of(session);
+            places.retain(|place| !place.is(target));
+            places
+        };
+        let theirs: Vec<Place> = sessions.into_iter().flat_map(of_others).collect();
+        let written = of_others(session);
+        let on = on.filter(|on| !on.is(target));
+        written.iter().chain(on).any(|one| theirs.iter().any(|other| other.is(one)))
+    }
+
+    /// Whether `session` was only told the latest when it began, and what it was
+    /// told of is a session `target` had, in the same folder: one source couldn't go
+    /// on with what the other one wrote. Each then keeps the session it has, and is
+    /// told what happened since.
+    pub fn has_the_rest(&self, target: &Place, session: &str) -> bool {
+        let began = self.0.iter().find(|row| {
+            row.to_external_id.as_deref() == Some(session)
+                && method_of(row) == Some(MoveMethod::FreshWithHandoff)
+        });
+        let in_place = |row: &&MoveRow| !changes_agent(row) && row.from_store == row.to_store;
+        let Some(row) = began.filter(in_place) else {
+            return false;
+        };
+        let there = Self::refuser(row).unwrap_or_else(|| Place {
+            instance: row.to_instance.clone(),
+            route: None,
+        });
+        let before = row.from_external_id.as_deref();
+        !there.is(target)
+            && before.is_some_and(|id| self.places_of(id).iter().any(|place| place.is(target)))
+    }
+
+    /// The moves by which the conversation left a session of an agent of `kind`
+    /// where it was, for another one or in a copy, the latest first: that session,
+    /// where it is and where it ended are their `from_*`.
+    pub fn sessions_left(&self, kind: AgentType) -> impl Iterator<Item = &MoveRow> {
+        self.0.iter().rev().filter(move |row| {
+            let stays = method_of(row).is_some_and(|method| {
+                method.opens_segment() || method == MoveMethod::ResumeCopied
+            });
+            stays && kind_of(&row.from_instance) == Some(kind)
+        })
+    }
 }
 
 /// The move by which the conversation left the session that ended with the item
@@ -712,9 +884,9 @@ pub(crate) async fn was_on_another(
     session_id: &str,
     to: &AgentInstanceId,
 ) -> Result<bool, DbError> {
-    let left = sessions_left(conn, conversation_id, to.kind()).await?;
-    let last = left
-        .iter()
+    let past = Past::of(conn, conversation_id).await?;
+    let last = past
+        .sessions_left(to.kind())
         .find(|row| row.from_external_id.as_deref() == Some(session_id));
     Ok(last.is_some_and(|row| row.from_instance != to.to_string()))
 }

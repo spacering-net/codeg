@@ -19,13 +19,22 @@ import type {
 } from "@/lib/agent-contract"
 import {
   cancelAgentSignIn,
+  confirmAgentSignIn,
   getAgentSignIn,
   startAgentSignIn,
   submitAgentSignInCode,
   subscribeAgentSignIn,
 } from "@/lib/api/agent-auth"
-import { refreshAgentReadiness } from "@/lib/api/agent-readiness"
+import {
+  applyReadinessFix,
+  listAgentReadiness,
+  refreshAgentReadiness,
+} from "@/lib/api/agent-readiness"
+import { listSources } from "@/lib/api/sources"
 import { copyTextToClipboard } from "@/lib/utils"
+import { resetSourcesForTest, useSourcesStore } from "@/stores/sources-store"
+
+import { isSignInWatched } from "./sign-in-watch"
 
 // next-intl: echo the key (and its values) so tests assert on keys.
 vi.mock("next-intl", () => ({
@@ -42,6 +51,7 @@ vi.mock("sonner", () => ({
 vi.mock("@/lib/api/agent-auth", () => ({
   startAgentSignIn: vi.fn(),
   submitAgentSignInCode: vi.fn(),
+  confirmAgentSignIn: vi.fn(),
   cancelAgentSignIn: vi.fn(),
   getAgentSignIn: vi.fn(),
   subscribeAgentSignIn: vi.fn(),
@@ -61,6 +71,12 @@ vi.mock("@/lib/platform", async (importOriginal) => ({
 
 vi.mock("@/lib/api/agent-readiness", () => ({
   refreshAgentReadiness: vi.fn(),
+  listAgentReadiness: vi.fn(),
+  applyReadinessFix: vi.fn(),
+}))
+vi.mock("@/lib/api/sources", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/sources")>()),
+  listSources: vi.fn(),
 }))
 
 // Keep cn() real; only stub the clipboard write.
@@ -105,6 +121,7 @@ const PASTE: SignInInteraction = { type: "paste_code", url: AUTH_URL }
 const TERMINAL: SignInInteraction = {
   type: "terminal",
   command: "pi auth login anthropic --no-browser",
+  asks: true,
 }
 
 function waiting(
@@ -148,11 +165,13 @@ function never<T>(): Promise<T> {
 function Harness({
   instance = "codex",
   name,
+  closeWhenDone,
   onOpenChange,
   onSucceeded,
 }: {
   instance?: string
   name?: string
+  closeWhenDone?: boolean
   onOpenChange?: (open: boolean) => void
   onSucceeded?: () => void
 }) {
@@ -162,6 +181,7 @@ function Harness({
       instance={instance}
       name={name}
       open={open}
+      closeWhenDone={closeWhenDone}
       onSucceeded={onSucceeded}
       onOpenChange={(next) => {
         onOpenChange?.(next)
@@ -189,7 +209,12 @@ beforeEach(() => {
   vi.mocked(cancelAgentSignIn).mockResolvedValue(undefined)
   vi.mocked(startAgentSignIn).mockImplementation(() => never())
   vi.mocked(submitAgentSignInCode).mockImplementation(() => never())
+  vi.mocked(confirmAgentSignIn).mockImplementation(() => never())
   vi.mocked(refreshAgentReadiness).mockImplementation(() => never())
+  vi.mocked(listAgentReadiness).mockResolvedValue([])
+  vi.mocked(listSources).mockResolvedValue([])
+  resetSourcesForTest()
+  localStorage.clear()
 })
 
 afterEach(() => {
@@ -220,22 +245,26 @@ describe("AgentSignInDialog", () => {
     vi.mocked(startAgentSignIn).mockResolvedValue(waiting(BROWSER))
     const user = userEvent.setup()
     render(<Harness />)
-    expect(await screen.findByText("browser.bodyWeb")).toBeInTheDocument()
-    expect(screen.queryByText("browser.body")).toBeNull()
-    expect(screen.queryByText("browser.fallback")).toBeNull()
+    expect(await screen.findByText("browser.body")).toBeInTheDocument()
     expect(platform.openUrl).not.toHaveBeenCalled()
-    const button = screen.getByRole("link", { name: "browser.open" })
+    // Hundreds of characters: copied, not shown.
+    expect(screen.queryByText(AUTH_URL)).toBeNull()
+    const button = screen.getByRole("link", { name: "openPage" })
     expect(button).toHaveAttribute("href", AUTH_URL)
     await user.click(button)
     expect(platform.openUrl).toHaveBeenCalledExactlyOnceWith(AUTH_URL)
+    await user.click(screen.getByRole("button", { name: "copyLink" }))
+    expect(copyTextToClipboard).toHaveBeenCalledWith(AUTH_URL)
   })
 
-  it("browser: the desktop app opens the page once, and links it", async () => {
+  it("browser: the desktop app opens the page once, and can again", async () => {
     platform.isDesktop.mockReturnValue(true)
     vi.mocked(startAgentSignIn).mockResolvedValue(waiting(BROWSER))
     const view = render(<Harness />, { wrapper: StrictMode })
     expect(await screen.findByText("browser.body")).toBeInTheDocument()
-    expect(screen.getByRole("link")).toHaveAttribute("href", AUTH_URL)
+    expect(
+      screen.getByRole("link", { name: "browser.reopen" })
+    ).toHaveAttribute("href", AUTH_URL)
     push(waiting(BROWSER))
     view.rerender(<Harness />)
     expect(platform.openUrl).toHaveBeenCalledExactlyOnceWith(AUTH_URL)
@@ -252,15 +281,16 @@ describe("AgentSignInDialog", () => {
     await waitFor(() => expect(platform.openUrl).toHaveBeenCalledTimes(2))
   })
 
-  it("device_code: shows the code large with a copy button and the page", async () => {
+  it("device_code: one press copies the code and opens the page", async () => {
     vi.mocked(startAgentSignIn).mockResolvedValue(waiting(DEVICE))
     const user = userEvent.setup()
     render(<Harness />)
     expect(await screen.findByText("ABCD-1234")).toBeInTheDocument()
-    expect(screen.getByRole("link")).toHaveAttribute("href", DEVICE_URL)
-
-    await user.click(screen.getByRole("button", { name: "deviceCode.copy" }))
+    const both = screen.getByRole("link", { name: "deviceCode.copyAndOpen" })
+    expect(both).toHaveAttribute("href", DEVICE_URL)
+    await user.click(both)
     expect(copyTextToClipboard).toHaveBeenCalledWith("ABCD-1234")
+    expect(platform.openUrl).toHaveBeenCalledExactlyOnceWith(DEVICE_URL)
   })
 
   it("device_code: only Codex's says to turn codes on in ChatGPT first", async () => {
@@ -276,9 +306,13 @@ describe("AgentSignInDialog", () => {
   })
 
   it("paste_code: sends the pasted code, then shows the outcome", async () => {
-    vi.mocked(startAgentSignIn).mockResolvedValue(waiting(PASTE, "claude_code"))
+    vi.mocked(startAgentSignIn).mockResolvedValue({
+      ...waiting(PASTE, "claude_code"),
+      id: 7,
+    })
     vi.mocked(submitAgentSignInCode).mockResolvedValue({
       instance: "claude_code",
+      id: 7,
       phase: "verifying",
       interaction: PASTE,
     })
@@ -294,12 +328,28 @@ describe("AgentSignInDialog", () => {
     await user.click(submit)
     expect(submitAgentSignInCode).toHaveBeenCalledWith(
       "claude_code",
+      7,
       "code#state"
     )
     expect(await screen.findByText("verifying")).toBeInTheDocument()
 
-    push({ instance: "claude_code", phase: "succeeded" })
+    push({ instance: "claude_code", id: 7, phase: "succeeded" })
     expect(screen.getByText("succeeded.title")).toBeInTheDocument()
+  })
+
+  it("paste_code: another link has an empty field for its code", async () => {
+    vi.mocked(startAgentSignIn).mockResolvedValue(waiting(PASTE, "antigravity"))
+    const user = userEvent.setup()
+    render(<Harness instance="antigravity" />)
+    await user.type(await screen.findByLabelText("pasteCode.label"), "bad")
+    const next = "https://auth.example.test/next"
+    push({
+      ...waiting({ type: "paste_code", url: next }, "antigravity"),
+      error: "invalid code",
+    })
+    expect(screen.getByLabelText("pasteCode.label")).toHaveValue("")
+    expect(screen.getByRole("alert")).toHaveTextContent("invalid code")
+    expect(screen.getByRole("link")).toHaveAttribute("href", next)
   })
 
   it("paste_code: a code the backend rejects keeps the input with its error", async () => {
@@ -319,21 +369,6 @@ describe("AgentSignInDialog", () => {
     expect(screen.getByLabelText("pasteCode.label")).toHaveValue("bad")
   })
 
-  it.each([
-    ["device_code", DEVICE, DEVICE_URL],
-    ["paste_code", PASTE, AUTH_URL],
-  ] as const)(
-    "%s (a remote client's method) renders no browser prompt",
-    async (_name, interaction, url) => {
-      vi.mocked(startAgentSignIn).mockResolvedValue(waiting(interaction))
-      render(<Harness />)
-      await screen.findByText(url)
-      expect(browserPane()).toBeNull()
-      expect(screen.queryByText("browser.title")).toBeNull()
-      expect(screen.queryByText("browser.fallback")).toBeNull()
-    }
-  )
-
   it("terminal: attaches to the backend's PTY and never spawns one", async () => {
     vi.mocked(startAgentSignIn).mockResolvedValue(waiting(TERMINAL, "pi@work"))
     render(<Harness instance="pi@work" />)
@@ -347,66 +382,129 @@ describe("AgentSignInDialog", () => {
       screen.getByText("pi auth login anthropic --no-browser")
     ).toBeInTheDocument()
     // The terminal is the method itself: no fallback to it.
-    expect(screen.queryByText("useTerminal")).toBeNull()
+    expect(screen.queryByText("otherWays")).toBeNull()
   })
 
-  it("terminal: I'm done re-detects and shows the sign-in", async () => {
-    vi.mocked(startAgentSignIn).mockResolvedValue(waiting(TERMINAL, "pi"))
-    vi.mocked(refreshAgentReadiness).mockResolvedValue([
-      snapshot("codex", "signed_out"),
-      snapshot("pi", "signed_in"),
-    ])
-    const user = userEvent.setup()
-    render(<Harness instance="pi" />)
-
-    await user.click(
-      await screen.findByRole("button", { name: "terminal.done" })
+  it("terminal: what it shows is a page to open, the terminal folded below", async () => {
+    vi.mocked(startAgentSignIn).mockResolvedValue(
+      waiting({ type: "terminal", command: "copilot login" }, "copilot")
     )
-    expect(refreshAgentReadiness).toHaveBeenCalledWith("pi")
-    expect(await screen.findByText("succeeded.title")).toBeInTheDocument()
+    const user = userEvent.setup()
+    render(<Harness instance="copilot" />)
+    expect(await screen.findByText("terminal.starting")).toBeInTheDocument()
     expect(screen.queryByTestId("terminal-view")).toBeNull()
+
+    push(
+      waiting(
+        {
+          type: "terminal",
+          command: "copilot login",
+          url: DEVICE_URL,
+          user_code: "ABCD-1234",
+        },
+        "copilot"
+      )
+    )
+    expect(screen.getByText("ABCD-1234")).toBeInTheDocument()
+    expect(screen.getByRole("link")).toHaveAttribute("href", DEVICE_URL)
+    expect(screen.queryByTestId("terminal-view")).toBeNull()
+    await user.click(screen.getByRole("button", { name: "terminal.show" }))
+    expect(screen.getByTestId("terminal-view")).toBeInTheDocument()
   })
 
-  it("says once that it succeeded, however that was found out", async () => {
-    vi.mocked(startAgentSignIn).mockResolvedValue(waiting(BROWSER))
+  it("terminal: the user says it is done only where Codeg can't tell", async () => {
+    const flow = { ...waiting(TERMINAL, "gemini"), id: 7 }
+    vi.mocked(startAgentSignIn).mockResolvedValue(flow)
+    vi.mocked(confirmAgentSignIn).mockResolvedValue({
+      instance: "gemini",
+      id: 7,
+      phase: "succeeded",
+    })
     const onSucceeded = vi.fn()
-    const flow = render(<Harness onSucceeded={onSucceeded} />)
-    await screen.findByText("browser.title")
+    const user = userEvent.setup()
+    render(<Harness instance="gemini" onSucceeded={onSucceeded} />)
+    await screen.findByTestId("terminal-view")
+    expect(screen.queryByRole("button", { name: "terminal.done" })).toBeNull()
+
+    // The agent was left, and nothing says whether somebody signed in.
+    push({
+      ...flow,
+      phase: "failed",
+      failure: "cannot_tell",
+      can_confirm: true,
+    })
+    expect(screen.getByText("failed.cannotTellTitle")).toBeInTheDocument()
+    await user.click(screen.getByRole("button", { name: "terminal.done" }))
+    expect(confirmAgentSignIn).toHaveBeenCalledWith("gemini", 7)
+    expect(await screen.findByText("succeeded.title")).toBeInTheDocument()
+    expect(onSucceeded).toHaveBeenCalledTimes(1)
+  })
+
+  it("says once that it succeeded, and whose account it is now", async () => {
+    vi.mocked(startAgentSignIn).mockResolvedValue(waiting(BROWSER))
+    const signedInTo = (account: string) => [
+      { kind: "codex", sources: [{ id: "codex", account }] },
+    ]
+    useSourcesStore.setState({
+      kinds: signedInTo("a@example.com"),
+    } as never)
+    vi.mocked(listSources).mockResolvedValue(
+      signedInTo("b@example.com") as never
+    )
+    const onSucceeded = vi.fn()
+    render(<Harness onSucceeded={onSucceeded} />)
+    await screen.findByText("browser.body")
     expect(onSucceeded).not.toHaveBeenCalled()
     push({ instance: "codex", phase: "succeeded" })
     push({ instance: "codex", phase: "succeeded" })
     expect(onSucceeded).toHaveBeenCalledTimes(1)
-    flow.unmount()
-
-    onSucceeded.mockClear()
-    vi.mocked(startAgentSignIn).mockResolvedValue(waiting(TERMINAL, "pi"))
-    vi.mocked(refreshAgentReadiness).mockResolvedValue([
-      snapshot("pi", "signed_in"),
-    ])
-    const user = userEvent.setup()
-    render(<Harness instance="pi" onSucceeded={onSucceeded} />)
-    await user.click(
-      await screen.findByRole("button", { name: "terminal.done" })
+    expect(await screen.findByText(/^succeeded\.changed /)).toHaveTextContent(
+      '{"before":"a@example.com","now":"b@example.com"}'
     )
-    await waitFor(() => expect(onSucceeded).toHaveBeenCalledTimes(1))
   })
 
-  it("terminal: I'm done says not yet when signed out, never for unknown", async () => {
-    vi.mocked(startAgentSignIn).mockResolvedValue(waiting(TERMINAL, "pi"))
-    vi.mocked(refreshAgentReadiness)
-      .mockResolvedValueOnce([snapshot("pi", "signed_out")])
-      .mockResolvedValueOnce([snapshot("pi", "unknown")])
+  it("closes by itself where something waits for it", async () => {
+    vi.mocked(startAgentSignIn).mockResolvedValue(waiting(BROWSER))
+    const onOpenChange = vi.fn()
+    render(<Harness closeWhenDone onOpenChange={onOpenChange} />)
+    await screen.findByText("browser.body")
+    push({ instance: "codex", phase: "succeeded" })
+    expect(onOpenChange).not.toHaveBeenCalled()
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false), {
+      timeout: 3_000,
+    })
+  })
+
+  it("says whose sign-in it waits for, and can end that one", async () => {
+    vi.mocked(startAgentSignIn).mockResolvedValue({
+      instance: "claude_code@two",
+      phase: "starting",
+      waiting_for: { instance: "claude_code@one", id: 3 },
+    })
     const user = userEvent.setup()
-    render(<Harness instance="pi" />)
+    render(<Harness instance="claude_code@two" />)
+    expect(await screen.findByText(/^waitingFor /)).toHaveTextContent("one")
+    await user.click(screen.getByRole("button", { name: "cancelOther" }))
+    expect(cancelAgentSignIn).toHaveBeenCalledExactlyOnceWith(
+      "claude_code@one",
+      3
+    )
+  })
 
-    const done = await screen.findByRole("button", { name: "terminal.done" })
-    await user.click(done)
-    expect(await screen.findByText("terminal.notYet")).toBeInTheDocument()
-
-    await user.click(done)
-    expect(await screen.findByText("terminal.cantTell")).toBeInTheDocument()
-    expect(screen.queryByText("terminal.notYet")).toBeNull()
-    expect(screen.queryByText("succeeded.title")).toBeNull()
+  it("turns on what is off, and starts again", async () => {
+    vi.mocked(startAgentSignIn).mockRejectedValueOnce(new Error("disabled"))
+    vi.mocked(listAgentReadiness).mockResolvedValue([
+      {
+        ...snapshot("codex", "unknown"),
+        launch: { type: "blocked", reason: "disabled" },
+      },
+    ])
+    vi.mocked(applyReadinessFix).mockResolvedValue(null)
+    const user = userEvent.setup()
+    render(<Harness />)
+    await user.click(await screen.findByRole("button", { name: "turnOn" }))
+    expect(applyReadinessFix).toHaveBeenCalledWith("codex", "enable")
+    await started(2)
   })
 
   it("unknown: a neutral message and a way to close", async () => {
@@ -421,14 +519,14 @@ describe("AgentSignInDialog", () => {
 
     expect(await screen.findByText("unknown.title")).toBeInTheDocument()
     expect(screen.queryByText("useTerminal")).toBeNull()
-    await user.click(screen.getByRole("button", { name: "close" }))
+    await user.click(screen.getByRole("button", { name: "cancel" }))
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })
 
   it("switches method when the backend does, mid-way", async () => {
     vi.mocked(startAgentSignIn).mockResolvedValue(waiting(BROWSER))
     render(<Harness />)
-    expect(await screen.findByText("browser.title")).toBeInTheDocument()
+    expect(await screen.findByText("browser.body")).toBeInTheDocument()
 
     push(waiting(PASTE))
     expect(browserPane()).toBeNull()
@@ -442,10 +540,10 @@ describe("AgentSignInDialog", () => {
   it("ignores flows of other instances", async () => {
     vi.mocked(startAgentSignIn).mockResolvedValue(waiting(BROWSER))
     render(<Harness />)
-    await screen.findByText("browser.title")
+    await screen.findByText("browser.body")
 
     push({ instance: "codex@work", phase: "failed", error: "not mine" })
-    expect(screen.getByText("browser.title")).toBeInTheDocument()
+    expect(screen.getByText("browser.body")).toBeInTheDocument()
     expect(screen.queryByText("not mine")).toBeNull()
   })
 
@@ -570,42 +668,82 @@ describe("AgentSignInDialog", () => {
     expect(screen.getByText("succeeded.title")).toBeInTheDocument()
   })
 
-  it("cancel: closing mid-way cancels the sign-in", async () => {
-    vi.mocked(startAgentSignIn).mockResolvedValue(waiting(BROWSER))
+  it("cancel: its button ends the sign-in on screen", async () => {
+    vi.mocked(startAgentSignIn).mockResolvedValue({
+      ...waiting(BROWSER),
+      id: 7,
+    })
     const onOpenChange = vi.fn()
     const user = userEvent.setup()
     render(<Harness onOpenChange={onOpenChange} />)
+    await screen.findByText("browser.body")
 
-    await user.click(await screen.findByRole("button", { name: "cancel" }))
+    await user.click(screen.getByRole("button", { name: "cancel" }))
     expect(onOpenChange).toHaveBeenCalledWith(false)
     await waitFor(() => expect(cancelAgentSignIn).toHaveBeenCalledTimes(1))
-    expect(cancelAgentSignIn).toHaveBeenCalledWith("codex")
+    expect(cancelAgentSignIn).toHaveBeenCalledWith("codex", 7)
   })
 
-  it("cancel: Esc closes and cancels too", async () => {
+  it("goes on when the window is closed, and is joined when it is opened", async () => {
     vi.mocked(startAgentSignIn).mockResolvedValue(waiting(DEVICE))
     const user = userEvent.setup()
     render(<Harness />)
     await screen.findByText("ABCD-1234")
 
+    expect(isSignInWatched("codex")).toBe(true)
     await user.keyboard("{Escape}")
-    await waitFor(() => expect(cancelAgentSignIn).toHaveBeenCalledWith("codex"))
+    await waitFor(() => expect(screen.queryByText("ABCD-1234")).toBeNull())
+    // Whoever tells of it when it is done knows that nobody sees it here.
+    expect(isSignInWatched("codex")).toBe(false)
+    expect(cancelAgentSignIn).not.toHaveBeenCalled()
+
+    // The backend answers with the one that goes on.
+    render(<Harness />)
+    expect(await screen.findByText("ABCD-1234")).toBeInTheDocument()
   })
 
-  it("cancel: closing before the backend answers still cancels", async () => {
+  it("cancel: before the backend has answered, once it is known which", async () => {
+    let answer: (flow: SignInFlow) => void = () => {}
+    vi.mocked(startAgentSignIn).mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve
+      })
+    )
     const user = userEvent.setup()
     render(<Harness />)
     await started()
 
     await user.click(screen.getByRole("button", { name: "cancel" }))
-    await waitFor(() => expect(cancelAgentSignIn).toHaveBeenCalledWith("codex"))
+    expect(cancelAgentSignIn).not.toHaveBeenCalled()
+    await act(async () =>
+      answer({ instance: "codex", id: 7, phase: "starting" })
+    )
+    expect(cancelAgentSignIn).toHaveBeenCalledExactlyOnceWith("codex", 7)
+  })
+
+  it("shows a failure that was quicker than the answer to its start", async () => {
+    let answer: (flow: SignInFlow) => void = () => {}
+    vi.mocked(startAgentSignIn).mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve
+      })
+    )
+    render(<Harness />)
+    await started()
+    push({ instance: "codex", id: 6, phase: "cancelled" })
+    push({ instance: "codex", id: 7, phase: "failed", error: "port in use" })
+    expect(screen.getByText("starting")).toBeInTheDocument()
+    await act(async () =>
+      answer({ instance: "codex", id: 7, phase: "starting" })
+    )
+    expect(screen.getByText("port in use")).toBeInTheDocument()
   })
 
   it("closing after success cancels nothing", async () => {
     vi.mocked(startAgentSignIn).mockResolvedValue(waiting(BROWSER))
     const user = userEvent.setup()
     render(<Harness />)
-    await screen.findByText("browser.title")
+    await screen.findByText("browser.body")
 
     push({ instance: "codex", phase: "succeeded" })
     await user.click(screen.getByRole("button", { name: "done" }))
@@ -627,7 +765,7 @@ describe("AgentSignInDialog", () => {
   it("a cancel the backend reports after answering is shown, with a retry", async () => {
     vi.mocked(startAgentSignIn).mockResolvedValue(waiting(BROWSER))
     render(<Harness />)
-    await screen.findByText("browser.title")
+    await screen.findByText("browser.body")
 
     push({ instance: "codex", phase: "cancelled" })
     expect(screen.getByText("cancelled.title")).toBeInTheDocument()
@@ -641,7 +779,8 @@ describe("AgentSignInDialog", () => {
     const user = userEvent.setup()
     render(<Harness instance="claude_code" />)
 
-    await user.click(await screen.findByRole("button", { name: "useTerminal" }))
+    await user.click(await screen.findByRole("button", { name: "otherWays" }))
+    await user.click(await screen.findByText("useTerminal"))
     await started(2)
     expect(vi.mocked(startAgentSignIn).mock.calls[1]).toEqual([
       "claude_code",
@@ -657,7 +796,8 @@ describe("AgentSignInDialog", () => {
     const user = userEvent.setup()
     render(<Harness />)
 
-    const code = await screen.findByRole("button", { name: "useCode" })
+    await user.click(await screen.findByRole("button", { name: "otherWays" }))
+    const code = await screen.findByText("useCode")
     expect(screen.queryByText("useTerminal")).toBeNull()
     await user.click(code)
     expect(await screen.findByText("ABCD-1234")).toBeInTheDocument()
@@ -665,8 +805,8 @@ describe("AgentSignInDialog", () => {
       "codex",
       { type: "device_code", url: "", user_code: "" },
     ])
-    expect(screen.queryByText("useCode")).toBeNull()
-    expect(screen.queryByText("useTerminal")).toBeNull()
+    await waitFor(() => expect(screen.queryByText("useCode")).toBeNull())
+    expect(screen.queryByText("otherWays")).toBeNull()
   })
 
   it("titles the dialog with the agent", async () => {

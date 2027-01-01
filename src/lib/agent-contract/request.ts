@@ -172,6 +172,8 @@ export type AnswerOrigin =
   /** Codeg, for an agent another agent started: the user lets the one that
    *  started it do everything. */
   | { type: "parent" }
+  /** The agent's own reviewer, in place of the user (Codex's auto-review). */
+  | { type: "auto_review" }
   | { type: "other" }
 
 export const ANSWER_ORIGIN_TYPES = [
@@ -183,6 +185,7 @@ export const ANSWER_ORIGIN_TYPES = [
   "extension",
   "unattended",
   "parent",
+  "auto_review",
   "other",
 ] as const satisfies readonly AnswerOrigin["type"][]
 

@@ -4199,6 +4199,9 @@
           "viaChatChannel": "via a chat channel",
           "byPolicy": "by the run's permission policy",
           "byAssistant": "answered by an assistant for you",
+          "byExtension": "answered by an extension",
+          "autoApproved": "auto-approved",
+          "autoRejected": "auto-review declined",
           "unattended": "no one answered, declined",
           "afterWaiting": "declined automatically after 10 minutes",
           "likeParent": "approved automatically, as in the session that started it"
@@ -15315,38 +15318,34 @@
     "waiting": "Waiting for the sign-in…",
     "verifying": "Checking your sign-in…",
     "browser": {
-      "title": "Continue in your browser",
-      "body": "Codeg opened your browser. Finish signing in there; this window updates by itself.",
-      "fallback": "Browser didn't open? Use this link:",
-      "bodyWeb": "Sign in on the page that opens in a new tab. This window updates by itself once you're done.",
-      "open": "Open the sign-in page"
+      "body": "Finish signing in in your browser.",
+      "elsewhere": "This sign-in is open in the browser of the computer Codeg runs on. Finish it there, or sign in with a code.",
+      "reopen": "Open the page again"
     },
     "deviceCode": {
-      "title": "Enter this code",
-      "body": "Open the page below on any device, sign in, and enter this code when it asks.",
-      "copy": "Copy code",
+      "body": "Open the page on any device, sign in and enter this code.",
       "copied": "Code copied",
-      "codexHint": "The first time, turn on device code sign-in in ChatGPT's security settings."
+      "codexHint": "The first time, turn on device code sign-in in ChatGPT's security settings.",
+      "copyAndOpen": "Copy the code and open the page"
     },
     "pasteCode": {
-      "title": "Paste the code",
-      "body": "Open the page below on any device and sign in, then paste the code it shows here.",
+      "body": "Sign in on that page, on any device, then paste the code or the address it ends on here.",
       "label": "Sign-in code",
       "placeholder": "Paste the code",
-      "submit": "Continue"
+      "submit": "Continue",
+      "paste": "Paste"
     },
     "terminal": {
-      "title": "Sign in in the terminal",
-      "body": "Follow the steps in the terminal below. Codeg checks your sign-in when they finish.",
-      "done": "I'm done",
-      "checking": "Checking your sign-in…",
-      "notYet": "Codeg doesn't see a sign-in yet. Finish the steps in the terminal, then try again.",
-      "cantTell": "Codeg can't check this agent's sign-in. If you finished the steps, you can close this window.",
-      "checkFailed": "Couldn't check the sign-in: {error}"
+      "body": "Follow the steps in the terminal below.",
+      "done": "I’m signed in",
+      "starting": "Starting the sign-in command…",
+      "show": "Terminal"
     },
     "ownCommand": {
       "title": "Sign in with {agent}'s own command",
-      "body": "Codeg can't sign {agent} in for you. Do it in a terminal on the computer that runs Codeg. If {agent} takes an API key, you can add the key under Settings → Agents → {agent} → Advanced → Environment Variables instead."
+      "body": "Codeg can't sign {agent} in for you. Do it in a terminal on the computer that runs Codeg. If {agent} takes an API key, you can add the key under Settings → Agents → {agent} → Advanced → Environment Variables instead.",
+      "notYet": "It still reads as signed out. Finish signing in first, then try again.",
+      "checkFailed": "Couldn’t check the sign-in: {error}"
     },
     "unknown": {
       "title": "This sign-in can't be shown here",
@@ -15355,16 +15354,22 @@
     "useTerminal": "Use a terminal instead",
     "succeeded": {
       "title": "Signed in",
-      "body": "{agent} is signed in. You can close this window."
+      "body": "{agent} is signed in. You can close this window.",
+      "as": "Signed in as {account}",
+      "changed": "It was {before} before, and is {now} now."
     },
     "failed": {
       "title": "Sign-in didn't finish",
       "noDetail": "The agent didn't say why. Try again.",
-      "still_signed_out": "{agent} still says it isn't signed in. Try again.",
-      "command_failed": "The sign-in command ended with an error. Try again.",
+      "still_signed_out": "{agent} still reads as signed out: maybe no account was chosen, or it was left half way.",
+      "command_failed": "The sign-in command ended with an error. What it said is in the terminal below.",
       "no_sign_in": "Codeg can't sign {agent} in. Sign in with its own tools instead.",
       "needs_local_browser": "This sign-in needs a browser on the computer Codeg runs on. Sign in to {agent} there.",
-      "not_installed": "Codeg found no {agent} it can run. Install or update it in the agent settings, then try again."
+      "not_installed": "Codeg found no {agent} it can run. Install or update it in the agent settings, then try again.",
+      "cannotTellTitle": "Did you sign in?",
+      "cannot_tell": "{agent} ended without saying whether you signed in. If you did, say so here.",
+      "timed_out": "It wasn’t finished within 15 minutes, so it was ended.",
+      "own_folder_only": "This account can only be signed in to in {agent}’s own folder (~/.gemini), not in a folder of its own."
     },
     "cancelled": {
       "title": "Sign-in cancelled",
@@ -15372,12 +15377,28 @@
     },
     "done": "Done",
     "close": "Close",
-    "cancel": "Cancel",
+    "cancel": "Cancel sign-in",
     "tryAgain": "Try again",
     "useCode": "Use a code instead",
     "errors": {
       "codeRefused": "The code wasn't accepted: {reason}",
       "notRunning": "This sign-in is no longer running. Start it again."
+    },
+    "openPage": "Open the sign-in page",
+    "openPageBody": "Open this page on any device and finish signing in there.",
+    "copyLink": "Copy link",
+    "linkCopied": "Link copied",
+    "goesOn": "You can close this window: the sign-in goes on, and you’ll be told when it’s done.",
+    "otherWays": "Can’t sign in?",
+    "turnOn": "Turn on and continue",
+    "install": "Install or update",
+    "signInAgain": "Sign in again",
+    "waitingFor": "Waiting for the sign-in of “{name}” to finish…",
+    "cancelOther": "Cancel that one",
+    "notice": {
+      "done": "“{name}” is signed in",
+      "question": "May it be used automatically when the other one can’t be?",
+      "yes": "Yes"
     }
   },
   "WorkspaceTrust": {
@@ -15616,6 +15637,7 @@
       "shared_folder_repaired": "Repaired the shared folder: {moved}",
       "request_declined": "{agent} asked for something this version of Codeg doesn't support ({name}), so it was declined. Updating Codeg may help.",
       "not_switched": "Couldn't switch to {name}, so the conversation stayed where it was: {error}",
+      "not_kept_whole": "The whole conversation couldn't be kept: {name} continues with only the latest messages.",
       "history_unreadable": "Part of this conversation can no longer be read from the agent's files."
     },
     "segmentBoundary": {
@@ -15623,7 +15645,7 @@
       "switched": "{why}, switched to <to>{name}</to>",
       "wentBack": "<to>{name}</to> can be used again, switched back",
       "sourceChanged": "<to>{name}</to> now uses another account or provider",
-      "historyRefused": "<to>{name}</to> couldn't read the earlier session",
+      "historyRefused": "<to>{name}</to> couldn't read the earlier session and went on in a new one",
       "billing": " ({billing})",
       "out": {
         "five_hour": "{name} reached its 5-hour limit",
@@ -15885,7 +15907,7 @@
       "used_up_until": "Used up, resets {time}",
       "needs_repair": "Its shared folder needs a repair",
       "checking": "Checking…",
-      "unknown": "Couldn't confirm the sign-in",
+      "unknown": "Sign-in checked when used",
       "no_address": "The provider has no address this agent can use",
       "key_refused": "Key not accepted",
       "no_balance": "No balance left",
@@ -15925,7 +15947,8 @@
       "inTerminal": "Shared with the terminal",
       "autoUse": "Use automatically",
       "autoUseHint": "Off: it is only used when you pick it",
-      "autoUseOne": "Use {name} automatically"
+      "autoUseOne": "Use {name} automatically",
+      "defaultFolder": "default"
     },
     "actions": {
       "repair": "Repair",
@@ -16041,16 +16064,24 @@
       "add": "Add"
     },
     "login": {
-      "inBrowser": "You finish signing in in the browser. On a phone or another computer you get a link and a code.",
-      "inTerminal": "A terminal opens here with the sign-in already running.",
-      "nothingLeft": "If you close it before it is done, nothing is left behind.",
-      "advanced": "Advanced",
-      "history": "Conversation history",
-      "historyOwn": "Its own",
-      "historyShared": "Shared with {name}",
-      "folder": "Folder",
-      "folderPlaceholder": "Leave empty for a new folder",
-      "signIn": "Sign in"
+      "folder": "Settings folder",
+      "folderPlaceholder": "The folder’s full path",
+      "signIn": "Sign in",
+      "starting": "Starting the sign-in…",
+      "change": "Change",
+      "placeDefault": "The agent’s own folder",
+      "placeDefaultHint": "The terminal is signed in to this account, too",
+      "placeMade": "A new folder",
+      "placeMadeHint": "With settings and conversations of its own",
+      "placeChosen": "Another folder…",
+      "placeShared": "With the history of “{name}”",
+      "placeSharedHint": "Conversations go on seamlessly between the two",
+      "takenBy": "The agent’s own folder is signed in to {account}",
+      "takenByLogin": "The agent’s own folder has a login already",
+      "takenBySomething": "The agent’s own folder may have a login or a key already",
+      "takenBySignIn": "Another sign-in to the agent’s own folder is going on",
+      "otherProvider": "The agent’s own folder is set up with another provider",
+      "endsOther": "This ends the sign-in of “{name}” that is going on in the browser."
     },
     "provider": {
       "loading": "Loading your model providers…",
@@ -16074,11 +16105,6 @@
       "cancel": "Cancel",
       "ready": "Connected. You can start now.",
       "added": "Added “{name}”",
-      "checking": "Checking the sign-in…",
-      "unsureTitle": "Did the sign-in go through?",
-      "unsureHint": "It couldn't be confirmed. If you did sign in, keep it.",
-      "unsureDrop": "Don't add it",
-      "unsureKeep": "Keep it",
       "sameTitle": "“{name}” is the same account",
       "sameHint": "It is in the list already. Adding it twice only makes sense if the account has more than one plan.",
       "sameKeep": "Add it anyway",
@@ -16093,7 +16119,8 @@
       "setToSwitch": "Set: switches by itself, in order, once one can't be used",
       "questionFor": "May it be used automatically when the other one can't be? It is now the second connection of:",
       "questionForHint": "That goes for new conversations and background work too. You can change it on each agent's page later.",
-      "questionPaid": "It is paid by use, so what runs on it is charged."
+      "questionPaid": "It is paid by use, so what runs on it is charged.",
+      "signedIn": "Signed in: {name}"
     },
     "remove": {
       "title": "Remove “{name}”?",
@@ -16126,7 +16153,7 @@
       "signedIn": "Signed in",
       "signedInAs": "Signed in as {account}",
       "signedOut": "Not signed in, or the sign-in ran out",
-      "signInUnknown": "Couldn't confirm whether it is signed in. You can try it as it is.",
+      "signInUnknown": "The first message will tell whether it is signed in",
       "signInChecking": "Checking…",
       "signInAgain": "Sign in again",
       "recheck": "Check again",
@@ -16146,7 +16173,7 @@
       "otherWays": "Other ways",
       "otherWaysHint": "Written to {agent}'s configuration files",
       "advanced": "Advanced",
-      "folder": "Folder",
+      "folder": "Settings folder",
       "id": "ID",
       "env": "Environment variables",
       "envHint": "One NAME=value per line, on top of the agent's own.",
@@ -16158,7 +16185,11 @@
       "turnOff": "Turn off",
       "turnOn": "Turn on",
       "remove": "Remove",
-      "useInTerminal": "Use in the terminal too"
+      "useInTerminal": "Use in the terminal too",
+      "signInNotTold": "{agent} doesn’t say whether it is signed in. You’ll be told when it needs you to.",
+      "folderDefault": "The agent’s own folder, which a terminal uses too",
+      "folderCopy": "Copy path",
+      "folderCopied": "Path copied"
     },
     "models": {
       "title": "Models",
@@ -16175,7 +16206,8 @@
       "signOutFailed": "Couldn't sign out",
       "repairFailed": "Couldn't repair the shared folder",
       "repaired": "Shared folder repaired. Anything that was in the way was kept, renamed with .codeg-conflict.",
-      "savedAsProvider": "Saved under “Model Providers”, where other agents can use it too. This one stays as it is."
+      "savedAsProvider": "Saved under “Model Providers”, where other agents can use it too. This one stays as it is.",
+      "cancelSignInFailed": "Couldn’t cancel the sign-in"
     },
     "terminal": {
       "title": "Use “{name}” in the terminal too?",
@@ -16197,15 +16229,34 @@
     },
     "errors": {
       "loginShared": "Another connection uses this login too, so it can't be signed out here.",
-      "noOwnLogin": "This connection has no login of its own to sign out of."
+      "noOwnLogin": "This connection has no login of its own to sign out of.",
+      "defaultTaken": "The agent’s own folder has a login or a key by now. Choose another folder.",
+      "folderInUse": "“{owner}” uses this folder already. Choose another one."
+    },
+    "signingIn": {
+      "name": "Another account",
+      "goesOn": "Signing in…",
+      "failed": "The sign-in wasn’t completed",
+      "cancel": "Cancel sign-in",
+      "drop": "Don’t add",
+      "goOn": "Continue",
+      "again": "Try again"
     }
   },
   "SourceMenu": {
     "left": "{percent}% left",
     "carried": {
       "native": "Continues the same session",
+      "copied": "Copies the session and continues it",
       "recent": "Takes only the latest messages along",
       "since_then": "Continues its earlier session, told what happened since"
+    },
+    "recent": {
+      "provider_mismatch": "Can't open the session with another provider: takes only the latest messages along",
+      "refused": "Couldn't read the session: takes only the latest messages along",
+      "other_folder": "Keeps its sessions in another folder: takes only the latest messages along",
+      "session_taken": "Another conversation is using the session: takes only the latest messages along",
+      "history_unreadable": "The session can't be opened any more: takes only the latest messages along"
     },
     "switchModel": "with {model}",
     "askModel": "you pick a model",
@@ -16213,6 +16264,11 @@
     "keep": "In use now. Click to stay on it.",
     "stays": "Don't switch this conversation automatically",
     "staysFailed": "Couldn't change this",
+    "keepAll": {
+      "label": "Keep the whole conversation",
+      "hint": "Copies the session to the other connection's folder. It reads the whole session again, which uses some more of its limit.",
+      "hintTokens": "Copies the session to the other connection's folder. It reads about {tokens} tokens again, which uses some more of its limit."
+    },
     "manage": "Manage connections…",
     "unread": "Couldn't check how it would go on: {error}",
     "out": {
@@ -16354,7 +16410,8 @@
       "detail": "With {agent}, the conversation goes on there and the message isn’t sent again. Back with {before}, the message is in the message box again.",
       "stay": "Keep using {agent}",
       "back": "Back to {agent}"
-    }
+    },
+    "goOn": "Continue"
   },
   "SourceNeeded": {
     "none": "{agent} has no connection yet",

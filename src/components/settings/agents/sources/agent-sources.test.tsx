@@ -25,8 +25,10 @@ import {
   type KindSources,
   type PickOutcome,
   type ReadinessSnapshot,
+  type SignInPhase,
   type SourcePolicy,
 } from "@/lib/agent-contract"
+import { cancelAgentSignIn } from "@/lib/api/agent-auth"
 import {
   listAgentReadiness,
   refreshAgentReadiness,
@@ -106,10 +108,22 @@ vi.mock("@/lib/platform", async (orig) => ({
 
 // Adding one has tests of its own; here, only that it opens.
 vi.mock("./add-source-dialog", () => ({
-  AddSourceDialog: ({ open, start }: { open: boolean; start?: string }) =>
-    open ? <div data-testid="add">{start ?? "ways"}</div> : null,
+  AddSourceDialog: ({
+    open,
+    start,
+    resume,
+  }: {
+    open: boolean
+    start?: string
+    resume?: string
+  }) =>
+    open ? <div data-testid="add">{resume ?? start ?? "ways"}</div> : null,
 }))
 
+vi.mock("@/lib/api/agent-auth", async (orig) => ({
+  ...(await orig<typeof import("@/lib/api/agent-auth")>()),
+  cancelAgentSignIn: vi.fn(async () => {}),
+}))
 vi.mock("@/components/agents/sign-in", () => ({
   AgentSignInDialog: ({
     instance,
@@ -175,7 +189,7 @@ vi.mock("motion/react", () => {
 })
 
 const WORK = source("claude_code@work", { name: "Work" })
-const HOME = source("claude_code@home", { name: "Home" })
+const HOME = source("claude_code@home", { can_sign_out: true, name: "Home" })
 const ZHIPU = source("claude_code@zhipu", {
   source_type: "provider",
   account_mode: undefined,
@@ -405,7 +419,6 @@ describe("the list", () => {
       WORK.id
     )
     fireEvent.click(screen.getByRole("button", { name: "close sign-in" }))
-    expect(refreshAgentReadiness).toHaveBeenCalledWith(WORK.id)
 
     const home = await rowOf(HOME.id)
     fireEvent.click(home.getByRole("button", { name: "Repair" }))
@@ -448,8 +461,14 @@ describe("the list", () => {
   })
 
   it("keeps a pushed state over the answer to an older question", async () => {
-    const out = ready(WORK.id, { auth: "signed_out" })
-    serve(claude([WORK, HOME]), [out, ready(HOME.id)])
+    const own = source("claude_code", {
+      source_type: "own",
+      account_mode: undefined,
+      host: "relay.example",
+      by_key: true,
+    })
+    const out = ready(own.id, { auth: "signed_out" })
+    serve(claude([own, HOME]), [out, ready(HOME.id)])
     let answer: (list: ReadinessSnapshot[]) => void = () => {}
     vi.mocked(refreshAgentReadiness).mockReturnValue(
       new Promise((resolve) => {
@@ -457,13 +476,60 @@ describe("the list", () => {
       })
     )
     show()
-    const work = await rowOf(WORK.id)
-    fireEvent.click(await work.findByRole("button", { name: "Sign in" }))
-    fireEvent.click(screen.getByRole("button", { name: "close sign-in" }))
-    act(() => push?.(ready(WORK.id)))
-    expect(work.getByText("Ready")).toBeInTheDocument()
+    const row = await rowOf(own.id)
+    fireEvent.click(await row.findByRole("button", { name: "Check again" }))
+    const refused = () => row.queryByText("Key not accepted")
+    expect(refused()).toBeInTheDocument()
+    act(() => push?.(ready(own.id)))
+    expect(refused()).toBeNull()
     await act(async () => answer([out]))
-    expect(work.getByText("Ready")).toBeInTheDocument()
+    expect(refused()).toBeNull()
+  })
+
+  it("has a line for a login on its way: to go on with, or to end", async () => {
+    const line = (id: string, phase: SignInPhase, flow: number) => ({
+      id,
+      phase,
+      flow,
+    })
+    serve(
+      claude([WORK], {
+        signing_in: [
+          line("claude_code@new", "waiting", 3),
+          { ...line("claude_code@side", "failed", 4), name: "Side" },
+        ],
+      })
+    )
+    show()
+    const going = await screen.findByText("Signing in…")
+    const lineOf = (element: HTMLElement) =>
+      within(element.closest<HTMLElement>("[data-signing-in]")!)
+    const failed = lineOf(screen.getByText("Side"))
+    expect(failed.getByText(/wasn’t completed/)).toBeInTheDocument()
+    fireEvent.click(failed.getByRole("button", { name: "Don’t add" }))
+    await waitFor(() =>
+      expect(cancelAgentSignIn).toHaveBeenCalledWith("claude_code@side", 4)
+    )
+    fireEvent.click(lineOf(going).getByRole("button", { name: "Continue" }))
+    expect(screen.getByTestId("add")).toHaveTextContent("claude_code@new")
+  })
+
+  it("says where each one's files are", async () => {
+    const own = source("claude_code", {
+      source_type: "own",
+      account_mode: undefined,
+      folder: {
+        place: "default",
+        path: "/home/me/.claude",
+        short: "~/.claude",
+      },
+    })
+    serve(claude([own, WORK]))
+    show()
+    const row = await rowOf(own.id)
+    expect(row.getByTitle("/home/me/.claude")).toHaveTextContent(
+      "~/.claude· default"
+    )
   })
 
   it("says why the sources can't be read", async () => {
@@ -632,7 +698,10 @@ describe("the details", () => {
 
   it("signs out a login that has a sign-in of its own", async () => {
     // Its history is another one's, its sign-in isn't.
-    const shares = { ...HOME, account_mode: "share_history" as const }
+    const shares = {
+      ...HOME,
+      account_mode: "share_history" as const,
+    }
     const own = source("claude_code", {
       source_type: "own",
       account_mode: undefined,

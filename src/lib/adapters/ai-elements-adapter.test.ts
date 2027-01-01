@@ -2341,7 +2341,7 @@ describe("adaptTimelineTurn — lines that are not the reply", () => {
     })
   })
 
-  it("draws a notice and a failure as system lines between replies", () => {
+  it("keeps a notice told during the reply in it, and draws a failure as a system line", () => {
     const messages = adaptTimelineTurn(
       view([
         say("a", "first"),
@@ -2367,13 +2367,11 @@ describe("adaptTimelineTurn — lines that are not the reply", () => {
     )
     expect(messages.map((m) => [m.role, m.content.map((p) => p.type)])).toEqual(
       [
-        ["assistant", ["text"]],
-        ["system", ["notice"]],
-        ["assistant", ["text"]],
+        ["assistant", ["text", "notice", "text"]],
         ["system", ["turn-error"]],
       ]
     )
-    expect(messages[1]?.content[0]).toEqual({
+    expect(messages[0]?.content[1]).toEqual({
       type: "notice",
       severity: "warning",
       text: "Retrying",
@@ -2382,10 +2380,46 @@ describe("adaptTimelineTurn — lines that are not the reply", () => {
       params: null,
       itemId: "n",
     })
-    expect(messages[3]?.content[0]).toEqual({
+    expect(messages[1]?.content[0]).toEqual({
       type: "turn-error",
       message: "API Error: 529",
     })
+  })
+
+  it("streams on as one reply past a notice, and draws one before it apart", () => {
+    const notice = (id: string): Item => ({
+      id,
+      turn_id: TURN,
+      status: "completed",
+      type: "notice",
+      severity: "info",
+      text: id,
+    })
+    const items = [
+      user("u", "go"),
+      notice("early"),
+      call("c1", "Bash", "shell"),
+      notice("late"),
+      call("c2", "Bash", "shell"),
+      notice("last"),
+    ]
+    const drawn = (live: boolean) =>
+      adaptTimelineTurn(view(items, live), CTX).map((m) => [
+        m.role,
+        m.content.map((p) => p.type),
+      ])
+    expect(drawn(true)).toEqual([
+      ["user", ["text"]],
+      ["system", ["notice"]],
+      ["assistant", ["tool-call", "notice", "tool-call", "notice"]],
+    ])
+    // Over, what nothing followed stands below it.
+    expect(drawn(false)).toEqual([
+      ["user", ["text"]],
+      ["system", ["notice"]],
+      ["assistant", ["tool-call", "notice", "tool-call"]],
+      ["system", ["notice"]],
+    ])
   })
 
   it("keeps a coded notice's code and params for the renderer to word", () => {

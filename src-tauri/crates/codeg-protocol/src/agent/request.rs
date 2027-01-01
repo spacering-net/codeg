@@ -306,6 +306,8 @@ pub enum AnswerOrigin {
     /// Codeg, for an agent another agent started: the user lets the one that
     /// started it do everything.
     Parent,
+    /// The agent's own reviewer, in place of the user (Codex's auto-review).
+    AutoReview,
     #[serde(other)]
     Other,
 }

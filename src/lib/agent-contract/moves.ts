@@ -1,16 +1,18 @@
 /** How a move continues the conversation: in the session it had
- *  (`resume_in_group`), in a new one that is told the latest of it
+ *  (`resume_in_group`), or in a copy of that where the other source keeps its
+ *  own (`resume_copied`), in a new one that is told the latest of it
  *  (`fresh_with_handoff`), or in an earlier one of the agent's that is told
  *  what happened since (`resume_with_handoff`). */
 export type MoveMethod =
   | "resume_in_group"
+  | "resume_copied"
   | "fresh_with_handoff"
   | "resume_with_handoff"
 
 /** Whether the conversation goes on in another native session than the one it
  *  was in, which opens a new segment of the transcript. */
 export function opensSegment(method: MoveMethod): boolean {
-  return method !== "resume_in_group"
+  return method === "fresh_with_handoff" || method === "resume_with_handoff"
 }
 
 /**

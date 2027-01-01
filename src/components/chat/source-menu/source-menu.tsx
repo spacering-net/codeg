@@ -37,6 +37,7 @@ import { changeConversationStays } from "@/stores/conversation-source-store"
 import { useSources } from "@/stores/sources-store"
 import { useUsageLimitsStore } from "@/stores/usage-limits-store"
 
+import { canKeepAll, KeepAll } from "./keep-all"
 import {
   menuRow,
   SourceRows,
@@ -125,7 +126,9 @@ function Chip({
   const { value, next, nextGone, gone } = menu
   const name = value === null ? t("label") : nameOf(value)
   const color = value === null ? null : findSource(kinds, value)?.color
-  const nextName = next ? nameOf(next.instance) : null
+  // The one it waits on may be picked again, to have all of it there.
+  const isAgain = next !== null && next.instance === value
+  const nextName = next && !isAgain ? nameOf(next.instance) : null
   const nextStands = nextGone ? words.out(nextGone, 0) : tMenu("fromNext")
   const going = switcher.switching
   let stands: string | null = null
@@ -139,17 +142,18 @@ function Chip({
         value === null ? name : `${t("label")}: ${name}`,
         stands,
         nextName && `${nextName} · ${nextStands}`,
+        isAgain && `${tMenu("keepAll.label")} · ${nextStands}`,
       ]
         .filter(Boolean)
         .join(", ")
 
-  const pick = (id: AgentInstanceId, option: SwitchOption | undefined) => {
+  const pick: PickInMenu = (id, option, keepAll) => {
     setOpen(false)
     if (menu.onPick) {
       menu.onPick(id)
       return
     }
-    if (option) switcher.pick(option)
+    if (option) switcher.pick(option, keepAll)
     // The one in use: what was picked instead is taken back. By its own id,
     // which may be listed as another.
     else if (next && value !== null) switcher.stay(value)
@@ -224,6 +228,14 @@ function Chip({
   )
 }
 
+/** `option`: how the conversation would go on there; absent for the one in use,
+ *  which it stays on. `keepAll`: all of it is copied there. */
+type PickInMenu = (
+  id: AgentInstanceId,
+  option: SwitchOption | undefined,
+  keepAll: boolean
+) => void
+
 type Options =
   | { state: "reading" }
   | { state: "read"; options: SwitchOption[] }
@@ -268,7 +280,7 @@ function SourceMenuBody({
 }: {
   kind: AgentType
   menu: ComposerSourceMenu
-  onPick: (id: AgentInstanceId, option: SwitchOption | undefined) => void
+  onPick: PickInMenu
   onClose: () => void
 }) {
   const t = useTranslations("SourceMenu")
@@ -282,17 +294,39 @@ function SourceMenuBody({
   const listed = (id: AgentInstanceId) => (current ? listedAs(current, id) : id)
   const inUse = menu.value === null ? null : listed(menu.value)
   const next = menu.next ? listed(menu.next.instance) : null
-  const rows = useMenuRows({ kind, menu, items, asked, inUse, next, now })
+  // Off each time, unless that is what stands for the next message.
+  const wasPicked = menu.next?.keep_all === true
+  const [keepAll, setKeepAll] = useState(wasPicked)
+  const canKeep = options !== null && canKeepAll(options)
+  const all = canKeep && keepAll
+  const rows = useMenuRows({
+    kind,
+    menu,
+    items,
+    asked,
+    inUse,
+    next,
+    now,
+    keepAll: all,
+  })
 
   const pick = (id: AgentInstanceId) => {
+    const option = options?.find(({ instance }) => instance === id)
+    const goesWhole = all && option?.can_keep_all === true
+    // The one in use is only an option while the conversation waits on it for
+    // the next message, with the latest of it: all of it may go there yet.
+    const stays = id === inUse && !goesWhole
+    // The same one again is another pick when more of it goes along, or less.
+    // Nobody can say that of one nothing was read of, but for the one in use,
+    // where less is what it has.
+    const isAsPicked =
+      (id !== inUse && option === undefined) ||
+      goesWhole === (id === next && wasPicked)
     // Already what the next message goes to. In a draft it only was picked by
     // the rules, and from here on it is by hand.
-    if (menu.conversationId !== null && id === (next ?? inUse)) onClose()
-    else
-      onPick(
-        id,
-        options?.find(({ instance }) => instance === id)
-      )
+    if (menu.conversationId !== null && id === (next ?? inUse) && isAsPicked) {
+      onClose()
+    } else onPick(id, stays ? undefined : option, goesWhole)
   }
 
   return (
@@ -312,6 +346,14 @@ function SourceMenuBody({
         </p>
       ) : null}
       <SourcePopoverRule />
+      {menu.conversationId !== null && canKeep ? (
+        <KeepAll
+          conversationId={menu.conversationId}
+          checked={keepAll}
+          onChange={setKeepAll}
+          phone={phone}
+        />
+      ) : null}
       {menu.conversationId !== null ? (
         <Stays
           conversationId={menu.conversationId}
@@ -347,6 +389,7 @@ function useMenuRows({
   inUse,
   next,
   now,
+  keepAll,
 }: {
   kind: AgentType
   menu: ComposerSourceMenu
@@ -355,6 +398,8 @@ function useMenuRows({
   inUse: AgentInstanceId | null
   next: AgentInstanceId | null
   now: number
+  /** All of the conversation is to go along where it can. */
+  keepAll: boolean
 }): SourceRow[] {
   const t = useTranslations("SourceMenu")
   const tStatus = useTranslations("Sources.status")
@@ -404,7 +449,8 @@ function useMenuRows({
         words,
         option && model ? { ...option, model } : option,
         item,
-        now
+        now,
+        keepAll
       )
       const { color } = item.source
       const asking = !option && asked?.state === "reading"
@@ -426,12 +472,17 @@ function useMenuRows({
       id: AgentInstanceId
     ): SourceRow => {
       if (menu.gone !== null) return goneRow(item, id, menu.gone)
+      const waits = options.find(({ instance }) => instance === id)
+      const whole = keepAll && waits?.can_keep_all
+      const stays = next !== null ? t("keep") : null
+      const goes = whole ? words.goesOn(waits, true) : stays
+      const later = whole && id === next ? t("fromNext") : null
       return {
         id,
         name: item?.name ?? nameOf(id),
         color: item?.source.color,
         standing: item ? words.standing(item, now) : "",
-        detail: next !== null ? t("keep") : null,
+        detail: [goes, later].filter(Boolean).join(" · ") || null,
         disabled: false,
       }
     }
@@ -464,6 +515,7 @@ function useMenuRows({
     current,
     inUse,
     items,
+    keepAll,
     menu.gone,
     menu.limits,
     menu.next,

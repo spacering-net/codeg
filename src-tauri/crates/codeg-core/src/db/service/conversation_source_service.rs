@@ -40,6 +40,8 @@ pub struct NextSource {
     pub start: SwitchStart,
     /// The background work the user agreed ends with the switch, by name.
     pub stops_work: Vec<String>,
+    /// The whole conversation is to be copied there, where that can be done.
+    pub keep_all: bool,
 }
 
 impl NextSource {
@@ -49,6 +51,7 @@ impl NextSource {
             model,
             start: SwitchStart::default(),
             stops_work: Vec::new(),
+            keep_all: false,
         }
     }
 
@@ -101,6 +104,7 @@ pub fn next_of(row: &Model) -> Option<NextSource> {
             .unwrap_or_default(),
         stops_work: read(row.conversation_id, "work that ends", row.next_stops_work.as_deref())
             .unwrap_or_default(),
+        keep_all: row.next_keep_all,
     })
 }
 
@@ -139,6 +143,7 @@ fn blank(conversation_id: i32) -> ActiveModel {
         next_model: NotSet,
         next_settings: NotSet,
         next_stops_work: NotSet,
+        next_keep_all: NotSet,
         last_route_json: NotSet,
         reason_json: NotSet,
         updated_at: Set(Utc::now()),
@@ -167,6 +172,7 @@ pub async fn set_next<C: ConnectionTrait>(
             "work that ends",
             next.map(|next| &next.stops_work).filter(|names| !names.is_empty()),
         )?),
+        next_keep_all: Set(next.is_some_and(|next| next.keep_all)),
         ..blank(conversation_id)
     };
     let columns = [
@@ -174,6 +180,7 @@ pub async fn set_next<C: ConnectionTrait>(
         Column::NextModel,
         Column::NextSettings,
         Column::NextStopsWork,
+        Column::NextKeepAll,
     ];
     put(conn, row, columns).await
 }
@@ -198,9 +205,11 @@ pub async fn clear_next<C: ConnectionTrait>(
         .col_expr(Column::NextModel, Expr::value(None::<String>))
         .col_expr(Column::NextSettings, Expr::value(None::<String>))
         .col_expr(Column::NextStopsWork, Expr::value(None::<String>))
+        .col_expr(Column::NextKeepAll, Expr::value(false))
         .col_expr(Column::UpdatedAt, Expr::value(Utc::now()))
         .filter(Column::ConversationId.eq(conversation_id))
         .filter(Column::NextInstance.eq(next.instance.to_string()))
+        .filter(Column::NextKeepAll.eq(next.keep_all))
         .filter(model)
         .filter(start)
         .exec(conn)
@@ -414,6 +423,19 @@ mod tests {
         assert!(clear_next(&db.conn, id, &set).await.unwrap());
         let row = get(&db.conn, id).await.unwrap().unwrap();
         assert_eq!((row.next_settings, row.next_stops_work), (None, None));
+
+        // And so is the same source with the whole conversation.
+        let whole = NextSource {
+            keep_all: true,
+            ..next("codex@work", None)
+        };
+        set_next(&db.conn, id, Some(&whole)).await.unwrap();
+        let bare = next("codex@work", None);
+        assert!(!clear_next(&db.conn, id, &bare).await.unwrap());
+        let row = get(&db.conn, id).await.unwrap().unwrap();
+        assert_eq!(next_of(&row), Some(whole.clone()));
+        assert!(clear_next(&db.conn, id, &whole).await.unwrap());
+        assert!(!get(&db.conn, id).await.unwrap().unwrap().next_keep_all);
 
         let switched = PickReason::Switched {
             from: "codex@work".parse().unwrap(),

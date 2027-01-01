@@ -1,11 +1,11 @@
 "use client"
 
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useState } from "react"
 import { Loader2 } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
-import { AgentSignInDialog } from "@/components/agents/sign-in"
+import { SignInPanel } from "@/components/agents/sign-in"
 import { SettingsError } from "@/components/shared/settings-section"
 import { Button } from "@/components/ui/button"
 import {
@@ -16,19 +16,16 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import { useLatestCall } from "@/hooks/use-latest-call"
 import type {
   AgentInstanceId,
   FoundSource,
   KindSources,
+  SignInFlow,
   SourceSummary,
 } from "@/lib/agent-contract"
-import { refreshAgentReadiness } from "@/lib/api/agent-readiness"
 import {
   addFoundSource,
   addLoginSource,
-  cancelAddSource,
-  finishAddSource,
   removeSource,
   type AddLoginInput,
 } from "@/lib/api/sources"
@@ -36,7 +33,6 @@ import { toErrorMessage } from "@/lib/app-error"
 import { getAgentLabel } from "@/lib/custom-agents"
 import { findSource, hasSignIn, sourceLabel } from "@/lib/source-label"
 import type { AgentType } from "@/lib/types"
-import { cn } from "@/lib/utils"
 import {
   refreshSources,
   useSources,
@@ -47,11 +43,12 @@ import { BuiltInStep, ProviderStep, VendorKeyStep } from "./add-key-steps"
 import { LoginStep } from "./add-login-step"
 import {
   AutoUseQuestion,
+  SignedInMark,
   readAgentsOf,
   toAskAbout,
   type AddedSource,
 } from "./auto-use-question"
-import { SourceWays, waysOf, type AddWay } from "./source-ways"
+import { SourceWays, useWayText, waysOf, type AddWay } from "./source-ways"
 import type { OtherWay } from "./sources-parts"
 
 type Step =
@@ -60,15 +57,14 @@ type Step =
   | { type: "provider" }
   | { type: "vendor_key" }
   | { type: "built_in" }
-  /** The sign-in's own dialog is shown instead of this one. */
-  | { type: "signing_in"; id: AgentInstanceId }
-  | { type: "checking" }
-  /** The sign-in was closed, and nothing says whether it went through. */
-  | { type: "unsure"; id: AgentInstanceId }
+  /** `flow`: as it was started here; `null`: one that goes on already. */
+  | { type: "signing_in"; id: AgentInstanceId; flow: SignInFlow | null }
   /** Signed in to an account that is in the list already. */
   | { type: "same_account"; added: SourceSummary; other: SourceSummary }
+  /** Signed in, with nothing to ask. */
+  | { type: "signed_in"; name: string }
   /** "Use it automatically when the others can't be?" */
-  | { type: "question"; asked: AddedSource[] }
+  | { type: "question"; asked: AddedSource[]; signedIn: boolean }
 
 /** One of the ways, or `key`: a key, whichever kind the agent takes. */
 export type AddStart = AddWay | "key"
@@ -80,6 +76,9 @@ export interface AddSourceDialogProps {
   /** Goes straight there; else, or where the agent has no such way, all of
    *  them are shown. */
   start?: AddStart
+  /** Shows the sign-in of this one, a login on its way
+   *  (`KindSources.signing_in`), or starts it again when it failed. */
+  resume?: AgentInstanceId
   /** It is in the list; the dialog may still have a question about it. */
   onAdded?: (id: AgentInstanceId) => void
   /** The agent's own ways to connect it. */
@@ -96,9 +95,10 @@ function heldSources(kind: AgentType): KindSources | null {
 
 /** The step to open on. */
 function firstStep(
-  start: AddSourceDialogProps["start"],
+  { start, resume }: Pick<AddSourceDialogProps, "start" | "resume">,
   current: KindSources
 ): Step {
+  if (resume) return { type: "signing_in", id: resume, flow: null }
   const ways = waysOf(current)
   const way = ways.find(
     (one) =>
@@ -110,20 +110,23 @@ function firstStep(
 
 /**
  * Adds a source to an agent, whatever kind it is: signing in, a key, one of
- * the agent's own providers, or what this computer is set up with. A login
- * that isn't finished leaves nothing behind. Once a second one is there it
- * asks the one question that matters: whether it may be used without asking.
+ * the agent's own providers, or what this computer is set up with. All of it
+ * in this one window, the sign-in too, which goes on when the window is
+ * closed. Once a second one is there it asks the one question that matters:
+ * whether it may be used without asking.
  */
 export function AddSourceDialog({
   kind,
   open,
   onOpenChange,
   start,
+  resume,
   onAdded,
   onOpenOther = NO_WAYS,
 }: AddSourceDialogProps) {
   const t = useTranslations("SourceSettings")
   const tLabel = useTranslations("Sources.label")
+  const wayText = useWayText()
   const { current } = useSources(kind)
   const agent = getAgentLabel(kind)
   // `null` until the user went on from where it opened.
@@ -140,26 +143,9 @@ export function AddSourceDialog({
     }
   }
 
-  // The login on its way, and the one still being asked for: both are gone
-  // with the dialog, and with the step they were started on, unless finished.
-  const pending = useRef<AgentInstanceId | null>(null)
-  const beginLogin = useLatestCall()
-  const dropLogin = useCallback(() => {
-    beginLogin()
-    if (pending.current) cancelAddSource(pending.current).catch(() => {})
-    pending.current = null
-  }, [beginLogin])
-  useEffect(() => (open ? dropLogin : undefined), [open, dropLogin])
-
   const startLogin = async (input: AddLoginInput) => {
-    const isWanted = beginLogin()
-    const { id } = await addLoginSource(input)
-    if (!isWanted()) {
-      cancelAddSource(id).catch(() => {})
-      return
-    }
-    pending.current = id
-    setStep({ type: "signing_in", id })
+    const { id, flow } = await addLoginSource(input)
+    setStep({ type: "signing_in", id, flow })
   }
 
   const close = () => onOpenChange(false)
@@ -169,16 +155,21 @@ export function AddSourceDialog({
    *  leads to is shown. */
   const settle = (
     id: AgentInstanceId,
-    others: readonly AgentInstanceId[] = []
+    others: readonly AgentInstanceId[] = [],
+    signedIn = false
   ) => {
     onAdded?.(id)
     const asked = toAskAbout([id, ...others])
     if (asked.length > 0) {
-      setStep({ type: "question", asked })
+      setStep({ type: "question", asked, signedIn })
       return
     }
     const now = heldSources(kind)
     const added = now && findSource([now], id)
+    if (signedIn) {
+      setStep({ type: "signed_in", name: added ? named(added) : agent })
+      return
+    }
     // One that couldn't be read: the list says so.
     if (added) {
       toast.success(
@@ -211,8 +202,6 @@ export function AddSourceDialog({
   }
 
   const signedIn = async (id: AgentInstanceId) => {
-    if (pending.current !== id) return
-    pending.current = null
     const before = heldSources(kind)
     await refreshSources(kind)
     const now = heldSources(kind)
@@ -222,216 +211,163 @@ export function AddSourceDialog({
       hasSignIn(source) &&
       !!added?.account &&
       source.account === added.account
-    // The one listed before may be hidden behind the new one by now.
-    const other = now?.sources.find(isSame) ?? before?.sources.find(isSame)
-    if (added && other) setStep({ type: "same_account", added, other })
-    else settle(id)
+    // The terminal's own may be hidden behind the new one by now, and may have
+    // been before this looked.
+    const own =
+      added && now?.own_as === added.id ? { ...added, id: kind } : undefined
+    const other =
+      now?.sources.find(isSame) ?? before?.sources.find(isSame) ?? own
+    // Only a row of its own can be taken back: the terminal's own settings may
+    // be shown as one that was there before.
+    if (added?.id === id && other)
+      setStep({ type: "same_account", added, other })
+    else settle(id, [], true)
   }
 
-  const drop = (id: AgentInstanceId) => {
-    pending.current = null
-    cancelAddSource(id).catch(() => {})
-    close()
-  }
-
-  /** The sign-in went through, though its own dialog didn't say so. */
-  const keep = async (id: AgentInstanceId) => {
-    setStep({ type: "checking" })
-    setError(null)
-    try {
-      await finishAddSource(id)
-      await signedIn(id)
-    } catch (failure) {
-      setStep({ type: "unsure", id })
-      setError(toErrorMessage(failure))
-    }
-  }
-
-  /** Closed before it said it was done: maybe it was, all the same. */
-  const signInClosed = async (id: AgentInstanceId) => {
-    if (pending.current !== id) return
-    setStep({ type: "checking" })
-    const auth = await refreshAgentReadiness(id).then(
-      (list) => list.find(({ instance }) => instance === id)?.auth,
-      () => undefined
-    )
-    if (pending.current !== id) return
-    if (auth === "signed_in") {
-      await keep(id)
-    } else if (auth === "unknown") {
-      setStep({ type: "unsure", id })
-    } else {
-      drop(id)
-    }
-  }
-
-  const shown = step ?? (current ? firstStep(start, current) : null)
-  const signingIn = shown?.type === "signing_in" ? shown : null
-  const cameFromWays = step !== null && firstStepIsWays(start, current)
+  const shown = step ?? (current ? firstStep({ start, resume }, current) : null)
+  const cameFromWays =
+    step !== null &&
+    current !== null &&
+    firstStep({ start, resume }, current).type === "ways"
   const back = cameFromWays ? () => setStep({ type: "ways" }) : close
   const backLabel = cameFromWays ? t("add.back") : t("add.cancel")
 
-  const leave = () => {
-    if (shown?.type === "unsure") drop(shown.id)
-    else if (shown?.type !== "checking") close()
-  }
-
-  let title: string
+  let title = t("add.title", { agent })
   let description: string | null = null
   switch (shown?.type) {
     case "login":
-      title = current?.sources.length
-        ? t("ways.loginAnother")
-        : t("ways.login", { agent })
-      break
+    case "signing_in":
     case "provider":
     case "vendor_key":
-    case "built_in":
-      title = t(`ways.${shown.type}.title`, { agent })
+    case "built_in": {
+      if (!current) break
+      const way = shown.type === "signing_in" ? "login" : shown.type
+      ;({ title, hint: description } = wayText(way, current, agent))
       break
-    case "unsure":
-      title = t("add.unsureTitle")
-      description = t("add.unsureHint")
+    }
+    case "signed_in":
+      title = t("add.signedIn", { name: shown.name })
       break
     case "same_account":
       title = t("add.sameTitle", { name: named(shown.other) })
       description = t("add.sameHint")
       break
-    default:
-      title = t("add.title", { agent })
   }
 
   return (
-    <>
-      <Dialog
-        open={open && !signingIn}
-        onOpenChange={(next) => {
-          if (!next) leave()
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        // As wide for every step, but for the one with a terminal in it.
+        className="max-h-[90vh] overflow-y-auto sm:max-w-lg has-[[data-slot=sign-in-terminal]]:sm:max-w-2xl"
+        // A stray click must not close it on a user who is about to paste a
+        // code.
+        onInteractOutside={(event) => {
+          if (shown?.type === "signing_in") event.preventDefault()
         }}
       >
-        <DialogContent
-          className={cn(
-            "max-h-[90vh] overflow-y-auto sm:max-w-lg",
-            shown?.type === "provider" && "sm:max-w-xl"
-          )}
-        >
-          {/* The question has one of its own. */}
-          {shown?.type === "question" ? null : (
-            <DialogHeader>
-              <DialogTitle>{title}</DialogTitle>
-              {description ? (
-                <DialogDescription>{description}</DialogDescription>
-              ) : null}
-            </DialogHeader>
-          )}
-          {!current || !shown || shown.type === "checking" ? (
-            <p
-              role="status"
-              className="flex items-center gap-2 text-sm text-muted-foreground"
-            >
-              <Loader2 aria-hidden className="size-4 animate-spin" />
-              {shown?.type === "checking" ? t("add.checking") : t("loading")}
-            </p>
-          ) : shown.type === "ways" ? (
-            <SourceWays
-              current={current}
-              agent={agent}
-              adding={found}
-              onFound={addFound}
-              onWay={(way) => setStep({ type: way })}
-              others={onOpenOther.map((other) => ({
-                ...other,
-                open: () => {
-                  close()
-                  other.open()
-                },
-              }))}
-            />
-          ) : shown.type === "login" ? (
-            <LoginStep
-              current={current}
-              agent={agent}
-              onStart={startLogin}
-              onBack={() => {
-                dropLogin()
-                back()
-              }}
-              backLabel={backLabel}
-            />
-          ) : shown.type === "provider" ? (
-            <ProviderStep
-              current={current}
-              agent={agent}
-              onAdded={finish}
-              onBack={back}
-              backLabel={backLabel}
-            />
-          ) : shown.type === "vendor_key" ? (
-            <VendorKeyStep
-              current={current}
-              agent={agent}
-              onAdded={finish}
-              onBack={back}
-              backLabel={backLabel}
-            />
-          ) : shown.type === "built_in" ? (
-            <BuiltInStep
-              current={current}
-              agent={agent}
-              onAdded={finish}
-              onBack={back}
-              backLabel={backLabel}
-            />
-          ) : shown.type === "unsure" ? (
-            <DialogFooter>
-              <Button variant="outline" onClick={() => drop(shown.id)}>
-                {t("add.unsureDrop")}
-              </Button>
-              <Button onClick={() => void keep(shown.id)}>
-                {t("add.unsureKeep")}
-              </Button>
-            </DialogFooter>
-          ) : shown.type === "same_account" ? (
-            <SameAccount
-              current={current}
-              added={shown.added}
-              other={shown.other}
-              onKept={() => settle(shown.added.id)}
-              onDropped={() => {
-                onAdded?.(shown.other.id)
+        {/* The question has one of its own. */}
+        {shown?.type === "question" ? null : (
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              {shown?.type === "signed_in" ? <SignedInMark /> : null}
+              <span className="min-w-0 break-words">{title}</span>
+            </DialogTitle>
+            {description ? (
+              <DialogDescription>{description}</DialogDescription>
+            ) : null}
+          </DialogHeader>
+        )}
+        {!current || !shown ? (
+          <p
+            role="status"
+            className="flex items-center gap-2 text-sm text-muted-foreground"
+          >
+            <Loader2 aria-hidden className="size-4 animate-spin" />
+            {t("loading")}
+          </p>
+        ) : shown.type === "ways" ? (
+          <SourceWays
+            current={current}
+            agent={agent}
+            adding={found}
+            onFound={addFound}
+            onWay={(way) => setStep({ type: way })}
+            others={onOpenOther.map((other) => ({
+              ...other,
+              open: () => {
                 close()
-              }}
-            />
-          ) : shown.type === "question" ? (
-            <AutoUseQuestion
-              asked={shown.asked}
-              kind={kind}
-              onAnswered={close}
-            />
-          ) : null}
-          {error ? <SettingsError>{error}</SettingsError> : null}
-        </DialogContent>
-      </Dialog>
-      {signingIn ? (
-        <AgentSignInDialog
-          instance={signingIn.id}
-          name={agent}
-          open={open}
-          onOpenChange={(next) => {
-            if (!next) void signInClosed(signingIn.id)
-          }}
-          onSucceeded={() => void signedIn(signingIn.id)}
-        />
-      ) : null}
-    </>
+                other.open()
+              },
+            }))}
+          />
+        ) : shown.type === "login" ? (
+          <LoginStep
+            current={current}
+            agent={agent}
+            onStart={startLogin}
+            onBack={back}
+            backLabel={backLabel}
+          />
+        ) : shown.type === "signing_in" ? (
+          <SignInPanel
+            key={shown.id}
+            instance={shown.id}
+            agent={agent}
+            started={shown.flow}
+            onClose={close}
+            onSucceeded={() => void signedIn(shown.id)}
+            onStartOver={() => setStep({ type: "login" })}
+          />
+        ) : shown.type === "provider" ? (
+          <ProviderStep
+            current={current}
+            agent={agent}
+            onAdded={finish}
+            onBack={back}
+            backLabel={backLabel}
+          />
+        ) : shown.type === "vendor_key" ? (
+          <VendorKeyStep
+            current={current}
+            agent={agent}
+            onAdded={finish}
+            onBack={back}
+            backLabel={backLabel}
+          />
+        ) : shown.type === "built_in" ? (
+          <BuiltInStep
+            current={current}
+            agent={agent}
+            onAdded={finish}
+            onBack={back}
+            backLabel={backLabel}
+          />
+        ) : shown.type === "same_account" ? (
+          <SameAccount
+            kind={kind}
+            added={shown.added}
+            onKept={() => settle(shown.added.id, [], true)}
+            onDropped={() => {
+              onAdded?.(shown.other.id)
+              close()
+            }}
+          />
+        ) : shown.type === "signed_in" ? (
+          <DialogFooter>
+            <Button onClick={close}>{t("add.done")}</Button>
+          </DialogFooter>
+        ) : shown.type === "question" ? (
+          <AutoUseQuestion
+            asked={shown.asked}
+            kind={kind}
+            signedIn={shown.signedIn}
+            onAnswered={close}
+          />
+        ) : null}
+        {error ? <SettingsError>{error}</SettingsError> : null}
+      </DialogContent>
+    </Dialog>
   )
-}
-
-function firstStepIsWays(
-  start: AddSourceDialogProps["start"],
-  current: KindSources | null
-): boolean {
-  return current !== null && firstStep(start, current).type === "ways"
 }
 
 /**
@@ -439,32 +375,24 @@ function firstStepIsWays(
  * address can have several plans, though, which only the user knows.
  */
 function SameAccount({
-  current,
+  kind,
   added,
-  other,
   onKept,
   onDropped,
 }: {
-  current: KindSources
+  kind: AgentType
   added: SourceSummary
-  other: SourceSummary
   onKept: () => void
   onDropped: () => void
 }) {
   const t = useTranslations("SourceSettings.add")
   const [dropping, setDropping] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const { kind } = current
-  // The list shows one row for the two, and removing it would remove both.
-  const isOne = current.own_as === added.id && other.id === kind
   const drop = () => {
-    if (isOne) {
-      onDropped()
-      return
-    }
     setDropping(true)
     setError(null)
-    removeSource(added.id)
+    // Alone: one row may stand for this one and the terminal's own.
+    removeSource(added.id, false, true)
       .then(() => refreshSources(kind))
       .then(onDropped, (failure: unknown) => {
         setDropping(false)
@@ -475,16 +403,14 @@ function SameAccount({
     <>
       {error ? <SettingsError>{error}</SettingsError> : null}
       <DialogFooter>
-        {isOne ? null : (
-          <Button variant="outline" disabled={dropping} onClick={onKept}>
-            {t("sameKeep")}
-          </Button>
-        )}
+        <Button variant="outline" disabled={dropping} onClick={onKept}>
+          {t("sameKeep")}
+        </Button>
         <Button disabled={dropping} onClick={drop}>
           {dropping ? (
             <Loader2 aria-hidden className="size-3.5 animate-spin" />
           ) : null}
-          {isOne ? t("done") : t("sameDrop")}
+          {t("sameDrop")}
         </Button>
       </DialogFooter>
     </>

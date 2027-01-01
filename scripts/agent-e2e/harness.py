@@ -4,6 +4,7 @@ home, with the scripted model of fake_llm.py."""
 import json
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -11,6 +12,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -427,8 +429,25 @@ class Run:
 
     def add_login(self, **input):
         """One more login of the agent, signed in to already: its id."""
-        id = self.must("source_add_login", {"input": {"kind": self.agent, **input}})["id"]
-        self.must("source_add_finish", {"id": id})
+        body = {"input": {"kind": self.agent, **input}}
+        if self.agent == "codex":
+            # It signs in with OpenAI alone, in no terminal: what that would
+            # bring about is put there.
+            id = self.must("source_add_login", body)["id"]
+            with closing(sqlite3.connect(self.root / "data/codeg.db", timeout=10)) as db, db:
+                db.execute("UPDATE agent_instance SET pending = 0 WHERE id = ?", (id,))
+            self.must("agent_auth_cancel", {"instance": id})
+            return id
+        # The login is there already, in the folder or in `env`: Codeg sees no
+        # new one come, and takes the user's word.
+        added = self.must("source_add_login", {**body, "interaction": {"type": "terminal", "command": ""}})
+        id = added["id"]
+        flow = lambda: self.must("agent_auth_flow", {"instance": id}) or {}
+        if not until(lambda: flow().get("can_confirm"), 60):
+            raise RuntimeError(f"the sign-in of {id}: {flow()}")
+        self.must("agent_auth_confirm", {"instance": id, "flow": flow()["id"]})
+        if not until(lambda: flow().get("phase") == "succeeded", 30):
+            raise RuntimeError(f"the sign-in of {id} doesn't end: {flow()}")
         return id
 
     def wait_ready(self, instance, secs=30, any_state=False):

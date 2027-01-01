@@ -1,6 +1,7 @@
 //! The move engine end to end: a fake runtime, tempdir stores, an in-memory
 //! database. Never the real home.
 
+mod keep_all;
 mod other_agent;
 
 use std::fs;
@@ -13,7 +14,7 @@ use codeg_protocol::agent::{
     AgentInstanceId, CredentialBinding, DispatchOutcome, Failure, FailureClass, HandoffReason,
     Ineligible, Item, ItemBody, ItemId, ItemStatus, LastRoute, LimitHit, LimitKind, LimitScope,
     MoveActor, MoveError, MoveMethod, MoveOutcome, MovePlan, MoveReason, OutReason, PickReason,
-    RefuseReason, SwitchStart, TurnId, UserBlock, UserMessageSource,
+    ProviderBinding, RefuseReason, SwitchStart, TurnId, UserBlock, UserMessageSource,
 };
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, EntityTrait, IntoActiveModel, QueryFilter,
@@ -373,6 +374,7 @@ fn outcome(method: MoveMethod, pending: bool) -> MoveOutcome {
     MoveOutcome {
         method,
         pending,
+        not_whole: false,
         withdrawn_requests: 0,
         stopped_tasks: Vec::new(),
     }
@@ -608,21 +610,23 @@ async fn when_no_session_opens_the_conversation_stays_where_it_was() {
     }
 }
 
-/// How a conversation on Codex's own settings, whose thread names `session`,
-/// moves to a source in the same history group that runs on the provider `to`,
-/// the group's `config.toml` being `config`.
-async fn codex_plan(session: &str, to: &str, config: &str) -> MovePlan {
-    codex_plan_between(
-        session,
-        (&AgentInstanceId::default_for(AgentType::Codex), None),
-        (&work(AgentType::Codex), Some(to)),
-        config,
-    )
-    .await
+/// `view` of a Codex source on `provider`: one of Codeg's model providers where the id
+/// is Codeg's, else a login or the agent's own settings.
+fn on_provider(mut view: InstanceView, provider: Option<&str>) -> InstanceView {
+    view.provider = provider.map(str::to_owned);
+    view.launch.provider_binding =
+        provider
+            .filter(|id| id.starts_with("codeg-"))
+            .map(|id| ProviderBinding {
+                provider: id.to_owned(),
+                base_url: None,
+            });
+    view
 }
 
-/// [`codex_plan`] from one source on its provider to another.
-async fn codex_plan_between(
+/// How a conversation on the source `from`, whose thread names `session`, moves to `to`
+/// in the same folder, whose `config.toml` is `config`; each with its provider.
+async fn codex_plan(
     session: &str,
     from: (&AgentInstanceId, Option<&str>),
     to: (&AgentInstanceId, Option<&str>),
@@ -636,8 +640,7 @@ async fn codex_plan_between(
         &meta(serde_json::json!({"id": ROOT, "model_provider": session})),
     );
     for (instance, provider) in [from, to] {
-        let mut view = view(instance, CODEX_HOME, &home);
-        view.provider = provider.map(str::to_owned);
+        let view = on_provider(view(instance, CODEX_HOME, &home), provider);
         h.runtime.set(|state| {
             state.views.insert(instance.clone(), view);
         });
@@ -647,80 +650,49 @@ async fn codex_plan_between(
     h.plan(conv, to.0).await
 }
 
+/// Whatever service, account or key it is: what the target can't read it says.
 #[tokio::test]
-async fn a_codex_thread_resumes_only_with_its_own_provider() {
-    let fresh = MovePlan::FreshWithHandoff {
+async fn a_codex_thread_goes_on_wherever_codex_opens_it() {
+    let own = AgentInstanceId::default_for(AgentType::Codex);
+    let (one, other) = ("codeg-0a1b2c3d4e", "codeg-5f6a7b8c9d");
+    let defined = format!("[model_providers.{one}]\nbase_url = \"https://x.example\"\n");
+    let wont = MovePlan::FreshWithHandoff {
         why: HandoffReason::ProviderMismatch,
     };
-    for (session, to, plan) in [
-        ("openai", "openai", &MovePlan::ResumeInGroup),
-        ("codeg-0a1b2c3d4e", "codeg-0a1b2c3d4e", &MovePlan::ResumeInGroup),
-        ("codeg-0a1b2c3d4e", "codeg-5f6a7b8c9d", &fresh),
-        ("codeg-0a1b2c3d4e", "openai", &fresh),
-        ("openai", "codeg-0a1b2c3d4e", &fresh),
-        ("relay", "openai", &fresh),
+    let goes = MovePlan::ResumeInGroup;
+    for (session, to, config, plan) in [
+        ("openai", "openai", "", &goes),
+        (one, one, "", &goes),
+        (one, other, "", &goes),
+        ("relay", other, "", &goes),
+        ("openai", other, "", &goes),
+        (one, "openai", "", &goes),
+        // Codex's other own ones are nowhere else.
+        ("ollama", other, "", &wont),
+        // The login would go to whatever address the file has for it.
+        ("relay", "openai", "", &wont),
+        (one, "openai", defined.as_str(), &wont),
+        (one, other, defined.as_str(), &goes),
     ] {
-        assert_eq!(&codex_plan(session, to, "").await, plan, "{session} to {to}");
+        let to_work = (&work(AgentType::Codex), Some(to));
+        let planned = codex_plan(session, (&own, None), to_work, config).await;
+        assert_eq!(&planned, plan, "{session} to {to}, {config:?}");
     }
-}
-
-/// `config.toml` may send the built-in provider to another address: its
-/// threads must never be sent to a login's, nor a login's there.
-#[tokio::test]
-async fn a_thread_of_the_agents_own_address_never_resumes_on_a_login() {
-    let moved = "openai_base_url = \"https://relay.example/v1\"\n";
-    let fresh = MovePlan::FreshWithHandoff {
-        why: HandoffReason::ProviderMismatch,
-    };
-    assert_eq!(codex_plan("openai", "openai", moved).await, fresh);
-
-    let own = AgentInstanceId::default_for(AgentType::Codex);
+    // The agent's own settings are taken as they are.
     let login = work(AgentType::Codex);
-    let other = AgentInstanceId::new(AgentType::Codex, "other").unwrap();
-    let openai = Some("openai");
-    let back = codex_plan_between("openai", (&login, openai), (&own, None), moved).await;
-    assert_eq!(back, fresh);
-    // Between two logins the file says nothing.
-    let between = codex_plan_between("openai", (&login, openai), (&other, openai), moved).await;
-    assert_eq!(between, MovePlan::ResumeInGroup);
-}
-
-/// What a compaction left is only read back by the login it was written for.
-#[tokio::test]
-async fn a_compacted_codex_thread_goes_on_only_with_the_login_it_was_on() {
-    let login = |account: &str| LastRoute {
-        account: Some(account.to_owned()),
-        ..LastRoute::default()
-    };
-    let own = AgentInstanceId::default_for(AgentType::Codex);
-    let other = work(AgentType::Codex);
-    let compacted = MovePlan::FreshWithHandoff {
-        why: HandoffReason::Compacted,
-    };
-    for (last, to, on, plan) in [
-        (None, &other, None, &compacted),
-        (Some("me@example.com"), &other, Some("you@example.com"), &compacted),
-        // Two sources of one account.
-        (Some("me@example.com"), &other, Some("me@example.com"), &MovePlan::ResumeInGroup),
-        // Nobody saw where it went, and it stays.
-        (None, &own, Some("me@example.com"), &MovePlan::ResumeInGroup),
+    for (session, on, config, plan) in [
+        ("openai", None, "", &goes),
+        ("relay", Some("relay"), "", &goes),
+        ("openai", Some("relay"), "", &wont),
+        (one, Some("relay"), "", &wont),
+        // With a login of their own they are one like any other.
+        (one, None, "", &goes),
+        (one, None, defined.as_str(), &wont),
+        (one, None, "not = [toml", &wont),
+        ("relay", None, "", &wont),
     ] {
-        let h = Harness::new().await;
-        let (conv, dir) = h.codex_shared(None).await;
-        append(
-            &rollout(&dir, "09-00-00", ROOT),
-            "{\"type\":\"compacted\",\"payload\":{\"message\":\"\"}}\n",
-        );
-        h.runtime.set(|state| {
-            state.views.get_mut(to).unwrap().route = on.map(login);
-        });
-        if let Some(last) = last {
-            let last = login(last);
-            conversation_source_service::set_last_route(&h.db.conn, conv, Some(&last))
-                .await
-                .unwrap();
-        }
-        assert_eq!(&h.plan(conv, to).await, plan, "{last:?} to {to} on {on:?}");
+        let planned = codex_plan(session, (&login, None), (&own, on), config).await;
+        assert_eq!(&planned, plan, "{session} to its own on {on:?}");
     }
 }
 
@@ -822,45 +794,177 @@ async fn back_in_a_folder_the_conversation_goes_on_in_the_session_it_left_there(
     assert_eq!(external_id.as_deref(), Some("fresh-session"));
 }
 
-/// One folder, and yet each provider has threads of its own.
+/// A session that goes on under the other source, which then can't read it.
+async fn refused_there(h: &Harness, conv: i32, there: &AgentInstanceId, new: &str) {
+    let done = h.move_to(conv, there, by_the_rules(Some("go on"))).await;
+    assert_eq!(done.unwrap(), outcome(MoveMethod::ResumeInGroup, false));
+    h.runtime.set(|state| state.new_session_id = new.to_owned());
+    let over = start_over(&h.db.conn, &h.runtime, conv, refused()).await;
+    assert_eq!(over.unwrap(), Some(outcome(MoveMethod::FreshWithHandoff, true)));
+    assert!(matches!(h.send(conv, "go on").await, HandoffSend::Committed(_)));
+}
+
+/// It isn't tried again, and neither is left with the few words the other one began
+/// with: each goes on in the session it has.
 #[tokio::test]
-async fn codex_goes_back_to_the_thread_it_left_with_a_provider() {
-    let thread = "019a0000-0000-7000-8000-0000000000c1";
-    let provider = "codeg-0a1b2c3d4e";
+async fn where_a_session_was_refused_each_keeps_its_own() {
+    for kind in [AgentType::Codex, AgentType::ClaudeCode] {
+        let h = Harness::new().await;
+        let (conv, session, new) = match kind {
+            AgentType::Codex => {
+                let new = "019a0000-0000-7000-8000-0000000000c1";
+                let (conv, dir) = h.codex_shared(None).await;
+                write(
+                    &rollout(&dir, "10-00-00", new),
+                    &meta(serde_json::json!({"id": new, "model_provider": "openai"})),
+                );
+                (conv, ROOT, new)
+            }
+            _ => {
+                let new = "refused-into";
+                let (conv, dir) = h.claude_shared().await;
+                write(&claude_file(&dir, new), &claude_line(new, "go on"));
+                (conv, CLAUDE_ID, new)
+            }
+        };
+        let (here, there) = (AgentInstanceId::default_for(kind), work(kind));
+        h.runtime.set(|state| state.saved_end = Some(ItemId::new("a1")));
+        refused_there(&h, conv, &there, new).await;
+
+        for (n, (to, session, why)) in [
+            (&here, session, HandoffReason::HoldsLess),
+            (&there, new, HandoffReason::Refused),
+            (&here, session, HandoffReason::HoldsLess),
+            (&there, new, HandoffReason::Refused),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let last = format!("s{}:it:thread:a1", n + 2);
+            h.runtime.set(|state| {
+                state.items.push(assistant(&last, &format!("answer {n}")));
+                state.saved_end = Some(ItemId::new(last.as_str()));
+            });
+            let back = MovePlan::ResumeWithHandoff { why };
+            assert_eq!(h.plan(conv, to).await, back, "{kind} {n}");
+            h.move_to(conv, to, by_the_rules(Some("go on"))).await.unwrap();
+            let row = h.conv(conv).await;
+            assert_eq!(row.external_id.as_deref(), Some(session), "{kind} {n}");
+            let (told, _) = h.sent();
+            assert_eq!(told.matches("Assistant: answer").count(), 1, "{told}");
+            assert!(told.contains(&format!("answer {n}")), "{told}");
+        }
+    }
+}
+
+/// Among several: what one of them couldn't read, another may.
+#[tokio::test]
+async fn only_the_source_that_refused_a_session_is_kept_from_it() {
     let h = Harness::new().await;
-    let (conv, dir) = h.codex_shared(Some(provider)).await;
-    let (login, key) = (
-        AgentInstanceId::default_for(AgentType::Codex),
-        work(AgentType::Codex),
+    let kind = AgentType::ClaudeCode;
+    let (conv, dir) = h.claude_shared().await;
+    let (here, picky) = (AgentInstanceId::default_for(kind), work(kind));
+    let (second, third) = (
+        AgentInstanceId::new(kind, "second").unwrap(),
+        AgentInstanceId::new(kind, "third").unwrap(),
+    );
+    for id in [&second, &third] {
+        h.instance(id, CLAUDE_CONFIG_DIR, &dir);
+    }
+    write(&claude_file(&dir, "short"), &claude_line("short", "go on"));
+    h.runtime.set(|state| state.saved_end = Some(ItemId::new("a1")));
+    h.move_to(conv, &second, by_hand()).await.unwrap();
+    refused_there(&h, conv, &picky, "short").await;
+
+    // Both had the session that has the rest; the third is as good as any.
+    let why = HandoffReason::HoldsLess;
+    let back = MovePlan::ResumeWithHandoff { why };
+    assert_eq!(h.plan(conv, &here).await, back);
+    assert_eq!(h.plan(conv, &second).await, back);
+    assert_eq!(h.plan(conv, &third).await, MovePlan::ResumeInGroup);
+
+    // Whoever goes on in that one takes it from there.
+    h.move_to(conv, &here, by_the_rules(Some("go on"))).await.unwrap();
+    assert_eq!(h.conv(conv).await.external_id.as_deref(), Some(CLAUDE_ID));
+    for id in [&second, &third] {
+        h.move_to(conv, id, by_hand()).await.unwrap();
+        assert_eq!(h.last_move(conv).await.0, "resume_in_group", "{id}");
+    }
+    let why = HandoffReason::Refused;
+    assert_eq!(h.plan(conv, &picky).await, MovePlan::ResumeWithHandoff { why });
+
+    // Another conversation has nothing to do with it.
+    let other = h.conversation(kind, Some("another")).await;
+    write(&claude_file(&dir, "another"), &claude_line("another", "hi"));
+    assert_eq!(h.plan(other, &picky).await, MovePlan::ResumeInGroup);
+}
+
+/// Another agent had it in between: what it is told of there says nothing of the session
+/// it had on this one that has all of it.
+#[tokio::test]
+async fn by_way_of_another_agent_the_whole_session_is_found_too() {
+    let h = Harness::new().await;
+    let (conv, dir) = h.claude_shared().await;
+    let (here, there) = (
+        AgentInstanceId::default_for(AgentType::ClaudeCode),
+        work(AgentType::ClaudeCode),
+    );
+    let gemini = AgentInstanceId::default_for(AgentType::Gemini);
+    h.instance(&gemini, home_var(AgentType::Gemini), &h.dir("gemini"));
+    write(&claude_file(&dir, "short"), &claude_line("short", "go on"));
+    h.runtime.set(|state| state.saved_end = Some(ItemId::new("a1")));
+    refused_there(&h, conv, &there, "short").await;
+    h.runtime.set(|state| state.new_session_id = "g-1".to_owned());
+    h.move_to(conv, &gemini, by_hand()).await.unwrap();
+    assert!(matches!(h.send(conv, "go on").await, HandoffSend::Committed(_)));
+
+    for (to, session, segment) in [(&here, CLAUDE_ID, "s4"), (&there, "short", "s5")] {
+        h.move_to(conv, to, by_hand()).await.unwrap();
+        assert_eq!(h.opened().last(), Some(&returned(session, segment)), "{to}");
+        // Taken back: it is with the other agent still.
+        h.move_to(conv, &gemini, by_hand()).await.unwrap();
+    }
+}
+
+/// Of an agent that doesn't go back to sessions: it is told the latest without trying
+/// again, and the other one stays in the session there is.
+#[tokio::test]
+async fn an_agent_that_never_goes_back_is_not_tried_again() {
+    let h = Harness::new().await;
+    let kind = AgentType::Gemini;
+    let (here, there) = (AgentInstanceId::default_for(kind), work(kind));
+    let dir = h.dir("gemini");
+    h.instance(&here, home_var(kind), &dir);
+    h.instance(&there, home_var(kind), &dir);
+    let conv = h.conversation(kind, Some("s-1")).await;
+    refused_there(&h, conv, &there, "s-2").await;
+
+    assert_eq!(h.plan(conv, &here).await, MovePlan::ResumeInGroup);
+    h.move_to(conv, &here, by_hand()).await.unwrap();
+    assert_eq!(h.conv(conv).await.external_id.as_deref(), Some("s-2"));
+    let why = HandoffReason::Refused;
+    assert_eq!(h.plan(conv, &there).await, MovePlan::FreshWithHandoff { why });
+}
+
+/// From before a session went on under every provider: what was cut short then goes on
+/// in the one that has all of it.
+#[tokio::test]
+async fn a_session_that_was_left_for_a_shorter_one_is_gone_back_to() {
+    let h = Harness::new().await;
+    let (conv, dir) = h.claude_shared().await;
+    let (here, there) = (
+        AgentInstanceId::default_for(AgentType::ClaudeCode),
+        work(AgentType::ClaudeCode),
     );
     h.runtime.set(|state| {
         state.saved_end = Some(ItemId::new("a1"));
-        state.new_session_id = thread.to_owned();
+        state.reopen_error = Some(doesnt_open());
+        state.new_session_id = "short".to_owned();
     });
-    let done = h.move_to(conv, &key, by_the_rules(Some("go on"))).await;
-    assert_eq!(done.unwrap(), outcome(MoveMethod::FreshWithHandoff, false));
-    let saved = serde_json::json!({"id": thread, "model_provider": provider});
-    write(&rollout(&dir, "10-00-00", thread), &meta(saved));
-
-    let why = HandoffReason::ProviderMismatch;
-    for (n, (to, session)) in [(&login, ROOT), (&key, thread), (&login, ROOT)]
-        .into_iter()
-        .enumerate()
-    {
-        let last = format!("s{}:codex:thread:a1", n + 1);
-        h.runtime.set(|state| {
-            state.items.push(assistant(&last, &format!("answer {n}")));
-            state.saved_end = Some(ItemId::new(last.as_str()));
-        });
-        let back = MovePlan::ResumeWithHandoff { why };
-        assert_eq!(h.plan(conv, to).await, back, "{n}");
-        h.move_to(conv, to, by_the_rules(Some("go on"))).await.unwrap();
-        let row = h.conv(conv).await;
-        assert_eq!(row.external_id.as_deref(), Some(session), "{n}");
-        let (told, _) = h.sent();
-        assert_eq!(told.matches("Assistant: answer").count(), 1, "{told}");
-        assert!(told.contains(&format!("answer {n}")), "{told}");
-    }
+    h.move_to(conv, &there, by_the_rules(Some("go on"))).await.unwrap();
+    write(&claude_file(&dir, "short"), &claude_line("short", "go on"));
+    let why = HandoffReason::HoldsLess;
+    assert_eq!(h.plan(conv, &here).await, MovePlan::ResumeWithHandoff { why });
 }
 
 /// The provider in the agent's own settings is changed, and then changed back.
@@ -894,11 +998,10 @@ async fn codex_goes_back_when_its_own_settings_do() {
     }
 }
 
-/// A tool that swaps the agent's own settings keeps the provider's id, and they say
-/// where it is now: where the session's last turn went is on the row that left it.
+/// A tool that swaps the agent's own settings keeps the provider's id: what they led
+/// to when a session was refused tells whether it would be again.
 #[tokio::test]
-async fn codex_goes_back_only_where_the_threads_last_turn_went() {
-    let thread = "019a0000-0000-7000-8000-0000000000c1";
+async fn swapped_settings_are_another_source() {
     let own = AgentInstanceId::default_for(AgentType::Codex);
     let at = |address: &str| LastRoute {
         base_url: Some(format!("https://{address}.example/v1")),
@@ -909,15 +1012,17 @@ async fn codex_goes_back_only_where_the_threads_last_turn_went() {
     let (conv, dir) = h.codex_shared(None).await;
     let of_custom = |id: &str| meta(serde_json::json!({"id": id, "model_provider": "custom"}));
     write(&rollout(&dir, "09-00-00", ROOT), &of_custom(ROOT));
-    let leads_to = |route: LastRoute| {
+    let short = "019a0000-0000-7000-8000-0000000000c1";
+    write(&rollout(&dir, "10-00-00", short), &of_custom(short));
+    let leads_to = |address: &str| {
         h.runtime.set(|state| {
             let view = state.views.get_mut(&own).unwrap();
             view.provider = Some("custom".to_owned());
-            view.route = Some(route);
+            view.route = Some(at(address));
         });
     };
-    let last_turn = |route: LastRoute| {
-        let conn = h.db.conn.clone();
+    let last_turn = |address: &str| {
+        let (conn, route) = (h.db.conn.clone(), at(address));
         async move {
             conversation_source_service::set_last_route(&conn, conv, Some(&route))
                 .await
@@ -926,30 +1031,26 @@ async fn codex_goes_back_only_where_the_threads_last_turn_went() {
     };
     h.runtime.set(|state| {
         state.saved_end = Some(ItemId::new("a1"));
-        state.new_session_id = thread.to_owned();
+        state.new_session_id = short.to_owned();
     });
-    last_turn(at("one")).await;
-    leads_to(at("two"));
+    last_turn("one").await;
+    leads_to("two");
     let changed = MoveOpts {
         reason: MoveReason::SourceChanged,
         ..by_the_rules(Some("go on"))
     };
     let done = h.move_to(conv, &own, changed).await;
-    assert_eq!(done.unwrap(), outcome(MoveMethod::FreshWithHandoff, false));
-    let row = h.rows(conv).await.remove(0);
-    assert_eq!(record::left_route(&row), Some(at("one")));
-    write(&rollout(&dir, "10-00-00", thread), &of_custom(thread));
-    last_turn(at("two")).await;
+    assert_eq!(done.unwrap(), outcome(MoveMethod::ResumeInGroup, false));
+    last_turn("two").await;
+    let over = start_over(&h.db.conn, &h.runtime, conv, refused()).await;
+    assert!(over.unwrap().is_some());
+    assert!(matches!(h.send(conv, "go on").await, HandoffSend::Committed(_)));
+    last_turn("two").await;
 
-    let why = HandoffReason::ProviderMismatch;
-    for (address, plan) in [
-        ("two", MovePlan::ResumeInGroup),
-        ("three", MovePlan::FreshWithHandoff { why }),
-        ("one", MovePlan::ResumeWithHandoff { why }),
-    ] {
-        leads_to(at(address));
-        assert_eq!(h.plan(conv, &own).await, plan, "{address}");
-    }
+    assert_eq!(h.plan(conv, &own).await, MovePlan::ResumeInGroup);
+    leads_to("one");
+    let why = HandoffReason::HoldsLess;
+    assert_eq!(h.plan(conv, &own).await, MovePlan::ResumeWithHandoff { why });
 }
 
 /// The latest that goes on, and never one that was refused.
@@ -1130,8 +1231,8 @@ async fn a_new_session_is_told_the_latest_and_where_the_rest_is() {
 #[tokio::test]
 async fn a_session_that_waits_on_what_is_out_of_date_is_replaced() {
     let h = Harness::new().await;
-    let (conv, _) = h.codex_shared(Some("codeg-provider-8")).await;
-    let target = work(AgentType::Codex);
+    let (conv, _, _) = h.claude().await;
+    let target = work(AgentType::ClaudeCode);
     let waits = h.move_to(conv, &target, by_hand()).await.unwrap();
     assert_eq!(waits, outcome(MoveMethod::FreshWithHandoff, true));
     let opts = MoveOpts {
@@ -1839,60 +1940,6 @@ async fn to_the_source_it_is_on_the_session_is_opened_again() {
         .unwrap();
     let shown = last_boundary(&h.db.conn, conv, MoveStatus::Committed).await.unwrap();
     assert_eq!(shown.map(|shown| shown.reason), Some(MoveReason::SourceChanged));
-}
-
-/// A tool that swaps the agent's own settings keeps the provider's id: where
-/// the last turn went tells.
-#[tokio::test]
-async fn a_codex_thread_goes_on_only_where_its_last_turn_went() {
-    let own = AgentInstanceId::default_for(AgentType::Codex);
-    let at = |address: Option<&str>, credential: &str| LastRoute {
-        base_url: address.map(str::to_owned),
-        credential: Some(credential.to_owned()),
-        ..LastRoute::default()
-    };
-    let there = at(Some("https://one.example/v1"), "key-1");
-    let changed = MovePlan::FreshWithHandoff {
-        why: HandoffReason::ProviderMismatch,
-    };
-    let compacted = MovePlan::FreshWithHandoff {
-        why: HandoffReason::Compacted,
-    };
-    for (now, plan) in [
-        (there.clone(), MovePlan::ResumeInGroup),
-        (at(Some("https://two.example/v1"), "key-1"), changed.clone()),
-        (at(None, "key-1"), changed),
-        // Another key's holder can't read the summary.
-        (at(Some("https://one.example/v1"), "key-2"), compacted),
-    ] {
-        let h = Harness::new().await;
-        let (conv, a) = h.codex_shared(None).await;
-        let config = "[model_providers.custom]\nbase_url = \"https://two.example/v1\"\n";
-        write(&a.join("config.toml"), config);
-        write(
-            &rollout(&a, "09-00-00", ROOT),
-            &meta(serde_json::json!({"id": ROOT, "model_provider": "custom"})),
-        );
-        append(
-            &rollout(&a, "09-00-00", ROOT),
-            "{\"type\":\"compacted\",\"payload\":{\"message\":\"\"}}\n",
-        );
-        h.runtime.set(|state| {
-            let view = state.views.get_mut(&own).unwrap();
-            view.provider = Some("custom".to_owned());
-            view.route = Some(now.clone());
-        });
-        conversation_source_service::set_last_route(&h.db.conn, conv, Some(&there))
-            .await
-            .unwrap();
-        assert_eq!(h.plan(conv, &own).await, plan, "{now:?}");
-        if plan != MovePlan::ResumeInGroup {
-            let reopen = MoveOpts::new(MoveReason::Reopened);
-            h.move_to(conv, &own, reopen).await.unwrap();
-            let row = h.rows(conv).await.pop().unwrap();
-            assert_eq!(row.reason, "history_refused");
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------

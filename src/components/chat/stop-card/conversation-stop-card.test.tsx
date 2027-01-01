@@ -14,6 +14,7 @@ import type {
   ConversationStop,
   KindSources,
   OutReason,
+  SignInFlow,
   StopAnswered,
   StopOffer,
   SwitchOption,
@@ -42,6 +43,7 @@ const h = vi.hoisted(() => ({
   pick: vi.fn<() => Promise<AgentPicked>>(),
   takeBack: vi.fn(),
   askMode: vi.fn(),
+  signIn: (() => {}) as (flow: SignInFlow) => void,
 }))
 
 vi.mock("sonner", () => ({ toast: h.toast }))
@@ -49,6 +51,15 @@ vi.mock("@/lib/api/conversation-stop", () => ({
   getConversationStop: async () => h.stop,
   listConversationStops: async () => [],
   answerStop: h.answer,
+}))
+vi.mock("@/lib/api/agent-auth", () => ({
+  subscribeAgentSignIn: (cb: (flow: SignInFlow) => void) => {
+    h.signIn = cb
+    return () => {}
+  },
+}))
+vi.mock("@/lib/api/agent-readiness", () => ({
+  listAgentReadiness: async () => [],
 }))
 vi.mock("@/lib/api/conversation-source", () => ({
   getSwitchOptions: async () => h.options,
@@ -351,6 +362,21 @@ describe("putting the source right from the card", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(
       "The browser didn't open"
     )
+  })
+
+  it("goes on from here once a sign-in is done whose window was closed", async () => {
+    h.stop = stopOf({ reason: "signed_out" })
+    await show()
+    act(() => h.signIn({ instance: "codex@home", phase: "succeeded" }))
+    expect(screen.queryByRole("button", { name: "Continue" })).toBeNull()
+    act(() => h.signIn({ instance: "codex@work", phase: "succeeded" }))
+    // Nothing is sent again by itself.
+    expect(h.answer).not.toHaveBeenCalled()
+    await press("Continue")
+    expect(h.answer.mock.calls[0]?.[0]).toMatchObject({
+      attemptId: "a1",
+      action: { type: "retry" },
+    })
   })
 
   it("goes on with one just added, on the model it has for that", async () => {

@@ -1,8 +1,8 @@
 //! Reading what an agent saved of a session.
 
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use codeg_history::parsers::{build_agent_parser, AgentParser};
@@ -29,6 +29,30 @@ pub(super) fn open_decoded(path: &Path) -> io::Result<Box<dyn BufRead>> {
 pub(super) fn read_lines(path: &Path, limit: usize) -> io::Result<Vec<String>> {
     let lines = open_decoded(path)?.lines().map_while(Result::ok);
     Ok(lines.take(limit).collect())
+}
+
+/// Every regular file under `dir`, however deep, in order (links aren't
+/// followed); nothing when it doesn't exist.
+pub(super) fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                pending.push(entry.path());
+            } else if kind.is_file() {
+                found.push(entry.path());
+            }
+        }
+    }
+    found.sort();
+    found
 }
 
 /// The items of `events` after the one with the id `after`, in whatever segment

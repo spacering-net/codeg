@@ -165,6 +165,14 @@ pub enum SessionTarget {
         session_id: String,
         store: Option<PathBuf>,
     },
+    /// [`Self::Resume`] of one whose files were just copied to where the agent
+    /// keeps its sessions; it goes on from `ancestors`
+    /// ([`AgentDriver::learn_sessions`]).
+    Copied {
+        session_id: String,
+        store: Option<PathBuf>,
+        ancestors: Vec<String>,
+    },
 }
 
 impl SessionTarget {
@@ -946,6 +954,15 @@ impl<'a> Host<'a> {
             one_shot: self.one_shot.clone(),
             suggest_prompts: self.state.read().await.wants_prompt_suggestions,
         };
+        if let SessionTarget::Copied { ancestors, .. } = &target {
+            let learning = driver.learn_sessions(fence, ancestors, &open);
+            during(shell, &self.state, self.live.as_ref(), learning)
+                .await?
+                .map_err(|source| HostError::Driver {
+                    op: "learn_sessions",
+                    source,
+                })?;
+        }
         let mut opens_new = target == SessionTarget::New;
         let may_be_empty = restarting.unwrap_or(never_prompted);
         let fresh = (may_be_empty && !opens_new).then(|| open.clone());
@@ -955,9 +972,9 @@ impl<'a> Host<'a> {
         }
         let mut store = match &target {
             SessionTarget::New => None,
-            SessionTarget::Load { store, .. } | SessionTarget::Resume { store, .. } => {
-                store.clone()
-            }
+            SessionTarget::Load { store, .. }
+            | SessionTarget::Resume { store, .. }
+            | SessionTarget::Copied { store, .. } => store.clone(),
         };
         let opening = match target {
             SessionTarget::New => driver.new_session(fence, open),
@@ -969,7 +986,10 @@ impl<'a> Host<'a> {
                     open,
                 },
             ),
-            SessionTarget::Resume { session_id, store } => driver.resume_session(
+            SessionTarget::Resume { session_id, store }
+            | SessionTarget::Copied {
+                session_id, store, ..
+            } => driver.resume_session(
                 fence,
                 ResumeSession {
                     session_id,
@@ -1062,9 +1082,9 @@ impl<'a> Host<'a> {
         };
         let session_id = match target {
             SessionTarget::New => None,
-            SessionTarget::Load { session_id, .. } | SessionTarget::Resume { session_id, .. } => {
-                Some(session_id.clone())
-            }
+            SessionTarget::Load { session_id, .. }
+            | SessionTarget::Resume { session_id, .. }
+            | SessionTarget::Copied { session_id, .. } => Some(session_id.clone()),
         };
         let reading = async {
             let at = history_at(&self.state, &self.launch, session_id).await;

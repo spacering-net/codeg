@@ -6,11 +6,14 @@
 //! `src/lib/api/sources.ts`. Every change to a kind's sources, or to how they
 //! are picked, is announced (`sources::announce`).
 //!
-//! A login is added in two steps. [`source_add_login_core`] makes a row that
-//! is in no list yet, and the sign-in calls (`commands::agent_auth`) run on
-//! its id. Once it is signed in ([`signed_in`]) it is a source like any
-//! other; a sign-in given up leaves nothing ([`source_add_cancel_core`]; for
-//! one nobody finished, the next login in its folder, or [`install`]).
+//! A login is added and signed in to in one go ([`source_sign_in_core`]): it
+//! gets a row that is in no list yet ([`place_login`]), and the
+//! sign-in runs on its id. Once it is signed in ([`signed_in`]) it is a source
+//! like any other. From the row's first moment the sign-in service answers for
+//! it: one that is cancelled or not finished in time leaves nothing
+//! ([`given_up`]), whatever became of the page, nor does one a restart cut off
+//! ([`install`]). Whoever adds a login where one is being signed in to gets
+//! that sign-in.
 //!
 //! Any source can be removed, the last one too, and removing one is never
 //! refused because of what uses it. At once it is out of every list, and what
@@ -25,14 +28,16 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use codeg_protocol::agent::{
-    AccountMode, AgentInstanceId, BackgroundRule, FoundWhich, KindSources, OwnSettings,
-    PickOutcome, RemoveImpact, ResolvedLaunch, SourcePolicy, SourceSummary, SourceType,
+    AccountMode, AgentInstanceId, BackgroundRule, FolderTaken, FoundWhich, KindSources,
+    PickOutcome, RemoveImpact, ResolvedLaunch, SignInFlow, SignInInteraction, SourcePolicy,
+    SourceSummary, SourceType,
 };
 use sea_orm::{
     ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, EntityTrait, PaginatorTrait,
     QueryFilter,
 };
 use serde::{Deserialize, Deserializer, Serialize};
+use tokio::sync::{Mutex, MutexGuard};
 use tokio::task::JoinHandle;
 
 use crate::acp::codex_catalog_refresh::{self, Kick};
@@ -40,7 +45,8 @@ use crate::acp::delegation;
 use crate::acp::manager::ConnectionManager;
 use crate::acp::provider_binding::binding_protocols;
 use crate::agent_auth::service::launch_to_sign_out;
-use crate::agent_auth::{sign_out, SignInService};
+use crate::agent_auth::hooks::StillGivenUp;
+use crate::agent_auth::{sign_out, ClientOrigin, SignInService};
 use crate::agents::catalog;
 use crate::agents::{history_group, shadow_home};
 use crate::app_error::AppCommandError;
@@ -58,7 +64,7 @@ use crate::source_conversion::drop_note;
 use crate::source_conversion::{self, UpgradeNote};
 use crate::sources::built_in::{self, BuiltInProvider};
 use crate::sources::mask::{mask_env, unmask_env};
-use crate::sources::own::{OwnEndpoint, ShellKeyAdds};
+use crate::sources::own::{OwnEndpoint, Room, ShellKeyAdds};
 use crate::sources::terminal::{self, TerminalChange};
 use crate::sources::{announce, list, own, picker};
 use crate::web::event_bridge::EventEmitter;
@@ -360,7 +366,8 @@ async fn kinds_login<C: ConnectionTrait>(
     kind: AgentType,
 ) -> Result<Option<agent_instance::Model>, AppCommandError> {
     let own = kind.as_wire();
-    let rows = agent_instance_service::list_rows(conn, Some(kind), false)
+    // One that is being signed in to as well.
+    let rows = agent_instance_service::added_rows(conn, Some(kind), false)
         .await
         .map_err(command_error)?;
     Ok(rows.into_iter().find(|row| {
@@ -397,10 +404,11 @@ pub struct AddLoginInput {
     pub env: BTreeMap<String, String>,
 }
 
-/// `source_add_login`'s answer: what to sign in to.
+/// `source_add_login`'s answer: what is signed in to, and how that stands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AddedLogin {
     pub id: AgentInstanceId,
+    pub flow: SignInFlow,
 }
 
 /// What an id is made from for a login without a name.
@@ -414,18 +422,14 @@ enum Place {
     Beside(AccountMode),
 }
 
-/// Another login of a kind whose own settings hold `own`, and maybe a login
-/// they don't use. It never replaces one that is there; `None`: there is no
-/// room for it.
-fn place_of_login(own: &OwnSettings, login_beside: bool, modes: &[AccountMode]) -> Option<Place> {
-    match own {
-        OwnSettings::Nothing => Some(Place::Own),
-        _ if !modes.is_empty() => Some(Place::Beside(usual_mode(modes))),
-        // The kind keeps one login, in its own folder, and there is only a
-        // key yet.
-        OwnSettings::Key { .. } if !login_beside => Some(Place::Beside(AccountMode::SameFolder)),
-        OwnSettings::Key { .. } | OwnSettings::Login { .. } => None,
-        _ => Some(Place::Own),
+/// The kind's own folder where that has `room`, else one of its own. `None`:
+/// the kind keeps one login, and it has one.
+fn place_of_login(room: &Result<Room, FolderTaken>, modes: &[AccountMode]) -> Option<Place> {
+    match room {
+        Ok(Room::Own) => Some(Place::Own),
+        Ok(Room::Beside) => Some(Place::Beside(AccountMode::SameFolder)),
+        Err(_) if modes.is_empty() => None,
+        Err(_) => Some(Place::Beside(usual_mode(modes))),
     }
 }
 
@@ -438,15 +442,38 @@ fn usual_mode(modes: &[AccountMode]) -> AccountMode {
     }
 }
 
-/// Make room for a login; the sign-in calls take it from there (see the
-/// module docs). Nothing is announced: nothing is in a list yet.
-#[codeg_macros::boxed_async]
-pub async fn source_add_login_core(
+/// Two logins added at once could end up in one folder: from the last look at
+/// what is there to the row that is made of it.
+static PLACING: Mutex<()> = Mutex::const_new(());
+
+/// Nothing is added, begun at or dropped until the answer is.
+pub(super) async fn placing() -> MutexGuard<'static, ()> {
+    PLACING.lock().await
+}
+
+/// Make room for a login. Nothing is started, and nothing announced: nothing
+/// is in a list yet. The answer may be a sign-in that goes on there already,
+/// or a source whose login is gone.
+#[cfg(test)]
+async fn source_add_login_core(
     db: &AppDatabase,
     sign_in: &SignInService,
     data_dir: &Path,
     input: AddLoginInput,
-) -> Result<AddedLogin, AppCommandError> {
+) -> Result<AgentInstanceId, AppCommandError> {
+    let (id, _placed) = place_login(db, sign_in, data_dir, input).await?;
+    Ok(id)
+}
+
+/// What to sign in to for `input`. A row made for it is somebody's only once
+/// its sign-in goes on: until then no other login is placed.
+#[codeg_macros::boxed_async]
+async fn place_login(
+    db: &AppDatabase,
+    sign_in: &SignInService,
+    data_dir: &Path,
+    input: AddLoginInput,
+) -> Result<(AgentInstanceId, MutexGuard<'static, ()>), AppCommandError> {
     let kind = input.kind;
     if catalog::record(kind).is_none_or(|record| record.sign_in.is_empty()) {
         return Err(AppCommandError::invalid_input(format!(
@@ -457,34 +484,84 @@ pub async fn source_add_login_core(
     let one_login = || {
         AppCommandError::invalid_input(format!("{kind} keeps one login, and it has one already"))
     };
-    let said = input
+    let mut said = input
         .account_mode
         .or_else(|| input.share_with.as_ref().map(|_| AccountMode::ShareHistory));
-    let mode = match said {
-        Some(mode) if modes.contains(&mode) => mode,
-        Some(_) => {
-            return Err(AppCommandError::invalid_input(format!(
-                "a login of {kind} can't be kept that way here"
-            )))
+    let mut home_dir = input.home_dir;
+    // The agent's own folder, written out: without a variable that names it,
+    // or it would be another environment for the agent than the user's.
+    let is_own = match &home_dir {
+        Some(dir) if said != Some(AccountMode::ShareHistory) => {
+            homes::is_own_folder(db, data_dir, kind, dir).await?
         }
-        None if input.home_dir.is_some() || !input.env.is_empty() => {
-            if modes.is_empty() {
-                return Err(one_login());
+        _ => false,
+    };
+    if is_own {
+        home_dir = None;
+        said = Some(AccountMode::SameFolder);
+    }
+    // In the folder of another source its login would be replaced.
+    let shares_other = input.share_with.as_ref().is_some_and(|other| !other.is_default());
+    if said == Some(AccountMode::SameFolder) && (shares_other || home_dir.is_some()) {
+        return Err(AppCommandError::invalid_input(format!(
+            "a login of {kind} goes into the agent's own folder or into another, not both"
+        )));
+    }
+    let anywhere = said.is_none() && home_dir.is_none() && input.env.is_empty();
+    // Asked for the CLI's own word, this can take a while.
+    let room = match anywhere || said == Some(AccountMode::SameFolder) {
+        true => Some(own::room_now(db, data_dir, kind).await),
+        false => None,
+    };
+
+    let placing = PLACING.lock().await;
+    let going_on = match room {
+        Some(_) => signing_in_to_own(db, sign_in, data_dir, kind).await?,
+        None => None,
+    };
+    // Another login may have come in while this one waited.
+    let room = match room {
+        Some(Ok(_)) => Some(own::room_known(db, data_dir, kind).await),
+        room => room,
+    };
+    let mode = match (said, room) {
+        (Some(AccountMode::SameFolder), Some(room)) => {
+            if let Some(id) = going_on {
+                return Ok((id, placing));
             }
-            usual_mode(&modes)
+            match room {
+                Ok(Room::Own) => return Ok((AgentInstanceId::default_for(kind), placing)),
+                Ok(Room::Beside) => AccountMode::SameFolder,
+                Err(_) if modes.is_empty() => return Err(one_login()),
+                Err(_) => {
+                    let message = format!("the folder of {kind} has a login or a key already");
+                    return Err(AppCommandError::already_exists(message)
+                        .with_i18n("SourceSettings.errors.defaultTaken", BTreeMap::new()));
+                }
+            }
         }
-        None => {
-            let there = own::read(db, data_dir, kind).await;
-            match place_of_login(&there.settings, there.login_beside.is_some(), &modes) {
+        (None, Some(room)) => {
+            let room = match going_on {
+                Some(id) if modes.is_empty() => return Ok((id, placing)),
+                Some(_) => Err(FolderTaken::SigningIn),
+                None => room,
+            };
+            match place_of_login(&room, &modes) {
                 Some(Place::Own) => {
-                    return Ok(AddedLogin {
-                        id: AgentInstanceId::default_for(kind),
-                    })
+                    return Ok((AgentInstanceId::default_for(kind), placing))
                 }
                 Some(Place::Beside(mode)) => mode,
                 None => return Err(one_login()),
             }
         }
+        (Some(mode), _) if modes.contains(&mode) => mode,
+        (Some(_), _) => {
+            return Err(AppCommandError::invalid_input(format!(
+                "a login of {kind} can't be kept that way here"
+            )))
+        }
+        (None, None) if modes.is_empty() => return Err(one_login()),
+        (None, None) => usual_mode(&modes),
     };
     let name = input.name.unwrap_or_default();
     let base = wish(&name, LOGIN).to_owned();
@@ -492,27 +569,131 @@ pub async fn source_add_login_core(
         name,
         pending: true,
         account_mode: mode,
-        home_dir: input.home_dir,
+        home_dir,
         share_with: input.share_with,
         env: unmask_env(&input.env, &BTreeMap::new())?,
         ..NewInstance::login(kind, "")
     };
     if let Some(dir) = &new.home_dir {
-        give_up_unfinished_in(db, sign_in, data_dir, kind, dir).await?;
-        // Signing in there would replace the login that is in it.
-        if let Some(other) = homes::holder_of(db, data_dir, kind, dir).await? {
+        if let Some(id) = signing_in_in(db, sign_in, data_dir, kind, dir).await? {
+            return Ok((id, placing));
+        }
+        // Signing in there would replace the login that is in it, or lie
+        // beside another agent's under the same name.
+        if let Some(holder) = homes::holder_of(db, data_dir, kind, dir).await? {
+            let params = BTreeMap::from([("owner".to_owned(), holder.clone())]);
             return Err(AppCommandError::already_exists(format!(
-                "{dir} is already the home of {other}"
-            )));
+                "{dir} is already the folder of {holder}"
+            ))
+            .with_i18n("SourceSettings.errors.folderInUse", params));
         }
     }
     let txn = begin_write(&db.conn).await.map_err(db_error)?;
-    if mode == AccountMode::SameFolder && kinds_login(&txn, kind).await?.is_some() {
-        return Err(one_login());
+    if mode == AccountMode::SameFolder {
+        if let Some(there) = kinds_login(&txn, kind).await? {
+            // Whether that login is still there nobody can tell for a kind
+            // that keeps one; for any other it is gone, and comes back.
+            if modes.is_empty() {
+                return Err(one_login());
+            }
+            let id = agent_instance_service::id_of(&there).map_err(command_error)?;
+            return Ok((id, placing));
+        }
     }
     let id = store_in(&txn, data_dir, &base, true, new).await?;
     txn.commit().await.map_err(db_error)?;
-    Ok(AddedLogin { id })
+    Ok((id, placing))
+}
+
+/// Add a login and sign it in, or join the sign-in that goes on where it would
+/// be. The kind's list shows it from now on (`KindSources::signing_in`).
+#[codeg_macros::boxed_async]
+pub async fn source_sign_in_core(
+    db: &AppDatabase,
+    sign_in: &SignInService,
+    data_dir: &Path,
+    emitter: &EventEmitter,
+    input: AddLoginInput,
+    interaction: Option<SignInInteraction>,
+    origin: ClientOrigin,
+) -> Result<AddedLogin, AppCommandError> {
+    let (db, sign_in, emitter) = (handle(db), sign_in.clone(), emitter.clone());
+    let data_dir = data_dir.to_path_buf();
+    // Whoever asked may be gone before it is under way: a row nobody signs in to
+    // would stay.
+    let begun = tokio::spawn(async move {
+        let (id, placed) = place_login(&db, &sign_in, &data_dir, input).await?;
+        let flow = match sign_in.start(id.clone(), interaction, origin).await {
+            Ok(flow) => flow,
+            Err(error) => {
+                drop_unfinished(&db, &data_dir, &id).await?;
+                return Err(super::agent_auth::command_error(error));
+            }
+        };
+        drop(placed);
+        announce(&emitter, id.kind());
+        Ok(AddedLogin { id, flow })
+    });
+    begun
+        .await
+        .map_err(|error| AppCommandError::task_execution_failed(error.to_string()))?
+}
+
+/// The sign-in of `kind` that goes on in the folder of its own settings. One
+/// that failed and could be tried again is given up for a new one.
+async fn signing_in_to_own(
+    db: &AppDatabase,
+    sign_in: &SignInService,
+    data_dir: &Path,
+    kind: AgentType,
+) -> Result<Option<AgentInstanceId>, AppCommandError> {
+    let own = AgentInstanceId::default_for(kind);
+    if sign_in.under_way(&own) {
+        return Ok(Some(own));
+    }
+    let is_there = |row: &agent_instance::Model| mode_of(row) == Some(AccountMode::SameFolder);
+    unfinished(db, sign_in, data_dir, kind, is_there).await
+}
+
+/// The same of `kind` in `dir`, however that is written.
+async fn signing_in_in(
+    db: &AppDatabase,
+    sign_in: &SignInService,
+    data_dir: &Path,
+    kind: AgentType,
+    dir: &str,
+) -> Result<Option<AgentInstanceId>, AppCommandError> {
+    let real = |dir: &str| history_group::normalized_real_path(Path::new(dir));
+    let dir = real(dir);
+    let is_there = |row: &agent_instance::Model| {
+        row.home_dir.as_deref().map(real).as_ref() == Some(&dir)
+    };
+    unfinished(db, sign_in, data_dir, kind, is_there).await
+}
+
+/// The login of `kind` being added in a place that `is_there`, while its
+/// sign-in goes on; one whose sign-in doesn't leaves the place.
+async fn unfinished(
+    db: &AppDatabase,
+    sign_in: &SignInService,
+    data_dir: &Path,
+    kind: AgentType,
+    is_there: impl Fn(&agent_instance::Model) -> bool,
+) -> Result<Option<AgentInstanceId>, AppCommandError> {
+    let rows = agent_instance_service::pending_rows(&db.conn)
+        .await
+        .map_err(command_error)?;
+    for row in rows.iter().filter(|row| is_there(row)) {
+        let id = agent_instance_service::id_of(row).map_err(command_error)?;
+        if id.kind() != kind {
+            continue;
+        }
+        if sign_in.under_way(&id) {
+            return Ok(Some(id));
+        }
+        drop_unfinished(db, data_dir, &id).await?;
+    }
+    Ok(None)
 }
 
 /// `id` was signed in to: a login being added is a source from here on, and
@@ -528,24 +709,27 @@ pub async fn signed_in(
             .await
             .map_err(command_error)?;
     } else {
-        agent_instance_service::settle_pending(&db.conn, id)
+        let settled = agent_instance_service::settle_pending(&db.conn, id)
             .await
             .map_err(command_error)?;
+        if !settled {
+            // A source already; one that is gone doesn't come back.
+            listed(&db.conn, id).await?;
+        }
     }
     announce(emitter, id.kind());
     Ok(())
 }
 
-/// Readiness looked at `id` and found it signed in. That settles a login
-/// being added, as its own sign-in would have. The kind's own settings are a
-/// source now, unless the user removed them.
+/// Readiness looked at `id`, which nobody is signing in just now, and found it
+/// signed in. That settles a login being added, as its own sign-in would have.
+/// The kind's own settings are a source now, unless the user removed them.
 pub(crate) async fn found_signed_in(
     db: &AppDatabase,
     emitter: &EventEmitter,
     id: &AgentInstanceId,
-    signing_in: bool,
 ) -> Result<(), AppCommandError> {
-    if signing_in || is_pending(&db.conn, id).await? {
+    if is_pending(&db.conn, id).await? {
         return signed_in(db, emitter, id).await;
     }
     if id.is_default() {
@@ -569,58 +753,44 @@ async fn is_pending(
         .is_some_and(|row| row.pending))
 }
 
-/// The user says a sign-in is done that Codeg can't tell. Nothing to do for a
-/// source that is in the list, or gone.
-#[codeg_macros::boxed_async]
-pub async fn source_add_finish_core(
+/// The sign-in of `id` is over without a login: nothing is left of one that
+/// was being added. Nothing to do for one that is a source, or gone, or for the
+/// kind's own settings, nor once `still` says no: another sign-in began at it.
+pub(crate) async fn given_up(
     db: &AppDatabase,
     emitter: &EventEmitter,
-    id: AgentInstanceId,
-) -> Result<(), AppCommandError> {
-    if id.is_default() || is_pending(&db.conn, &id).await? {
-        signed_in(db, emitter, &id).await?;
-    }
-    Ok(())
-}
-
-/// Give up on a login that is being added. Nothing to do for one that was
-/// signed in to in the meantime, or is gone, or for the kind's own settings.
-#[codeg_macros::boxed_async]
-pub async fn source_add_cancel_core(
-    db: &AppDatabase,
-    sign_in: &SignInService,
     data_dir: &Path,
-    id: AgentInstanceId,
-) -> Result<(), AppCommandError> {
-    if !is_pending(&db.conn, &id).await? {
-        return Ok(());
+    id: &AgentInstanceId,
+    still: StillGivenUp<'_>,
+) {
+    // Nobody adds one under its id, or begins there, meanwhile.
+    let _placing = PLACING.lock().await;
+    if !still() {
+        return;
     }
-    // Before its folder goes. It may just have come through.
-    sign_in.cancel_and_wait(&id).await;
-    drop_unfinished(db, data_dir, &id).await
-}
-
-/// Give up on the login of `kind` that is being added in `dir`: whoever adds
-/// one there now has left it, its window closed maybe.
-async fn give_up_unfinished_in(
-    db: &AppDatabase,
-    sign_in: &SignInService,
-    data_dir: &Path,
-    kind: AgentType,
-    dir: &str,
-) -> Result<(), AppCommandError> {
-    let rows = agent_instance_service::pending_rows(&db.conn)
-        .await
-        .map_err(command_error)?;
-    let real = |dir: &str| history_group::normalized_real_path(Path::new(dir));
-    let dir = real(dir);
-    for row in &rows {
-        let id = agent_instance_service::id_of(row).map_err(command_error)?;
-        if id.kind() == kind && row.home_dir.as_deref().map(real).as_ref() == Some(&dir) {
-            source_add_cancel_core(db, sign_in, data_dir, id).await?;
+    let dropped = async {
+        let pending = is_pending(&db.conn, id).await?;
+        if pending {
+            drop_unfinished(db, data_dir, id).await?;
+        }
+        Ok::<_, AppCommandError>(pending)
+    };
+    match dropped.await {
+        // The kind's own settings have a line while they are signed in to.
+        Ok(pending) if pending || id.is_default() => announce(emitter, id.kind()),
+        Ok(_) => {}
+        Err(error) => {
+            tracing::warn!(target: "codeg_lib::commands::sources",
+                %id, error = %error.message, "a login given up can't be cleared");
         }
     }
-    Ok(())
+}
+
+/// The sign-ins of `kind` that go on or ended last
+/// ([`SignInService::flows_of`]); none before the app has started.
+pub(crate) fn sign_ins_of(kind: AgentType) -> Vec<(SignInFlow, bool)> {
+    let live = LIVE.get();
+    live.map_or_else(Vec::new, |(_, sign_in)| sign_in.flows_of(kind))
 }
 
 /// Nothing is left of a login that wasn't signed in to; one that is a source
@@ -640,7 +810,7 @@ async fn drop_unfinished(
         .filter(|_| dropped)
         .and_then(|row| homes::made_for(data_dir, &row));
     if let Some((id, home)) = made {
-        if let Err(error) = homes::discard(data_dir, &id, &home) {
+        if let Err(error) = homes::discard(data_dir, &id, &home).await {
             tracing::warn!(target: "codeg_lib::commands::sources",
                 %id,
                 error = %error.message,
@@ -1296,7 +1466,10 @@ async fn tell_removed(emitter: &EventEmitter, removed: &[AgentInstanceId]) {
 }
 
 /// Remove a source (see the module docs); one that already is stays so.
-/// `sign_out` also ends its login, where the impact says it can.
+/// `sign_out` also ends its login, where the impact says it can. `alone`: the
+/// kind's own settings stay, though it is the same account as theirs: what was
+/// just added turned out to be listed already.
+#[allow(clippy::too_many_arguments)]
 #[codeg_macros::boxed_async]
 pub async fn source_remove_core(
     db: &AppDatabase,
@@ -1306,13 +1479,15 @@ pub async fn source_remove_core(
     data_dir: &Path,
     id: AgentInstanceId,
     sign_out: bool,
+    alone: bool,
 ) -> Result<(), AppCommandError> {
-    remove_source(db, manager, sign_in, emitter, data_dir, id, sign_out)
+    remove_source(db, manager, sign_in, emitter, data_dir, id, sign_out, alone)
         .await
         .map(drop)
 }
 
 /// [`source_remove_core`], and the task that does what is left to do.
+#[allow(clippy::too_many_arguments)]
 async fn remove_source(
     db: &AppDatabase,
     manager: &ConnectionManager,
@@ -1321,6 +1496,7 @@ async fn remove_source(
     data_dir: &Path,
     id: AgentInstanceId,
     sign_out: bool,
+    alone: bool,
 ) -> Result<Option<JoinHandle<()>>, AppCommandError> {
     let removed_already = agent_instance_service::get_row(&db.conn, &id)
         .await
@@ -1330,7 +1506,10 @@ async fn remove_source(
         return Ok(None);
     }
     listed(&db.conn, &id).await?;
-    let going = going_with(db, data_dir, &id).await?;
+    let going = match alone {
+        true => vec![id.clone()],
+        false => going_with(db, data_dir, &id).await?,
+    };
     // One that came through later would bring its source back.
     for id in &going {
         sign_in.cancel_and_wait(id).await;
@@ -1454,8 +1633,7 @@ async fn wind_down(
         // One may have come to run there while the sessions ended.
         let other = homes::other_in_folder_of(&db, &data_dir, &launch).await;
         let done = match other {
-            Ok(None) => sign_in
-                .sign_out(&launch)
+            Ok(None) => super::agent_auth::sign_out_quietly(&sign_in, &manager, &launch)
                 .await
                 .map_err(|error| error.to_string()),
             Ok(Some(other)) => Err(format!("{other} is signed in with its login")),
@@ -1625,29 +1803,11 @@ pub async fn source_add_login(
     db: tauri::State<'_, AppDatabase>,
     sign_in: tauri::State<'_, std::sync::Arc<SignInService>>,
     input: AddLoginInput,
+    interaction: Option<SignInInteraction>,
 ) -> Result<AddedLogin, AppCommandError> {
-    source_add_login_core(&db, &sign_in, &app_data_dir(&app), input).await
-}
-
-#[cfg(feature = "tauri-runtime")]
-#[cfg_attr(feature = "tauri-runtime", tauri::command)]
-pub async fn source_add_finish(
-    app: tauri::AppHandle,
-    db: tauri::State<'_, AppDatabase>,
-    id: AgentInstanceId,
-) -> Result<(), AppCommandError> {
-    source_add_finish_core(&db, &EventEmitter::from_app(&app), id).await
-}
-
-#[cfg(feature = "tauri-runtime")]
-#[cfg_attr(feature = "tauri-runtime", tauri::command)]
-pub async fn source_add_cancel(
-    app: tauri::AppHandle,
-    db: tauri::State<'_, AppDatabase>,
-    sign_in: tauri::State<'_, std::sync::Arc<SignInService>>,
-    id: AgentInstanceId,
-) -> Result<(), AppCommandError> {
-    source_add_cancel_core(&db, &sign_in, &app_data_dir(&app), id).await
+    let (data_dir, emitter) = (app_data_dir(&app), EventEmitter::from_app(&app));
+    let origin = ClientOrigin::Desktop;
+    source_sign_in_core(&db, &sign_in, &data_dir, &emitter, input, interaction, origin).await
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -1765,6 +1925,7 @@ pub async fn source_remove(
     sign_in: tauri::State<'_, std::sync::Arc<SignInService>>,
     id: AgentInstanceId,
     sign_out: Option<bool>,
+    alone: Option<bool>,
 ) -> Result<(), AppCommandError> {
     source_remove_core(
         &db,
@@ -1774,6 +1935,7 @@ pub async fn source_remove(
         &app_data_dir(&app),
         id,
         sign_out.unwrap_or(false),
+        alone.unwrap_or(false),
     )
     .await
 }

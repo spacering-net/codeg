@@ -411,6 +411,49 @@ async fn a_turn_reads_as_the_same_turn_on_acp() {
     }
 }
 
+/// [`runs_ls`], as the agent's own reviewer approved it.
+fn reviewed_call(id: &str, turn: &TurnId) -> AgentEvent {
+    let mut reviewed = runs_ls(id, turn);
+    if let AgentEvent::ItemUpsert { item } = &mut reviewed {
+        if let ItemBody::ToolCall(call) = &mut item.body {
+            call.approval = serde_json::from_value(json!({
+                "request_id": "review:toolu_1", "label": "Risk: low",
+                "intent": { "action": "allow", "scope": "once" },
+                "origin": { "type": "auto_review" }, "at": Utc::now(),
+            }))
+            .expect("an approval");
+        }
+    }
+    reviewed
+}
+
+#[tokio::test]
+async fn what_the_agents_own_reviewer_decided_is_kept_as_an_approval() {
+    let (mut fed, turn) = Fed::in_turn().await;
+    fed.hears(vec![runs_ls("call", &turn)]).await;
+    let reviewed = reviewed_call("call", &turn);
+    let told = fed.hears(vec![reviewed]).await;
+    let kept = acp(json!({
+        "type": "tool_approval",
+        "approval": {
+            "tool_call_id": "toolu_1", "option_kind": "allow_once", "option_name": "Risk: low",
+            "origin": "auto_review", "decided_at": Utc::now(),
+        },
+    }));
+    assert_eq!(told, vec![shown(&kept)]);
+    // Once, whatever else comes of the call.
+    let more = vec![
+        runs_ls("call", &turn),
+        closes("call", ItemStatus::Completed),
+        completed(&turn, StopReason::EndTurn, None),
+    ];
+    let told = fed.hears(more).await;
+    assert!(!types(&told).contains(&"tool_approval"), "{told:?}");
+    // A sub-agent's, which works on after the turn.
+    let told = fed.hears(vec![reviewed_call("late", &turn)]).await;
+    assert_eq!(told, vec![shown(&kept)]);
+}
+
 #[tokio::test]
 async fn a_failed_turn_reads_as_the_same_failure_on_acp() {
     let (hosted, tx, state) = hosted().await;
@@ -1007,6 +1050,31 @@ async fn approvals_show_one_at_a_time() {
     let told = fed.hears(vec![answered("second", allow())]).await;
     assert_eq!(types(&told), ["permission_resolved"]);
     assert!(fed.state.read().await.pending_permission.is_none());
+}
+
+#[tokio::test]
+async fn a_call_an_extension_answered_for_says_which_and_why() {
+    let (mut fed, turn) = Fed::in_turn().await;
+    fed.hears(vec![runs_ls("call", &turn)]).await;
+    let mut card = approval("req", Some(turn));
+    card.item_id = Some(ItemId::new("call"));
+    let resolved = AgentEvent::RequestResolved {
+        request_id: RequestId::new("req"),
+        answer: RequestAnswer::Option {
+            option_id: "allow".to_owned(),
+            feedback: Some("on the list".to_owned()),
+        },
+        origin: Some(AnswerOrigin::Extension {
+            instance: "acme.guard".to_owned(),
+        }),
+    };
+    let told = fed.hears(vec![opens(card), resolved]).await;
+    let kept = told.last().expect("an approval");
+    assert_eq!(kept["type"], "tool_approval");
+    assert_eq!(kept["approval"]["tool_call_id"], "toolu_1");
+    assert_eq!(kept["approval"]["origin"], "extension");
+    let name = kept["approval"]["option_name"].as_str().unwrap();
+    assert!(name.ends_with(" · acme.guard: on the list"), "{name}");
 }
 
 #[tokio::test]
