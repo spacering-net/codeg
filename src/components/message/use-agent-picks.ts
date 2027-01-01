@@ -4,7 +4,7 @@ import { useCallback, useMemo, useSyncExternalStore } from "react"
 import { useTranslations } from "next-intl"
 
 import {
-  knownOptionsFor,
+  knownSnapshotFor,
   mentionRows,
   pickLabels,
 } from "@/components/chat/composer/agent-mention-options"
@@ -42,10 +42,7 @@ export function useAgentPicks(
   const offered = useMemo(() => {
     if (!known) return null
     const model = picks.find(([id]) => id === MODEL_CONFIG_OPTION_ID)?.[1]
-    return {
-      modes: null,
-      config_options: knownOptionsFor(known, model ?? null, true),
-    }
+    return knownSnapshotFor(known, model ?? null, true)
   }, [known, picks])
   const rows = useOptionRows(agentType, offered)
   return useMemo(

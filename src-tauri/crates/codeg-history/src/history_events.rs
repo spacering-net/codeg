@@ -85,7 +85,7 @@ use codeg_protocol::agent::{
 };
 pub use codeg_protocol::agent::{AgentEvent, ItemId, TurnId};
 
-use crate::canonical::canonical_tool;
+use crate::canonical::{canonical_tool, codeg_tool_name};
 use crate::models::{
     AgentExecutionStats, AgentToolCall, AgentType, ContentBlock, ImageData, MessageRole,
     MessageTurn, TurnRole, UnifiedMessage,
@@ -543,6 +543,8 @@ impl<'a> Builder<'a> {
             return;
         };
         let input = parse_input(input_preview.as_deref());
+        let codegs = codeg_tool_name(self.kind, tool_name);
+        let tool_name = codegs.as_ref().unwrap_or(tool_name);
         let native = tool_use_id.as_deref().filter(|id| !id.trim().is_empty());
         let status = status
             .as_deref()
@@ -1035,9 +1037,10 @@ fn child_items(kind: AgentType, launch: &Item, stats: &AgentExecutionStats) -> V
 /// A sub-agent's tool call, as a call of the conversation's own is made.
 fn child_call(kind: AgentType, call: &AgentToolCall) -> ItemBody {
     let input = parse_input(call.input_preview.as_deref());
+    let name = codeg_tool_name(kind, &call.tool_name).unwrap_or_else(|| call.tool_name.clone());
     ItemBody::ToolCall(Box::new(ToolCall {
-        name: call.tool_name.clone(),
-        canonical: canonical_tool(kind, &call.tool_name, input.as_ref()),
+        canonical: canonical_tool(kind, &name, input.as_ref()),
+        name,
         title: None,
         kind: None,
         input,

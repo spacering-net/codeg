@@ -3629,6 +3629,8 @@
         "mentionMore": "결과가 더 있습니다. 계속 입력하여 필터링하세요",
         "mentionOptions": "{agent} 설정",
         "mentionOptionDefault": "기본값",
+        "mentionModeFollows": "현재 대화와 동일",
+        "mentionOptionsReset": "기본값으로 되돌리기",
         "mentionCount": "{count, plural, other {결과 #개}}",
         "mentionGroupFile": "파일",
         "mentionGroupAgent": "에이전트",

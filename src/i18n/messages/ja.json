@@ -3629,6 +3629,8 @@
         "mentionMore": "他にも結果があります。入力して絞り込んでください",
         "mentionOptions": "{agent} の設定",
         "mentionOptionDefault": "既定",
+        "mentionModeFollows": "この会話と同じ",
+        "mentionOptionsReset": "デフォルトに戻す",
         "mentionCount": "{count, plural, other {# 件の結果}}",
         "mentionGroupFile": "ファイル",
         "mentionGroupAgent": "エージェント",

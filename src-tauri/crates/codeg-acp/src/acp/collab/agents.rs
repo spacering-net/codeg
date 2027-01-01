@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use super::tools::{Caller, Launch, Starts};
 use super::{log, options, worktree, CollabConfig};
+use crate::acp::connection::session_host;
 use crate::acp::delegation::assistants::AssistantLookup;
 use crate::acp::delegation::instances::{folder_at, naming_refusal, source_of_child};
 use crate::acp::delegation::link::AssistantLink;
@@ -125,7 +126,11 @@ impl Starts for LiveStarts {
                     "An assistant has settings of its own: leave `options` out.".to_owned()
                 );
             }
-            if let Some(why) = options::refusal(pick.agent, &named) {
+            let picked = session_host::of(&caller.connection_id).map(|host| {
+                let shell = host.shell();
+                shell.read_transcript(|said| options::picked(said.items(), pick.agent))
+            });
+            if let Some(why) = options::refusal(&named, &picked.unwrap_or_default()) {
                 return Err(why);
             }
         }

@@ -27,7 +27,8 @@ import { getSavedPrefsForConnect } from "@/lib/selector-prefs-storage"
 import type { AgentOptionsSnapshot, AgentType } from "@/lib/types"
 
 import {
-  knownOptionsFor,
+  isModeRow,
+  knownSnapshotFor,
   mentionRows,
   offeredPicks,
   picksBeyondModel,
@@ -77,7 +78,7 @@ export interface AgentMentionOptions {
   rows: MentionRow[]
   picks: AgentPicks
   /** What `row` is on with nothing picked for it; `null` while that can't be
-   *  said. */
+   *  said, and for a mode that follows the conversation's. */
   defaultOf: (row: MentionRow) => string | null
   /** Rows are still to come. */
   loading: boolean
@@ -85,6 +86,8 @@ export interface AgentMentionOptions {
   error: string | null
   retry: () => void
   pick: (row: MentionRow, value: string | null) => void
+  /** Back to nothing picked. */
+  reset: () => void
 }
 
 /**
@@ -172,13 +175,7 @@ export function useAgentMentionOptions({
   const effectiveModel =
     asked[MODEL_CONFIG_OPTION_ID] ?? own[MODEL_CONFIG_OPTION_ID] ?? null
   const remembered = useMemo(
-    () =>
-      known
-        ? {
-            modes: null,
-            config_options: knownOptionsFor(known, effectiveModel, changed),
-          }
-        : null,
+    () => (known ? knownSnapshotFor(known, effectiveModel, changed) : null),
     [changed, effectiveModel, known]
   )
   const rememberedRows = useOptionRows(agentType, remembered)
@@ -187,9 +184,13 @@ export function useAgentMentionOptions({
     row: MentionRow,
     answer: AgentOptionsSnapshot | null
   ): string | null => {
+    if (isModeRow(row)) {
+      const mode = configuredValues?.[row.id] ?? configured?.mode_id
+      return mode && rowOffers(row, mode) ? mode : null
+    }
     const set = configuredValues?.[row.id]
     if (set !== undefined && rowOffers(row, set)) return set
-    if (answer && asked[row.id] === undefined) {
+    if (answer && row.kind !== "mode" && asked[row.id] === undefined) {
       return configOptionValue(row.option) || null
     }
     return own[row.id] ?? null
@@ -197,7 +198,9 @@ export function useAgentMentionOptions({
 
   const untold =
     rememberedRows === null ||
-    mentionRows(rememberedRows).some((row) => defaultIn(row, null) === null)
+    mentionRows(rememberedRows).some(
+      (row) => !isModeRow(row) && defaultIn(row, null) === null
+    )
   const asks = read && ((open && (untold || changed)) || unchecked === uri)
   const probe = useAgentOptions(
     agentType,
@@ -266,5 +269,6 @@ export function useAgentMentionOptions({
     error: answer === null && (incomplete || changed) ? probe.error : null,
     retry: probe.reload,
     pick,
+    reset: () => onPicks([], rows),
   }
 }

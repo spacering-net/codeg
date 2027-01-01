@@ -3629,6 +3629,8 @@
         "mentionMore": "还有更多结果，继续输入以筛选",
         "mentionOptions": "{agent} 的设置",
         "mentionOptionDefault": "默认",
+        "mentionModeFollows": "跟随当前会话",
+        "mentionOptionsReset": "恢复默认",
         "mentionCount": "{count, plural, other {# 项结果}}",
         "mentionGroupFile": "文件",
         "mentionGroupAgent": "智能体",

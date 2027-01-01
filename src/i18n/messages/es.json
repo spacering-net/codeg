@@ -3629,6 +3629,8 @@
         "mentionMore": "Más resultados: sigue escribiendo para filtrar",
         "mentionOptions": "Ajustes de {agent}",
         "mentionOptionDefault": "Predeterminado",
+        "mentionModeFollows": "Igual que esta conversación",
+        "mentionOptionsReset": "Restaurar valores predeterminados",
         "mentionCount": "{count, plural, one {# resultado} other {# resultados}}",
         "mentionGroupFile": "Archivos",
         "mentionGroupAgent": "Agentes",

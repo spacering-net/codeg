@@ -747,6 +747,45 @@ pub fn is_own_agent_tool(name: &str, tool: &str) -> bool {
     server.len() < head.len() && matches!(whole, "codeg" | "codeg_mcp")
 }
 
+/// The name of codeg's tool that `title` stands for, in the spelling every
+/// reader knows (`mcp__codeg-mcp__start_agent`), where a host spells it in a way
+/// of its own:
+/// - a server renamed for its session: DeepSeek's `a1_codeg-mcp`, Hermes'
+///   `editor_codeg_mcp_1f2e3d4c`;
+/// - its arguments in the title: `<name>: …` (Hermes, Cline, OpenClaw),
+///   `<tool>(…)` (Gemini, which then leaves out the server);
+/// - `<tool> (<server> MCP Server)` (Gemini, its history too).
+///
+/// `None` for any other name, and for one that is known as it is.
+pub fn codeg_tool_name(kind: AgentType, title: &str) -> Option<String> {
+    static PARTS: OnceLock<Regex> = OnceLock::new();
+    let parts = PARTS.get_or_init(|| {
+        let mut tools: Vec<&str> = COMPANION_AGENT_TOOLS.to_vec();
+        tools.extend(COMPANION_SUFFIXES.iter().map(|(tool, _)| *tool));
+        let tools = tools.join("|");
+        let server = r"(?:a\d+_)?codeg(?:[-_]mcp)?|editor_codeg_mcp_[0-9a-f]{8}";
+        Regex::new(&format!(
+            r"(?ix)^(?:
+                (?:mcp_{{1,2}})? (?:{server}) [^a-z0-9]+ (?<named>{tools}) (?: :\s.* | \(.* )?
+                | (?<shown>{tools}) \s\((?:{server})\ MCP\ Server\)
+                | (?<bare>{tools}) \(.*
+            )$"
+        ))
+        .expect("codeg tool title regex")
+    });
+    let title = title.trim();
+    // What follows the name can be of any length, over several lines.
+    let line = title.lines().next()?;
+    let found = parts.captures(line)?;
+    let tool = found
+        .name("named")
+        .or_else(|| found.name("shown"))
+        .or_else(|| found.name("bare").filter(|_| kind == AgentType::Gemini))?;
+    let tool = tool.as_str().to_ascii_lowercase();
+    let is_known = companion_suffix(&canonicalize_tool_name(strip_quotes(title))).is_some();
+    (!is_known).then(|| format!("mcp__codeg-mcp__{tool}"))
+}
+
 fn companion_suffix(canonical: &str) -> Option<&'static str> {
     if COMPANION_AGENT_TOOLS
         .iter()
@@ -1141,6 +1180,45 @@ mod tests {
             assert_eq!(canonical_tool(AgentType::Grok, &groks, None), C::Mcp);
             // Kiro leaves the server out.
             assert_eq!(canonical_tool(AgentType::Kiro, tool, None), C::Codeg);
+        }
+    }
+
+    /// Hosts' own spellings, as their calls were seen to carry them.
+    #[test]
+    fn a_codeg_tool_is_known_in_a_hosts_own_spelling() {
+        let by = |kind: AgentType, title: &str| codeg_tool_name(kind, title);
+        let start = Some("mcp__codeg-mcp__start_agent".to_owned());
+        for (kind, title) in [
+            (AgentType::DeepSeek, "mcp__a1_codeg-mcp__start_agent"),
+            (AgentType::DeepSeek, "mcp__a12_codeg-mcp__start_agent"),
+            (AgentType::Hermes, "mcp__editor_codeg_mcp_a45ed086__start_agent"),
+            (AgentType::Hermes, "mcp__editor_codeg_mcp_a45ed086__start_agent: ui"),
+            (AgentType::Cline, "codeg-mcp__start_agent: {\"name\":\"ui\"}"),
+            (AgentType::OpenClaw, "codeg-mcp__start_agent: name: ui, task: a (b)\nc"),
+            (AgentType::Gemini, "start_agent(name: ui, task: build: all)"),
+            (AgentType::Gemini, "start_agent (codeg-mcp MCP Server)"),
+        ] {
+            assert_eq!(by(kind, title), start, "{title}");
+        }
+        let asks = by(AgentType::Gemini, "ask_user_question (codeg-mcp MCP Server)");
+        let asks = asks.expect("one of codeg's");
+        assert_eq!(by_name(&asks), C::Question);
+
+        for (kind, title) in [
+            // Known as they are.
+            (AgentType::ClaudeCode, "mcp__codeg-mcp__start_agent"),
+            (AgentType::Copilot, "codeg-mcp-start_agent"),
+            (AgentType::Kiro, "start_agent"),
+            (AgentType::DeepSeek, "mcp__a1_codeg-mcp__get_session_info"),
+            // Another server's, an agent's own, or no call at all.
+            (AgentType::DeepSeek, "mcp__a1_crew__start_agent"),
+            (AgentType::Hermes, "mcp__editor_crew_a45ed086__start_agent: ui"),
+            (AgentType::Gemini, "start_agent (crew MCP Server)"),
+            (AgentType::Copilot, "list_agents"),
+            (AgentType::ClaudeCode, "start_agent(name: ui)"),
+            (AgentType::Cline, "echo codeg-mcp__start_agent: ui"),
+        ] {
+            assert_eq!(by(kind, title), None, "{title}");
         }
     }
 

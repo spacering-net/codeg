@@ -3629,6 +3629,8 @@
         "mentionMore": "More results — keep typing to filter",
         "mentionOptions": "Settings for {agent}",
         "mentionOptionDefault": "Default",
+        "mentionModeFollows": "Same as this conversation",
+        "mentionOptionsReset": "Restore defaults",
         "mentionCount": "{count, plural, one {# result} other {# results}}",
         "mentionGroupFile": "Files",
         "mentionGroupAgent": "Agents",

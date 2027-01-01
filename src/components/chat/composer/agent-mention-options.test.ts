@@ -66,7 +66,7 @@ const SPEED = select("fast-mode", "speed", ["off", "fast"])
 const TOGGLES = { on: "On", off: "Off" }
 
 describe("what can be picked for a mentioned agent", () => {
-  it("is the provider, the model, the level and the speed, and no mode", () => {
+  it("is all an agent can be set to, in the order it is set in", () => {
     const rows = mentionRows(
       rowsOf([
         select("sandbox", null, ["on", "off"]),
@@ -82,8 +82,12 @@ describe("what can be picked for a mentioned agent", () => {
     expect(rows.map((row) => row.id)).toEqual([
       "provider",
       "model",
-      "fast-mode",
       "effort",
+      "mode",
+      "sandbox",
+      "allow_all",
+      "fast-mode",
+      "agent",
     ])
   })
 

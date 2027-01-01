@@ -1005,6 +1005,22 @@ fn cursor_tools() {
     assert_eq!(call.canonical, ToolCanonical::Codeg);
 }
 
+/// The arguments are in the title, or the server goes by another name.
+#[test]
+fn a_codeg_tool_is_named_alike_whatever_the_host_calls_it() {
+    for (kind, title) in [
+        (AgentType::DeepSeek, "mcp__a1_codeg-mcp__start_agent"),
+        (AgentType::Hermes, "mcp__editor_codeg_mcp_a45ed086__start_agent: ui"),
+        (AgentType::Gemini, "start_agent(name: ui, task: build it)"),
+    ] {
+        let mut live = Live::in_turn(kind);
+        live.send(tool("c1", title, "other", "pending", json!({})));
+        let (_, call) = live.call("c1");
+        assert_eq!(call.name, "mcp__codeg-mcp__start_agent", "{title}");
+        assert_eq!(call.canonical, ToolCanonical::Codeg, "{title}");
+    }
+}
+
 /// Grok: a sub-agent the turn waits for says how far it is on updates of its
 /// launch, until the launch is done.
 #[test]

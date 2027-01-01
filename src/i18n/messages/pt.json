@@ -3629,6 +3629,8 @@
         "mentionMore": "Mais resultados — continue digitando para filtrar",
         "mentionOptions": "Configurações de {agent}",
         "mentionOptionDefault": "Padrão",
+        "mentionModeFollows": "Igual a esta conversa",
+        "mentionOptionsReset": "Restaurar padrões",
         "mentionCount": "{count, plural, one {# resultado} other {# resultados}}",
         "mentionGroupFile": "Arquivos",
         "mentionGroupAgent": "Agentes",

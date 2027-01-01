@@ -5,51 +5,68 @@ import {
   rowOffers,
   type OptionRow,
 } from "@/components/settings/agent-options-editor"
+import { configOptionAt } from "@/lib/config-option-values"
 import { isModeOption } from "@/lib/expected-settings"
 import type { KnownAgentOptions } from "@/lib/known-agent-options"
 import {
   isModelConfigOption,
   MODEL_CONFIG_OPTION_ID,
 } from "@/lib/model-config-groups"
-import type { SessionConfigOptionInfo } from "@/lib/types"
+import {
+  buildSessionSettings,
+  type SessionSetting,
+  type SessionSettingTarget,
+} from "@/lib/session-settings"
+import type { AgentOptionsSnapshot, SessionConfigOptionInfo } from "@/lib/types"
 
 import type { AgentPicks } from "./reference-uri"
 
-// What can be picked for an agent mentioned with `@`: its model, how hard it
-// thinks, its speed, and the provider its models hang off. Never what it may do
-// without asking, which follows the conversation it is started from; the backend
-// refuses that here too (`acp/collab/options.rs`).
+// What can be picked for an agent mentioned with `@`: all that can be set in a
+// conversation of its own, for this one piece of work. What it may do without
+// asking is among them only because the user picks it here: the backend takes
+// that from the user's own message, not from the agent's word
+// (`acp/collab/options.rs`).
 
 /** The option a model list hangs off. The backend sets the one of this id
  *  before the model. */
 export const PROVIDER_OPTION_ID = "provider"
 
-export type MentionRow = Exclude<OptionRow, { kind: "mode" }>
+export type MentionRow = OptionRow
+
+/** What a link calls the mode of an agent that has modes beside its options. */
+const MODE_KEY = "mode"
 
 const THOUGHT_LEVEL = "thought_level"
+
+/** What a link calls the setting of `row`. */
+function keyOf(row: MentionRow): string {
+  return row.kind === "mode" ? MODE_KEY : row.id
+}
+
+/** Whether the row is what the agent may do without asking, which follows the
+ *  conversation it is started from until it is picked. */
+export function isModeRow(row: MentionRow): boolean {
+  return row.kind === "mode" || isModeOption(row.option)
+}
 
 function isThoughtLevel(option: SessionConfigOptionInfo): boolean {
   return option.category === THOUGHT_LEVEL
 }
 
-/** The rows of an agent's options that can be picked for a mention, in the
- *  order they are set in: the provider, the model, what goes by them. */
+/** The rows of an agent's options in the order they are set in, and read in
+ *  the mention: the provider, the model, what goes by them, the rest. */
 export function mentionRows(rows: readonly OptionRow[]): MentionRow[] {
   const model = findModelRow(rows)
   const scope = modelScopeRows(rows)
-  const picked = rows.filter((row): row is MentionRow => {
-    if (row.kind === "mode" || isModeOption(row.option)) return false
-    if (row.kind === "select" && row.empty) return false
-    return (
-      row === model ||
-      isThoughtLevel(row.option) ||
-      row.option.category === "speed" ||
-      (row.id === PROVIDER_OPTION_ID && scope.includes(row))
-    )
-  })
-  const place = (row: MentionRow) =>
-    row.id === PROVIDER_OPTION_ID ? 0 : row === model ? 1 : 2
-  return picked.sort((a, b) => place(a) - place(b))
+  const place = (row: MentionRow) => {
+    if (row.id === PROVIDER_OPTION_ID && scope.includes(row)) return 0
+    if (row === model) return 1
+    if (isModeRow(row)) return 3
+    return row.kind !== "mode" && isThoughtLevel(row.option) ? 2 : 4
+  }
+  return rows
+    .filter((row) => row.kind !== "select" || !row.empty)
+    .sort((a, b) => place(a) - place(b))
 }
 
 /** Names a link may use for an option whose id is another, as the backend
@@ -67,9 +84,11 @@ function rowOf(
 ): MentionRow | undefined {
   const category = CATEGORY_OF_KEY[key]
   return (
-    rows.find((row) => row.id === key) ??
+    rows.find((row) => keyOf(row) === key) ??
     (category
-      ? rows.find((row) => row.option.category === category)
+      ? rows.find(
+          (row) => row.kind !== "mode" && row.option.category === category
+        )
       : undefined)
   )
 }
@@ -98,13 +117,16 @@ export function withPick(
 ): AgentPicks {
   const model = findModelRow(rows)
   const levels =
-    row === model ? modelLevels(row.option, value ?? defaultModel) : null
+    row === model && row.kind !== "mode"
+      ? modelLevels(row.option, value ?? defaultModel)
+      : null
   const kept = picks.filter(([key, old]) => {
     const of = rowOf(rows, key)
     if (of === row || row.id === PROVIDER_OPTION_ID) return false
-    return !(levels && of && isThoughtLevel(of.option) && !levels.includes(old))
+    const isLevel = of && of.kind !== "mode" && isThoughtLevel(of.option)
+    return !(levels && isLevel && !levels.includes(old))
   })
-  const next = value === null ? kept : [...kept, [row.id, value] as const]
+  const next = value === null ? kept : [...kept, [keyOf(row), value] as const]
   const place = (key: string) => {
     const of = rowOf(rows, key)
     return of ? rows.indexOf(of) : rows.length
@@ -131,7 +153,8 @@ export function picksBeyondModel(
   const model = findModelRow(rows)
   return picks.some(([key]) => {
     const row = rowOf(rows, key)
-    return row === undefined || (row !== model && row.id !== PROVIDER_OPTION_ID)
+    if (row === undefined) return true
+    return row !== model && row.id !== PROVIDER_OPTION_ID && !isModeRow(row)
   })
 }
 
@@ -185,6 +208,20 @@ export function knownOptionsFor(
   })
 }
 
+/** {@link knownOptionsFor}, with the modes of an agent that has no options. */
+export function knownSnapshotFor(
+  known: KnownAgentOptions,
+  model: string | null,
+  picked: boolean
+): Pick<AgentOptionsSnapshot, "modes" | "config_options"> {
+  const config_options = knownOptionsFor(known, model, picked)
+  const modes =
+    known.modes.length > 0
+      ? { current_mode_id: "", available_modes: [...known.modes] }
+      : null
+  return { modes, config_options }
+}
+
 /**
  * What of `values` holds where `set` is set as well: another provider changes
  * what the model is on, and another model what everything else is on.
@@ -207,11 +244,50 @@ const SEPARATOR = " · "
  *  option's name. */
 function isToggle(row: MentionRow): boolean {
   if (row.kind === "boolean") return true
+  if (row.kind === "mode") return false
   const values = row.groups.flatMap((group) =>
     group.options.map((option) => option.value.toLowerCase())
   )
   return values.every((value) =>
     ["on", "off", "true", "false", "default"].includes(value)
+  )
+}
+
+/** What the mention's panel sets, as the composer's reads (`valueOf`: what a row
+ *  is on, `null` while that isn't known; `unset`: what it reads as then). */
+export function mentionSettings(
+  rows: readonly MentionRow[],
+  valueOf: (row: MentionRow) => string | null,
+  words: { mode: string; unset: (row: MentionRow) => string }
+): SessionSetting[] {
+  const modes = rows.find((row) => row.kind === "mode")
+  const settings = buildSessionSettings({
+    configOptions: rows.flatMap((row) =>
+      row.kind === "mode"
+        ? []
+        : [configOptionAt(row.option, valueOf(row) ?? "")]
+    ),
+    modes: modes?.modes ?? [],
+    currentModeId: modes ? (valueOf(modes) ?? "") : null,
+    modeTitle: words.mode,
+  })
+  return settings.map((setting) => {
+    const row = rowOfSetting(rows, setting.target)
+    return setting.kind === "switch" || !row || valueOf(row) !== null
+      ? setting
+      : { ...setting, currentLabel: words.unset(row) }
+  })
+}
+
+/** The row that `target` sets. */
+export function rowOfSetting(
+  rows: readonly MentionRow[],
+  target: SessionSettingTarget
+): MentionRow | undefined {
+  return rows.find((row) =>
+    target.type === "mode"
+      ? row.kind === "mode"
+      : row.kind !== "mode" && row.id === target.configId
   )
 }
 
@@ -225,7 +301,7 @@ export function pickLabels(
     const row = rowOf(rows, key)
     if (!row) return value
     const shown = optionValueLabel(row, value, toggleLabels) ?? value
-    if (!isToggle(row)) return shown
+    if (row.kind === "mode" || !isToggle(row)) return shown
     return ["on", "true"].includes(value.toLowerCase())
       ? row.option.name
       : `${row.option.name}: ${shown}`

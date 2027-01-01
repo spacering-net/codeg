@@ -3629,6 +3629,8 @@
         "mentionMore": "مزيد من النتائج — تابع الكتابة للتصفية",
         "mentionOptions": "إعدادات {agent}",
         "mentionOptionDefault": "افتراضي",
+        "mentionModeFollows": "مثل هذه المحادثة",
+        "mentionOptionsReset": "استعادة الإعدادات الافتراضية",
         "mentionCount": "{count, plural, zero {لا نتائج} one {نتيجة واحدة} two {نتيجتان} few {# نتائج} many {# نتيجة} other {# نتيجة}}",
         "mentionGroupFile": "الملفات",
         "mentionGroupAgent": "الوكلاء",

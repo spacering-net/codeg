@@ -1,11 +1,15 @@
 //! The settings the user named for an agent: `model=gpt-6&effort=high`, as a
 //! mention's link carries them (`codeg://agent/codex?model=…`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+use codeg_history::acp::agent_mentions::mentioned_agents;
+use codeg_protocol::agent::{Item, ItemBody, UserBlock, UserMessageSource};
 
 use crate::acp::account_moves::drop_mode;
 use crate::acp::types::{SessionConfigKindInfo, SessionConfigOptionInfo};
 use crate::models::agent::AgentType;
+use crate::sources::stops::own_text;
 
 /// The options `raw` names, decoded, in the order they are to be set: what the
 /// others are offered for comes first.
@@ -38,20 +42,71 @@ pub fn parse(raw: &str) -> Result<Vec<(String, String)>, String> {
     Ok(out)
 }
 
-/// Why `named` can't be given to an agent of `kind`: what it may do without
-/// asking isn't for another agent to say.
-pub fn refusal(kind: AgentType, named: &[(String, String)]) -> Option<String> {
+/// The settings the user may also name in words: none of them says what an agent
+/// does without asking.
+const IN_WORDS: [&str; 10] = [
+    "provider",
+    "model",
+    "effort",
+    "reasoning_effort",
+    "thought_level",
+    "thinking",
+    "thinking_level",
+    "fast",
+    "fast-mode",
+    "speed",
+];
+
+pub type Picks = BTreeSet<(String, String)>;
+
+/// What the user picked for agents of `kind` in the last of their messages that
+/// mentions one: `items` are their conversation's, the oldest first.
+pub fn picked<'a>(items: impl Iterator<Item = &'a Item>, kind: AgentType) -> Picks {
+    let wire = kind.as_wire();
+    let mut last = Picks::new();
+    for item in items {
+        let ItemBody::UserMessage {
+            source: UserMessageSource::Prompt | UserMessageSource::Steer,
+            content,
+            ..
+        } = &item.body
+        else {
+            continue;
+        };
+        let mentions: Vec<_> = content
+            .iter()
+            .filter_map(|block| match block {
+                UserBlock::Text { text } => own_text(text),
+                UserBlock::Image { .. } => None,
+            })
+            .flat_map(mentioned_agents)
+            .filter(|(agent, _)| *agent == wire)
+            .collect();
+        if !mentions.is_empty() {
+            let named = mentions.into_iter().filter_map(|(_, options)| parse(&options?).ok());
+            last = named.flatten().collect();
+        }
+    }
+    last
+}
+
+/// Why `named` can't be given to an agent: what goes beyond its model is the
+/// user's to pick, and isn't in `picked`.
+pub fn refusal(named: &[(String, String)], picked: &Picks) -> Option<String> {
+    let (key, value) = named
+        .iter()
+        .find(|pair| !IN_WORDS.contains(&pair.0.as_str()) && !picked.contains(*pair))?;
+    Some(format!(
+        "`{key}={value}` was not picked by the user. Only what they pick on the agent's mention \
+         can set `{key}`: leave it out."
+    ))
+}
+
+/// Whether one of `named` says what an agent of `kind` may do without asking.
+pub fn names_mode(kind: AgentType, named: &[(String, String)]) -> bool {
     let mut left: BTreeMap<String, String> = named.iter().cloned().collect();
     drop_mode(kind, &mut left);
-    let asks = ["mode", "permission_mode", "approval_policy", "sandbox"];
-    let mode = named
-        .iter()
-        .find(|(key, _)| !left.contains_key(key) || asks.contains(&key.as_str()))?;
-    Some(format!(
-        "`{}` can't be set with `options`: what an agent may do without asking follows this \
-         conversation and the user's settings.",
-        mode.0
-    ))
+    left.len() < named.len()
 }
 
 /// The option of `offered` that `key` means: the one of that id, or of that
@@ -128,6 +183,8 @@ pub fn not_offered(
 
 #[cfg(test)]
 mod tests {
+    use codeg_protocol::agent::ItemStatus;
+
     use super::*;
 
     #[test]
@@ -145,12 +202,53 @@ mod tests {
         assert!(parse("model=").is_err());
     }
 
-    #[test]
-    fn what_an_agent_may_do_unasked_is_not_an_option() {
-        let named = |raw: &str| parse(raw).unwrap();
-        for raw in ["mode=bypassPermissions", "model=x&permission_mode=full", "sandbox=off"] {
-            assert!(refusal(AgentType::ClaudeCode, &named(raw)).is_some(), "{raw}");
+    fn said(source: UserMessageSource, text: &str) -> Item {
+        Item {
+            id: "u1".into(),
+            turn_id: None,
+            parent_id: None,
+            status: ItemStatus::Completed,
+            at: None,
+            body: ItemBody::UserMessage {
+                source,
+                content: vec![UserBlock::Text {
+                    text: text.to_owned(),
+                }],
+                op_id: None,
+            },
         }
-        assert_eq!(refusal(AgentType::Codex, &named("model=x&effort=high")), None);
+    }
+
+    #[test]
+    fn what_goes_beyond_the_model_is_the_users_to_pick() {
+        let codex = |items: &[Item], raw: &str| {
+            refusal(&parse(raw).unwrap(), &picked(items.iter(), AgentType::Codex))
+        };
+        let full = "ask [@Codex](codeg://agent/codex?mode=full-access&effort=high)";
+        let by_user = [said(UserMessageSource::Prompt, full)];
+        assert_eq!(codex(&by_user, "mode=full-access&effort=high"), None);
+        assert_eq!(codex(&[], "model=x&effort=low&fast=true"), None);
+        for raw in ["mode=auto", "mode=full-access&web=on"] {
+            assert!(codex(&by_user, raw).is_some(), "{raw}");
+        }
+
+        // Not what another agent wrote, nor for an agent of another kind, nor
+        // what they picked for an earlier one.
+        let by_agent = [said(UserMessageSource::Collab, full)];
+        assert!(codex(&by_agent, "mode=full-access").is_some());
+        let claude = full.replace("agent/codex", "agent/claude_code");
+        let other = [said(UserMessageSource::Prompt, &claude)];
+        assert!(codex(&other, "mode=full-access").is_some());
+        let again = said(UserMessageSource::Steer, "and [@Codex](codeg://agent/codex) too");
+        let later = [by_user[0].clone(), again];
+        assert!(codex(&later, "mode=full-access").is_some());
+    }
+
+    #[test]
+    fn a_mode_is_known_by_each_agents_option() {
+        let named = |raw: &str| parse(raw).unwrap();
+        assert!(names_mode(AgentType::Codex, &named("model=x&mode=auto")));
+        assert!(names_mode(AgentType::Copilot, &named("allow_all=on")));
+        assert!(!names_mode(AgentType::Codex, &named("model=x&effort=high")));
     }
 }

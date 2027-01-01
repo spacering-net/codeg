@@ -3629,6 +3629,8 @@
         "mentionMore": "還有更多結果，繼續輸入以篩選",
         "mentionOptions": "{agent} 的設定",
         "mentionOptionDefault": "預設",
+        "mentionModeFollows": "跟隨目前對話",
+        "mentionOptionsReset": "恢復預設",
         "mentionCount": "{count, plural, other {# 項結果}}",
         "mentionGroupFile": "檔案",
         "mentionGroupAgent": "智能體",

@@ -185,46 +185,68 @@ beforeEach(() => {
 })
 
 describe("an agent's options on its mention", () => {
-  it("are there at once from what is remembered, without the mode", async () => {
+  it("are there at once from what is remembered, as a conversation's are", async () => {
     remember("codex", CODEX)
     await compose("ask [@Codex](codeg://agent/codex) to look")
     const panel = await openPanel()
     expect(
-      await within(panel).findByRole(
-        "button",
-        { name: "Default (GPT-6.3 Astra)" },
-        WAIT
-      )
-    ).toBeInTheDocument()
-    expect(
-      within(panel).getByRole("button", { name: "Effort, Default (Medium)" })
-    ).toBeInTheDocument()
-    expect(
-      within(panel).getByRole("button", { name: "Speed, Default (Standard)" })
-    ).toBeInTheDocument()
-    expect(within(panel).queryByText("Mode")).toBeNull()
+      await within(panel).findByRole("button", { name: /^GPT-6.3 Astra/ }, WAIT)
+    ).toHaveAttribute("aria-current", "true")
+    for (const name of [
+      "Effort, Medium",
+      "Speed, Standard",
+      // Its parent's, which nobody here can name.
+      "Mode, Same as this conversation",
+    ]) {
+      expect(within(panel).getByRole("button", { name })).toBeInTheDocument()
+    }
     expect(api.describeAgentOptions).not.toHaveBeenCalled()
+  })
+
+  it("open from anywhere on the mention", async () => {
+    remember("codex", CODEX)
+    await compose("ask [@Codex](codeg://agent/codex) to look")
+    expect(arrows()[0]).toContainElement(
+      document.querySelector("[data-reference-badge]") as HTMLElement
+    )
   })
 
   it("go into the link and the name it reads as, and back out", async () => {
     remember("codex", CODEX)
     const { sent } = await compose("ask [@Codex](codeg://agent/codex) to look")
     const panel = await openPanel()
-    fireEvent.click(
-      await within(panel).findByRole("button", { name: /^GPT-6.3 Astra/ }, WAIT)
-    )
+    await pickIn(panel, "Mode", "Full access")
     await pickIn(panel, "Effort", "High")
     expect(sent()).toBe(
-      "ask [@Codex · GPT-6.3 Astra · High]" +
-        "(codeg://agent/codex?model=gpt-6.3-astra&effort=high) to look"
+      "ask [@Codex · High · Full access]" +
+        "(codeg://agent/codex?effort=high&mode=full) to look"
     )
-    expect(
-      screen.getByRole("img", { name: "agent: Codex · GPT-6.3 Astra · High" })
-    ).toBeInTheDocument()
+    expect(arrows()[0]).toHaveAccessibleName(
+      "Settings for Codex · High · Full access"
+    )
 
-    await pickIn(panel, "Effort", "Default (Medium)")
-    fireEvent.click(within(panel).getByRole("button", { name: /^Default \(/ }))
+    fireEvent.click(
+      within(panel).getByRole("button", { name: "Restore defaults" })
+    )
     expect(sent()).toBe("ask [@Codex](codeg://agent/codex) to look")
+  })
+
+  it("has the modes of an agent that has no other settings", async () => {
+    rememberAgentOptions(
+      "gemini",
+      "gemini",
+      {
+        modes: [
+          { id: "default", name: "Default mode", description: null },
+          { id: "yolo", name: "YOLO", description: null },
+        ],
+        options: [],
+      },
+      { folder: null, values: { mode: "default", options: {} } }
+    )
+    const { sent } = await compose("[@Gemini](codeg://agent/gemini)")
+    await pickIn(await openPanel(), "Mode", "YOLO")
+    expect(sent()).toBe("[@Gemini · YOLO](codeg://agent/gemini?mode=yolo)")
   })
 
   it("take back a level the next model lacks", async () => {
@@ -336,11 +358,7 @@ describe("an agent's options on its mention", () => {
     ).toBeInTheDocument()
     fireEvent.click(within(panel).getByRole("button", { name: "Retry" }))
     expect(
-      await within(panel).findByRole(
-        "button",
-        { name: "Default (GPT-6.3 Astra)" },
-        WAIT
-      )
+      await within(panel).findByRole("button", { name: /^GPT-6.3 Astra/ }, WAIT)
     ).toBeInTheDocument()
   })
 
@@ -355,11 +373,7 @@ describe("an agent's options on its mention", () => {
     await compose("[@Codex](codeg://agent/codex)")
     const panel = await openPanel()
     expect(
-      await within(panel).findByRole(
-        "button",
-        { name: "Effort, Default (High)" },
-        WAIT
-      )
+      await within(panel).findByRole("button", { name: "Effort, High" }, WAIT)
     ).toBeInTheDocument()
   })
 

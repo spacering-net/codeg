@@ -182,6 +182,21 @@ fn visible_agent_references(blocks: &[PromptInputBlock]) -> Vec<AgentRoute> {
     references
 }
 
+/// The agents `text` mentions by their links: the wire slug of each, and the
+/// settings picked for it, as the link has them.
+pub fn mentioned_agents(text: &str) -> Vec<(String, Option<String>)> {
+    agent_reference_regex()
+        .captures_iter(text)
+        .filter_map(|capture| {
+            let options = capture.get(2).map(|options| options.as_str().to_owned());
+            Some((
+                capture.get(1)?.as_str().to_owned(),
+                options.filter(|options| !options.is_empty()),
+            ))
+        })
+        .collect()
+}
+
 /// Append prompt-local routing for every agent the user visibly linked, when
 /// this connection actually received the codeg-mcp companion's delegation
 /// group.

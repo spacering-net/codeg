@@ -3629,6 +3629,8 @@
         "mentionMore": "Weitere Ergebnisse – tippe weiter, um zu filtern",
         "mentionOptions": "Einstellungen für {agent}",
         "mentionOptionDefault": "Standard",
+        "mentionModeFollows": "Wie in dieser Unterhaltung",
+        "mentionOptionsReset": "Standardwerte wiederherstellen",
         "mentionCount": "{count, plural, one {# Ergebnis} other {# Ergebnisse}}",
         "mentionGroupFile": "Dateien",
         "mentionGroupAgent": "Agenten",

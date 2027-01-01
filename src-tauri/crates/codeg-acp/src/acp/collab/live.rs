@@ -73,7 +73,7 @@ pub struct LiveSessions {
 struct Setup {
     mode: Option<String>,
     config: BTreeMap<String, String>,
-    /// The mode is what the settings say, not the parent's.
+    /// The mode is what the user picked or the settings say, not the parent's.
     fixed_mode: bool,
 }
 
@@ -113,7 +113,14 @@ impl LiveSessions {
                     .unwrap_or_default()
             }
         };
-        let fixed_mode = mode.is_some() || config.contains_key(MODE_OPTION);
+        // What the user picked for this one comes before what the settings say
+        // for all. It was readable when the agent was started.
+        let named = options::parse(row.options.as_deref().unwrap_or_default()).unwrap_or_default();
+        let named_mode = named.iter().find(|(key, _)| key == MODE_OPTION);
+        let mode = named_mode.map(|(_, mode)| mode.clone()).or(mode);
+        let fixed_mode = mode.is_some()
+            || config.contains_key(MODE_OPTION)
+            || options::names_mode(kind, &named);
         let inherited = match row.parent_id {
             Some(parent) if !fixed_mode => {
                 switch::mode_like(&self.manager, parent, kind, false).await
@@ -277,14 +284,36 @@ impl LiveSessions {
         if named.is_empty() {
             return Ok(());
         }
-        let offered = self
+        let snapshot = self
             .manager
             .wait_for_session_options(connection_id, OPTIONS_WAIT)
             .await
-            .map_err(|error| error.to_string())?
-            .config_options;
-        let mut offered = offered;
+            .map_err(|error| error.to_string())?;
+        let mut offered = snapshot.config_options;
         for (key, value) in named {
+            if key == MODE_OPTION {
+                self.manager.note_picked_mode(connection_id, value).await;
+                // It has modes beside its options: it was opened in this one.
+                if let (None, Some(modes)) = (options::find(&offered, key), &snapshot.modes) {
+                    if modes.current_mode_id == *value {
+                        continue;
+                    }
+                    let ids = modes.available_modes.iter().map(|mode| mode.id.as_str());
+                    let all: Vec<&str> = ids.collect();
+                    if !all.contains(&value.as_str()) {
+                        let all = all.join(", ");
+                        return Err(format!("it has no mode `{value}`. It has: {all}."));
+                    }
+                    let set = self.manager.set_mode_and_wait(connection_id, value.clone());
+                    match tokio::time::timeout(SET_WAIT, set).await {
+                        Ok(Ok(_)) => continue,
+                        Ok(Err(error)) => {
+                            return Err(format!("it did not take the mode `{value}`: {error}"));
+                        }
+                        Err(_) => return Err(format!("it did not take the mode `{value}`.")),
+                    }
+                }
+            }
             let refused = || options::not_offered(&offered, key, value);
             let option = options::find(&offered, key).ok_or_else(refused)?;
             if options::holds(option, value) {

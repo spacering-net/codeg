@@ -8,7 +8,7 @@
 //! half. Every reader here is keyed on the shape of the frame, never on the
 //! agent, and this file is the only one of the mapper that looks into `meta`.
 
-use codeg_history::canonical::canonical_tool;
+use codeg_history::canonical::{canonical_tool, codeg_tool_name};
 use codeg_protocol::agent::{SubagentProgress, ToolCanonical};
 use serde_json::{Map, Value};
 
@@ -92,6 +92,9 @@ pub(super) fn tool_name(call: &Signals<'_>) -> String {
     }
     // A Codeg tool names itself in the title where the meta doesn't; its
     // input (`{task_id}`) would read as something else.
+    if let Some(name) = title.and_then(|title| codeg_tool_name(call.kind, title)) {
+        return name;
+    }
     if let Some(title) = title.filter(|title| is_codeg_tool(title)) {
         return title.to_owned();
     }

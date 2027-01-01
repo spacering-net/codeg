@@ -3629,6 +3629,8 @@
         "mentionMore": "Plus de résultats — continuez à taper pour filtrer",
         "mentionOptions": "Paramètres de {agent}",
         "mentionOptionDefault": "Par défaut",
+        "mentionModeFollows": "Comme dans cette conversation",
+        "mentionOptionsReset": "Rétablir les valeurs par défaut",
         "mentionCount": "{count, plural, one {# résultat} other {# résultats}}",
         "mentionGroupFile": "Fichiers",
         "mentionGroupAgent": "Agents",
