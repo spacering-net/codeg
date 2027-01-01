@@ -116,6 +116,41 @@ describe("applyToEdited", () => {
     expect(accept(edited, "hunk-0", "hunk-1")).toBe(expected)
   })
 
+  // The typed block shares its blank line or its "}" with the conflict, so a
+  // line diff can match either of the two
+  it.each([
+    [
+      "above",
+      text("a", "", "bar()", "", "foo {", "  x", "}", "c", "d"),
+      text("a", "", "bar()", "c", "d"),
+    ],
+    [
+      "below, with edits at both ends of the file",
+      text("a2", "", "foo {", "  x", "}", "bar {", "}", "c", "d2"),
+      text("a2", "bar {", "}", "c", "d2"),
+    ],
+    [
+      "below, repeating a line in the middle too",
+      text("a2", "", "foo {", "  x", "}", "bar {", "  x", " z", "}", "c", "d2"),
+      text("a2", "bar {", "  x", " z", "}", "c", "d2"),
+    ],
+  ])(
+    "keeps a block typed next to a conflict: %s",
+    (_where, edited, expected) => {
+      const base = text("a", "", "foo {", "  x", "}", "c", "d")
+      const ours = text("a", "c", "d")
+      const theirs = text("a", " ", "foo2 {", "  y", "};", "c", "d")
+      const hunks = computeMergeHunks(base, ours, theirs)
+      expect(hunks).toMatchObject([
+        { type: "conflict", baseStart: 1, baseCount: 4 },
+      ])
+      const accepted = new Map([[hunks[0].id, "left" as const]])
+      expect(applyToEdited(base, edited, hunks, new Map(), accepted)).toBe(
+        expected
+      )
+    }
+  )
+
   it("leaves a change that is not accepted as it was typed", () => {
     expect(accept(text("a", "mine", "c", "d", "e"), "hunk-1")).toBe(
       text("a", "mine", "c", "d", "x", "e")

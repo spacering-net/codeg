@@ -373,10 +373,8 @@ export function hunkRanges(
     })
 }
 
-/** Line diff that skips what both texts start and end with, and line endings. */
-function diffEdits(built: string, edited: string): DiffHunk[] {
-  const a = built.split(/\r?\n/)
-  const b = edited.split(/\r?\n/)
+/** Line diff that skips what both texts start and end with. */
+function diffEdits(a: string[], b: string[]): DiffHunk[] {
   let head = 0
   while (head < a.length && head < b.length && a[head] === b[head]) head++
   let tail = 0
@@ -403,7 +401,9 @@ export function locateInEdited(
   edited: string
 ): HunkRange[] {
   if (built === edited) return ranges
-  const edits = diffEdits(built, edited)
+  const builtLines = built.split(/\r?\n/)
+  const editedLines = edited.split(/\r?\n/)
+  const edits = diffEdits(builtLines, editedLines)
 
   const startInEdited = (line: number) => {
     let shift = 0
@@ -434,6 +434,17 @@ export function locateInEdited(
   return ranges.map(({ hunk, start, count }) => {
     const from = startInEdited(start)
     const to = Math.max(from, endInEdited(start + count))
+    // Typed lines that repeat some of the hunk (a blank line, a "}") can be
+    // taken for them, which puts what was typed next to the hunk inside it. If
+    // the hunk's own lines are still there in one piece, it is only those.
+    if (count > 0) {
+      const own = builtLines.slice(start, start + count)
+      for (let at = from; at + count <= to; at++) {
+        if (own.every((line, i) => line === editedLines[at + i])) {
+          return { hunk, start: at, count }
+        }
+      }
+    }
     return { hunk, start: from, count: to - from }
   })
 }
