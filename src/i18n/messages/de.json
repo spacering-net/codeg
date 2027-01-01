@@ -974,7 +974,7 @@
       "assistantsMovedHint": "Jeder Assistent, den du per @ erwähnst, hat einen eigenen Agenten und eigene ständige Anweisungen.",
       "assistantsMovedOpen": "Öffnen",
       "parallelLimit": "Gleichzeitig laufende Subagenten",
-      "parallelHint": "Pro Hauptkonversation, {min}–{max}. Am Limit startet ein neuer erst, wenn ein anderer fertig ist."
+      "parallelHint": "Pro Hauptkonversation, {min}–{max}. Am Limit startet ein neuer oder ein bereits fertiger erst wieder, wenn ein anderer fertig ist."
     },
     "actions": {
       "dragSort": "Zum Neuordnen ziehen",

@@ -109,7 +109,7 @@ const DEPTH_MIN = 1
 const DEPTH_MAX = 8
 const PARALLEL_MIN = 1
 const PARALLEL_MAX = 64
-const DEFAULT_PARALLEL = 8
+const DEFAULT_PARALLEL = 20
 
 /** The form until the settings are read. */
 const UNREAD: DelegationSettings = {

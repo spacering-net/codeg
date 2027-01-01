@@ -76,7 +76,7 @@ pub(crate) use turns::GOES_ON;
 pub use worktree::remove_if_untouched;
 
 /// How many agents of a conversation may run at once, when nobody set it.
-pub const DEFAULT_PARALLEL: usize = 8;
+pub const DEFAULT_PARALLEL: usize = 20;
 pub const MAX_PARALLEL: usize = 64;
 
 #[derive(Debug, Clone, PartialEq)]

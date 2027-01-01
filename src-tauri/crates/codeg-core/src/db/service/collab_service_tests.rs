@@ -18,7 +18,10 @@ async fn tell(
     text: &str,
 ) -> Result<MessageRow, DbError> {
     let epoch = session(conn, from).await?.map_or(0, |own| own.stop_epoch);
-    Ok(super::tell(conn, (from, epoch), to, text).await?.expect("it goes on"))
+    match super::tell(conn, (from, epoch), to, text, 64).await? {
+        Sent::Yes(sent) => Ok(*sent),
+        refused => panic!("it was not sent: {refused:?}"),
+    }
 }
 
 impl Tree {
@@ -174,6 +177,42 @@ async fn the_last_place_is_taken_once_and_one_that_waits_for_its_agents_takes_no
     let waits = RunState::WaitingForAgents;
     assert!(move_run(tree.conn(), &run_id, &[RunState::Running], waits, None).await.unwrap());
     assert!(matches!(tree.reserve(tree.root, "c", 1, 2).await, Reserved::Yes { .. }));
+}
+
+#[tokio::test]
+async fn a_message_to_one_that_has_finished_takes_a_place_and_to_one_at_work_none() {
+    let tree = Tree::new().await;
+    let (busy, run_id) = tree.at_work(tree.root, "busy").await;
+    let first = tree.done(tree.root, "first").await;
+    let second = tree.done(tree.root, "second").await;
+    let tell = |to: i32, places: usize| {
+        super::tell(tree.conn(), (tree.root, 0), to, "go on", places)
+    };
+
+    let refused = tell(first, 1).await.unwrap();
+    assert!(matches!(refused, Sent::TooMany(running) if running == [busy]));
+    assert!(inbox(tree.conn(), first).await.unwrap().is_empty());
+    assert!(matches!(tell(busy, 1).await.unwrap(), Sent::Yes(_)));
+
+    // Its place is taken as the message is written, before it runs; another
+    // message to it takes no second one.
+    assert!(matches!(tell(first, 2).await.unwrap(), Sent::Yes(_)));
+    assert!(matches!(tell(first, 2).await.unwrap(), Sent::Yes(_)));
+    assert!(matches!(tell(second, 2).await.unwrap(), Sent::TooMany(_)));
+    assert!(matches!(tree.reserve(tree.root, "new", 1, 2).await, Reserved::TooMany(_)));
+    tree.hand_over(first).await;
+    assert!(matches!(tell(first, 2).await.unwrap(), Sent::Yes(_)));
+    assert!(matches!(tell(second, 2).await.unwrap(), Sent::TooMany(_)));
+
+    // One that waits for its own agents isn't through yet.
+    tree.hand_over(busy).await;
+    let waits = RunState::WaitingForAgents;
+    assert!(move_run(tree.conn(), &run_id, &[RunState::Running], waits, None).await.unwrap());
+    assert!(matches!(tell(second, 2).await.unwrap(), Sent::Yes(_)));
+    assert!(matches!(tell(busy, 2).await.unwrap(), Sent::Yes(_)));
+    // Nor is there a limit for the user's own conversation.
+    let up = super::tell(tree.conn(), (first, 0), tree.root, "a question", 1).await.unwrap();
+    assert!(matches!(up, Sent::Yes(_)));
 }
 
 #[tokio::test]
@@ -862,7 +901,8 @@ async fn a_message_somebody_set_out_to_send_before_they_were_stopped_wakes_nobod
     let (b, _) = tree.at_work(tree.root, "b").await;
     let none = HashSet::new();
     stop(tree.conn(), a, StoppedBy::User, false, &none).await.unwrap();
-    assert!(super::tell(tree.conn(), (a, 0), b, "look").await.unwrap().is_none());
+    let sent = super::tell(tree.conn(), (a, 0), b, "look", 64).await.unwrap();
+    assert!(matches!(sent, Sent::Stopped));
     assert!(inbox(tree.conn(), b).await.unwrap().is_empty());
 }
 

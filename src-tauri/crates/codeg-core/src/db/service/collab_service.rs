@@ -542,16 +542,31 @@ pub async fn open_runs<C: ConnectionTrait>(conn: &C) -> Result<Vec<RunRow>, DbEr
         .await?)
 }
 
-/// The conversations of the tree that take one of the places.
+/// The agents of the tree that take one of the places: those that run, and
+/// those a message is about to set going.
 async fn running_in<C: ConnectionTrait>(conn: &C, root_id: i32) -> Result<Vec<i32>, DbError> {
-    Ok(run::Entity::find()
+    let mut taken: BTreeSet<i32> = run::Entity::find()
         .filter(run::Column::RootId.eq(root_id))
         .filter(run::Column::State.is_in([RunState::Starting, RunState::Running]))
         .select_only()
         .column(run::Column::ConversationId)
-        .into_tuple()
+        .into_tuple::<i32>()
         .all(conn)
-        .await?)
+        .await?
+        .into_iter()
+        .collect();
+    let woken = message::Entity::find()
+        .filter(message::Column::RootId.eq(root_id))
+        .filter(message::Column::ToId.ne(root_id))
+        .filter(message::Column::Kind.eq(MessageKind::Message))
+        .filter(message::Column::State.eq(MessageState::Pending))
+        .select_only()
+        .column(message::Column::ToId)
+        .into_tuple::<i32>()
+        .all(conn)
+        .await?;
+    taken.extend(woken);
+    Ok(taken.into_iter().collect())
 }
 
 /// Move an open run from one of `from` to `to`, keeping what its turn said.
@@ -947,23 +962,41 @@ pub async fn message<C: ConnectionTrait>(
     Ok(message::Entity::find_by_id(id).one(conn).await?)
 }
 
+#[derive(Debug)]
+pub enum Sent {
+    Yes(Box<MessageRow>),
+    /// The one it is for has finished, and there is no place for it to go on:
+    /// these run.
+    TooMany(Vec<i32>),
+    /// The sender was stopped since it set out to.
+    Stopped,
+}
+
 /// `from` writes to `to`, `epoch` being its own as it set out to. An agent the
-/// user stopped goes on with it; a root they stopped doesn't. `None`: `from`
-/// was stopped meanwhile.
+/// user stopped goes on with it; a root they stopped doesn't. One that is
+/// through with its work takes a place again, of the `places` there are; one
+/// still at it has its own.
 pub async fn tell(
     conn: &DatabaseConnection,
     (from, epoch): (i32, i32),
     to: i32,
     text: &str,
-) -> Result<Option<MessageRow>, DbError> {
+    places: usize,
+) -> Result<Sent, DbError> {
     let txn = begin_write(conn).await?;
     if session(&txn, from).await?.map_or(0, |own| own.stop_epoch) != epoch {
-        return Ok(None);
+        return Ok(Sent::Stopped);
     }
     let row = session(&txn, to)
         .await?
         .ok_or_else(|| DbError::NotFound(format!("agent {to}")))?;
     if row.parent_id.is_some() {
+        if open_run_of(&txn, to).await?.is_none() {
+            let running = running_in(&txn, row.root_id).await?;
+            if running.len() >= places && !running.contains(&to) {
+                return Ok(Sent::TooMany(running));
+            }
+        }
         resume_by_user(&txn, to).await?;
     }
     let body = capped(text, BODY_CAP);
@@ -973,7 +1006,7 @@ pub async fn tell(
     )
     .await?;
     txn.commit().await?;
-    Ok(Some(sent))
+    Ok(Sent::Yes(Box::new(sent)))
 }
 
 /// The deliveries that `run` began or went on with: what it was asked for, and

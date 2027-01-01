@@ -275,7 +275,7 @@ describe("DelegationSettingsSection", () => {
       expect(mockSetDelegationSettings).toHaveBeenCalledWith({
         enabled: true,
         depth_limit: 1,
-        parallel_limit: 8,
+        parallel_limit: 20,
         agent_defaults: {},
       })
     })

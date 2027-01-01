@@ -96,18 +96,26 @@ async fn of_two_agents_of_one_name_only_one_is_started() {
 }
 
 #[tokio::test]
-async fn no_more_run_at_once_than_may_and_a_message_wakes_one_all_the_same() {
+async fn no_more_run_at_once_than_may_whether_new_or_woken_by_a_message() {
     let rig = Rig::new().await;
     let first = rig.rested("first").await;
     let config = rig.collab.config();
     rig.collab.set_config(CollabConfig { parallel_limit: 1, ..config });
-    rig.start(rig.root, "second").await;
+    let second = rig.start(rig.root, "second").await;
     let args = json!({ "name": "third", "agent_type": "codex", "task": "do it" });
     let refused = rig.call(rig.root, START, args).await;
     assert!(refused.is_error);
     assert!(refused.text.contains("1 agents run already") && refused.text.contains("`second`"));
+    let message = |name: &str| json!({ "name": name, "message": "go on" });
+    let refused = rig.call(rig.root, TELL, message("first")).await;
+    assert!(refused.is_error);
+    assert!(refused.text.contains("it has finished") && refused.text.contains("`second`"));
+    // One at work has its place.
+    rig.tells(rig.root, "second", "and this").await;
+    rig.collab.set_config(CollabConfig { parallel_limit: 2, ..rig.collab.config() });
     rig.tells(rig.root, "first", "go on").await;
     rig.got(first, 2).await;
+    assert_eq!(rig.count(second), 1);
 }
 
 #[tokio::test]

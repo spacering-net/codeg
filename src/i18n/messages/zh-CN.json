@@ -974,7 +974,7 @@
       "assistantsMovedHint": "会话里 @ 的个人助手，各有自己的智能体和常驻指令。",
       "assistantsMovedOpen": "打开",
       "parallelLimit": "每个主会话同时运行的子会话数",
-      "parallelHint": "范围：{min}–{max}。达到上限后，要等其中一个做完才能启动新的。"
+      "parallelHint": "范围：{min}–{max}。达到上限后，要等其中一个做完，才能启动新的或让已结束的接着做。"
     },
     "actions": {
       "dragSort": "拖拽排序",

@@ -974,7 +974,7 @@
       "assistantsMovedHint": "Chaque assistant que vous @mentionnez a son propre agent et ses instructions permanentes.",
       "assistantsMovedOpen": "Ouvrir",
       "parallelLimit": "Sous-agents exécutés en même temps",
-      "parallelHint": "Par conversation principale, {min}–{max}. À la limite, un nouveau ne démarre qu’une fois un autre terminé."
+      "parallelHint": "Par conversation principale, {min}–{max}. À la limite, un nouveau ne démarre, ou un déjà terminé ne reprend, qu’une fois un autre terminé."
     },
     "actions": {
       "dragSort": "Glisser pour réordonner",

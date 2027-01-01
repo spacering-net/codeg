@@ -974,7 +974,7 @@
       "assistantsMovedHint": "The assistants you @ in conversations each have their own agent and standing instructions.",
       "assistantsMovedOpen": "Open",
       "parallelLimit": "Sub-agents running at once",
-      "parallelHint": "For each main conversation, {min}–{max}. At the limit, a new one can start only after another finishes."
+      "parallelHint": "For each main conversation, {min}–{max}. At the limit, a new one can start, or a finished one go on, only after another finishes."
     },
     "actions": {
       "dragSort": "Drag to reorder",

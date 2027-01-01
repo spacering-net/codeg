@@ -974,7 +974,7 @@
       "assistantsMovedHint": "대화에서 @하는 어시스턴트는 각자 자기 에이전트와 상시 지침을 가져요.",
       "assistantsMovedOpen": "열기",
       "parallelLimit": "동시에 실행할 하위 대화 수",
-      "parallelHint": "기본 대화마다 {min}–{max}. 한도에 도달하면 하나가 끝나야 새로 시작할 수 있습니다."
+      "parallelHint": "기본 대화마다 {min}–{max}. 한도에 도달하면 하나가 끝나야 새로 시작하거나 끝난 대화를 다시 이어갈 수 있습니다."
     },
     "actions": {
       "dragSort": "드래그하여 순서 변경",

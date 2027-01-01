@@ -25,7 +25,9 @@ use crate::db::entities::collab_message::{MessageKind, MessageState};
 use crate::db::entities::collab_run::RunState;
 use crate::db::entities::conversation;
 use crate::db::error::DbError;
-use crate::db::service::collab_service::{self as svc, NewAgent, Reserved, SessionRow, StoppedBy};
+use crate::db::service::collab_service::{
+    self as svc, NewAgent, Reserved, Sent, SessionRow, StoppedBy,
+};
 use crate::db::service::{conversation_stop_service, folder_service};
 use crate::models::agent::AgentType;
 
@@ -219,8 +221,8 @@ impl Collab {
                 let names = self.names_of(&running).await;
                 return Err(format!(
                     "{} agents run already, the most that may at once: {names}. Do not try again \
-                     now. Start this one when one of their reports has come, or give the work to \
-                     an agent you have, with `tell_agent`.",
+                     now. Start this one when one of them has finished, or give the work to one \
+                     of them, with `tell_agent`.",
                     running.len()
                 ));
             }
@@ -356,10 +358,21 @@ impl Collab {
         let epoch = self.epoch_of(caller).await?;
         let (row, how) = self.find(caller, args).await?;
         let to = row.conversation_id;
-        let sent = svc::tell(self.db(), (caller.conversation_id, epoch), to, text)
-            .await
-            .map_err(failed)?
-            .ok_or("This conversation was stopped.")?;
+        let from = (caller.conversation_id, epoch);
+        let places = self.config().parallel_limit;
+        let sent = match svc::tell(self.db(), from, to, text, places).await.map_err(failed)? {
+            Sent::Yes(sent) => sent,
+            Sent::TooMany(running) => {
+                let names = self.names_of(&running).await;
+                return Err(format!(
+                    "Not sent: it has finished, and would have to run again. {} agents run \
+                     already, the most that may at once: {names}. Do not try again now. Send it \
+                     when one of them has finished.",
+                    running.len()
+                ));
+            }
+            Sent::Stopped => return Err("This conversation was stopped.".to_owned()),
+        };
         self.changed(row.root_id).await;
         self.wake(to);
         let state = self.arrives(sent.id).await;

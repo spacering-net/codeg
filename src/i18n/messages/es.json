@@ -974,7 +974,7 @@
       "assistantsMovedHint": "Los asistentes que @mencionas tienen cada uno su propio agente e instrucciones permanentes.",
       "assistantsMovedOpen": "Abrir",
       "parallelLimit": "Subagentes en ejecución a la vez",
-      "parallelHint": "Por cada conversación principal, {min}–{max}. En el límite, hay que esperar a que uno termine para iniciar otro."
+      "parallelHint": "Por cada conversación principal, {min}–{max}. En el límite, hay que esperar a que uno termine para iniciar otro o reanudar uno ya terminado."
     },
     "actions": {
       "dragSort": "Arrastrar para reordenar",

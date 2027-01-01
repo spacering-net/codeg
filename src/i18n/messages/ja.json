@@ -974,7 +974,7 @@
       "assistantsMovedHint": "会話で @ するアシスタントは、それぞれ自分のエージェントと常駐指示を持ちます。",
       "assistantsMovedOpen": "開く",
       "parallelLimit": "同時に実行するサブ会話の数",
-      "parallelHint": "メインの会話ごとに {min}–{max}。上限に達すると、どれかが終わるまで新しく起動できません。"
+      "parallelHint": "メインの会話ごとに {min}–{max}。上限に達すると、どれかが終わるまで、新しい起動も終了済みのものの再開もできません。"
     },
     "actions": {
       "dragSort": "ドラッグして並べ替え",
