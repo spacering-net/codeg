@@ -134,6 +134,11 @@ describe("applyToEdited", () => {
       text("a2", "", "foo {", "  x", "}", "bar {", "  x", " z", "}", "c", "d2"),
       text("a2", "bar {", "  x", " z", "}", "c", "d2"),
     ],
+    [
+      "both above and below, ending like the conflict",
+      text("a", "note", "", "foo {", "  x", "}", "", "bar {", "  x", "}", "c"),
+      text("a", "note", "", "bar {", "  x", "}", "c"),
+    ],
   ])(
     "keeps a block typed next to a conflict: %s",
     (_where, edited, expected) => {
@@ -150,6 +155,12 @@ describe("applyToEdited", () => {
       )
     }
   )
+
+  it("removes nothing for an insertion when the lines around it changed", () => {
+    expect(
+      accept(text("a", "b", "c", "d(", "  1", ")", "e2"), "hunk-1").split("\n")
+    ).toEqual(["a", "b", "c", "d(", "x", "  1", ")", "e2"])
+  })
 
   it("leaves a change that is not accepted as it was typed", () => {
     expect(accept(text("a", "mine", "c", "d", "e"), "hunk-1")).toBe(

@@ -433,18 +433,25 @@ export function locateInEdited(
 
   return ranges.map(({ hunk, start, count }) => {
     const from = startInEdited(start)
+    // No lines of its own: whatever is there now was typed
+    if (count === 0) return { hunk, start: from, count }
     const to = Math.max(from, endInEdited(start + count))
+
     // Typed lines that repeat some of the hunk (a blank line, a "}") can be
     // taken for them, which puts what was typed next to the hunk inside it. If
     // the hunk's own lines are still there in one piece, it is only those.
-    if (count > 0) {
-      const own = builtLines.slice(start, start + count)
-      for (let at = from; at + count <= to; at++) {
-        if (own.every((line, i) => line === editedLines[at + i])) {
-          return { hunk, start: at, count }
-        }
+    const own = builtLines.slice(start, start + count)
+    const findOwn = (first: number, end: number) => {
+      for (let at = first; at + count <= end; at++) {
+        if (own.every((line, i) => line === editedLines[at + i])) return at
       }
+      return -1
     }
+    let at = findOwn(from, to)
+    // Or among the lines typed right before and after
+    if (at < 0) at = findOwn(endInEdited(start), startInEdited(start + count))
+    if (at >= 0) return { hunk, start: at, count }
+
     return { hunk, start: from, count: to - from }
   })
 }
