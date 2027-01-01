@@ -41,7 +41,8 @@ export interface ListedAgent {
   /** `idle`: a `parent` that does nothing. */
   status: CollabAgentStatus | "idle" | null
   statusFor: string | null
-  task: string | null
+  /** What it is for: its title, or its task where it has none. */
+  title: string | null
 }
 
 export interface AgentToolCall {
@@ -49,6 +50,8 @@ export interface AgentToolCall {
   name: string | null
   /** What `start_agent` was asked for: a kind, or a source of one. */
   agentType: AgentType | null
+  /** What `start_agent` said it is for, in a few words. */
+  title: string | null
   task: string | null
   message: string | null
   runId: string | null
@@ -166,7 +169,7 @@ function listedAgents(answer: Fields | null): ListedAgent[] | null {
             ? (status as ListedAgent["status"])
             : null,
         statusFor: text(agent, "status_for"),
-        task: text(agent, "task"),
+        title: text(agent, "title") ?? text(agent, "task"),
       },
     ]
   })
@@ -191,6 +194,7 @@ function parse(part: AdaptedToolCallPart, tool: AgentTool): AgentToolCall {
     tool,
     name: text(answer, "name") ?? text(args, "name"),
     agentType: kindOf(text(args, "agent_type")),
+    title: text(args, "title"),
     task: text(args, "task"),
     message: text(args, "message"),
     runId: text(answer, "run_id"),

@@ -42,7 +42,8 @@ async fn an_agent_gets_its_task_and_its_last_reply_comes_back_as_a_report() {
          </agent-report>"
     );
     rig.through().await;
-    assert_eq!(rig.run_of(ui).await.state, RunState::Completed);
+    let run = rig.run_of(ui).await;
+    assert_eq!((run.state, run.steps), (RunState::Completed, 2));
 
     // It keeps what it knows: a message goes on in the same place.
     let said = rig.tells(rig.root, "ui", "One more thing.").await;
@@ -50,6 +51,30 @@ async fn an_agent_gets_its_task_and_its_last_reply_comes_back_as_a_report() {
     let more = rig.got(ui, 2).await.text;
     assert!(more.starts_with("<agent-message from=\"parent\""), "{more}");
     assert_eq!(rig.stage.did(Did::Opened(ui)), 1);
+}
+
+#[tokio::test]
+async fn the_title_it_is_given_is_what_the_user_and_the_others_see() {
+    let rig = Rig::new().await;
+    let args = json!({
+        "name": "ui", "title": "Redo the login page", "agent_type": "codex", "task": "do it"
+    });
+    rig.done(rig.root, START, args).await;
+    let ui = rig.named("ui").await;
+    rig.start(rig.root, "docs").await;
+    let listed = rig.done(rig.root, LIST, json!({})).await;
+    let of = |name: &str| {
+        let agents = listed["agents"].as_array().unwrap();
+        agents.iter().find(|agent| agent["name"] == name).unwrap().clone()
+    };
+    assert_eq!(of("ui")["title"], "Redo the login page");
+    assert_eq!(of("ui").get("task"), None);
+    assert_eq!(of("docs")["task"], "do docs");
+    let tree = rig.collab.tree(rig.root).await.unwrap().expect("a tree");
+    let titles: Vec<_> = tree.agents.iter().map(|agent| agent.title.as_deref()).collect();
+    assert_eq!(titles, [Some("Redo the login page"), None]);
+    let row = conversation_service::get_by_id(&rig.db.conn, ui).await.unwrap();
+    assert_eq!(row.title.as_deref(), Some("Redo the login page"));
 }
 
 #[tokio::test]

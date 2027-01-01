@@ -4,11 +4,15 @@
     "description": "Start a coding agent on a task, as an agent of its own that lasts. It cannot see this chat. Its report comes back to you as a new message.",
     "inputSchema": {
       "type": "object",
-      "required": ["name", "agent_type", "task"],
+      "required": ["name", "title", "agent_type", "task"],
       "properties": {
         "name": {
           "type": "string",
           "description": "What to call it, e.g. 'api-review'. Must be new."
+        },
+        "title": {
+          "type": "string",
+          "description": "What it is for, in a few words and the user's language. The user sees it."
         },
         "agent_type": {
           "type": "string",

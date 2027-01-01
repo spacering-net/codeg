@@ -20,8 +20,10 @@ import {
   DelegationIdentityGlyph,
   DelegationIdentityName,
 } from "@/components/message/delegation-identity"
+import { NameDot } from "@/components/message/name-dot"
 import { useSessionViewerHost } from "@/components/message/session-viewer-host-context"
 import { useTurnAgent } from "@/components/message/turn-agent-context"
+import { useAgentPicks } from "@/components/message/use-agent-picks"
 import { useCollabIdentity } from "@/components/message/use-collab-identity"
 import { ShimmerText } from "@/components/ui/shimmer-text"
 import { useCollabAgentLive } from "@/hooks/use-collab-agent-live"
@@ -173,9 +175,10 @@ const oneLine = (text: string | null): string | null =>
   text?.replace(/\s+/g, " ").trim() || null
 
 /**
- * An agent at a piece of work: `api-review  Codex · 4 steps  Review the payment
- * change…  done · 1m 34s`, and under it what it does now or how its report
- * begins, the way into its conversation and, while it has work left, the stop.
+ * An agent at a piece of work: `Codex · api-review · Payment change · GPT-6.3
+ * Astra · High · 4 steps  Review the payment…  done · 1m 34s`, and under it what
+ * it does now or how its report begins, the way into its conversation and,
+ * while it has work left, the stop.
  * What it waits for the user with is answered here too, on the row that had
  * the last word in what it does. The panel holds what it was asked, when the
  * line cuts it short, and the whole report.
@@ -218,6 +221,14 @@ function AgentWorkRow({
   const says = useChildWords(progress ? null : childConnection)
   const elapsed = useLiveElapsed(step.key, runStatus === "running")
   const [open, setOpen] = useDisclosure(step.key, { defaultOpen: false })
+  // Those of the turns before the one it is at, and that one's.
+  const steps = (run?.steps ?? 0) + (progress?.steps ?? 0)
+  const picks = useAgentPicks(lead ? null : agent)
+  const title = lead ? null : oneLine(call.title ?? agent?.title ?? null)
+  const meta = [
+    ...picks,
+    ...(steps > 0 ? [t("header.steps", { count: steps })] : []),
+  ].join(" · ")
   const line = oneLine(words)
   const { ref: lineRef, truncated: lineCut } =
     useTruncation<HTMLSpanElement>(line)
@@ -352,36 +363,56 @@ function AgentWorkRow({
         </DetailBox>
       )}
     >
-      {/* What it was asked gets whatever room the rest leaves, the step count
-          gives way next, and nothing runs past the line's end. */}
-      <span className="flex min-w-0 items-baseline gap-2 overflow-hidden">
+      {/* What it was asked gets whatever room the rest leaves, its title and
+          figures give way next, and nothing runs past the line's end. */}
+      <span className="flex min-w-0 items-baseline gap-1.5 overflow-hidden">
         {lead ? (
           <span className="shrink-0 text-activity-secondary">{lead}</span>
         ) : null}
+        {!isParent && identity.agentType ? (
+          <>
+            <DelegationIdentityName
+              identity={identity}
+              className="max-w-[30%] shrink-0 truncate font-semibold text-foreground"
+            />
+            <NameDot />
+          </>
+        ) : null}
         <span
           dir="auto"
-          className="max-w-[45%] shrink-0 truncate font-semibold text-foreground"
+          className={cn(
+            "max-w-[30%] shrink-0 truncate text-foreground",
+            isParent || !identity.agentType ? "font-semibold" : "font-medium"
+          )}
           title={call.name ?? undefined}
         >
           {isParent ? tCollab("parent") : (agent?.name ?? call.name)}
         </span>
-        {!lead && identity.agentType ? (
-          <DelegationIdentityName
-            identity={identity}
-            className="max-w-[30%] shrink-0 truncate text-activity-secondary"
-          />
+        {title ? (
+          <>
+            <NameDot />
+            <span
+              dir="auto"
+              className="min-w-0 truncate text-foreground"
+              title={title}
+            >
+              {title}
+            </span>
+          </>
         ) : null}
-        {progress && progress.steps > 0 ? (
-          // Pulled in by the space after its dot, so the dot sits centred.
-          <span className="-ms-1 min-w-0 truncate text-activity-secondary">
-            {`· ${t("header.steps", { count: progress.steps })}`}
-          </span>
+        {meta ? (
+          <>
+            <NameDot />
+            <span className="min-w-0 truncate text-activity-secondary">
+              {meta}
+            </span>
+          </>
         ) : null}
         {line ? (
           <span
             ref={lineRef}
             dir="auto"
-            className="min-w-0 flex-1 truncate text-activity-secondary"
+            className="ms-1 min-w-0 flex-1 truncate text-activity-secondary"
           >
             {line}
           </span>
@@ -488,7 +519,7 @@ export const ListAgentsRow = memo(function ListAgentsRow({
                   dir="auto"
                   className="min-w-0 flex-1 truncate text-activity-secondary"
                 >
-                  {oneLine(agent.task)}
+                  {oneLine(agent.title)}
                 </span>
                 <span className="activity-mono shrink-0 text-xs text-activity-secondary">
                   {agent.status ? t(`status.${agent.status}`) : null}

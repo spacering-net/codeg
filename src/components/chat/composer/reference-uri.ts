@@ -104,7 +104,12 @@ export function buildAgentReferenceUri(
 /** What {@link buildAgentReferenceUri} was given. An option named twice counts
  *  as the backend counts it: the last one. */
 export function agentPicksOf(uri: string | null): AgentPicks {
-  const query = uri?.match(AGENT_URI)?.[2]
+  return picksOfQuery(uri?.match(AGENT_URI)?.[2])
+}
+
+/** The picks in the link's query alone, which is what the backend keeps of
+ *  them (`model=…&effort=…`). */
+export function picksOfQuery(query: string | null | undefined): AgentPicks {
   if (!query) return []
   const picks = new Map<string, string>()
   for (const [id, value] of new URLSearchParams(query)) {

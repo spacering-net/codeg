@@ -133,6 +133,9 @@ def reports_back(r):
 
     r.open_gate("ui-1")
     is_told(r, c, report(r, "ui", "completed", "all done"), "its last words come back as a report")
+    one, runs = look(r, conv, "ui")
+    r.check(one and one["title"] == "Work of ui", "it has the title it was given", one)
+    r.check(runs and runs[-1]["steps"] >= 1, "and what it did is counted", runs)
     turns, words = r.snap(c)["turns"], r.items(c, "assistant_text")
     r.check(len(turns) == 2 and turns[-1]["stop_reason"] == "end_turn", "which starts a turn", turns)
     r.check(words[-1:] and words[-1].get("text") == "heard you", "that is answered", [brief(i) for i in words])

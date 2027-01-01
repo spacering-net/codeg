@@ -215,6 +215,23 @@ function isToggle(row: MentionRow): boolean {
   )
 }
 
+/** What each pick reads as: its value's name, or a switch's own. */
+export function pickLabels(
+  rows: readonly MentionRow[],
+  picks: AgentPicks,
+  toggleLabels: { on: string; off: string }
+): string[] {
+  return picks.map(([key, value]) => {
+    const row = rowOf(rows, key)
+    if (!row) return value
+    const shown = optionValueLabel(row, value, toggleLabels) ?? value
+    if (!isToggle(row)) return shown
+    return ["on", "true"].includes(value.toLowerCase())
+      ? row.option.name
+      : `${row.option.name}: ${shown}`
+  })
+}
+
 /**
  * What the mention reads as: the agent's name, then each pick ("Codex ·
  * GPT-6.3 Astra · High"). `label` is what it read as with `before` picked.
@@ -228,14 +245,5 @@ export function mentionLabel(
 ): string {
   const end = before.length > 0 ? label.indexOf(SEPARATOR) : -1
   const name = end > 0 ? label.slice(0, end) : label
-  const parts = picks.map(([key, value]) => {
-    const row = rowOf(rows, key)
-    if (!row) return value
-    const shown = optionValueLabel(row, value, toggleLabels) ?? value
-    if (!isToggle(row)) return shown
-    return ["on", "true"].includes(value.toLowerCase())
-      ? row.option.name
-      : `${row.option.name}: ${shown}`
-  })
-  return [name, ...parts].join(SEPARATOR)
+  return [name, ...pickLabels(rows, picks, toggleLabels)].join(SEPARATOR)
 }

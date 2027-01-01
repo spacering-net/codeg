@@ -892,6 +892,7 @@ describe("MessageNavList", () => {
           tool: "start_agent" as const,
           name: "tests",
           agentType: "codex" as const,
+          title: "Get the tests green",
           task: "Fix the failing tests",
           message: null,
           runId: null,
@@ -904,8 +905,8 @@ describe("MessageNavList", () => {
       }
       renderList({ entries: [{ ...entries[1], subAgents: [started] }] })
       const agent = screen.getByTestId("nav-sub-agent")
-      expect(agent).toHaveTextContent("tests")
-      expect(agent).toHaveTextContent("Fix the failing tests")
+      expect(agent).toHaveTextContent("Codex·tests")
+      expect(agent).toHaveTextContent("Get the tests green")
       expect(within(agent).getByText("done")).toBeInTheDocument()
       fireEvent.click(agent)
       expect(opened).toEqual([{ kind: "collab", conversationId: 7 }])

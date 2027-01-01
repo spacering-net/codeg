@@ -38,6 +38,7 @@ impl MigrationTrait for Migration {
                     // What names are compared by. NULL once the conversation is
                     // deleted: its name is free again.
                     .col(ColumnDef::new(CollabSession::NameKey).text())
+                    .col(ColumnDef::new(CollabSession::Title).text())
                     .col(ColumnDef::new(CollabSession::Task).text())
                     .col(ColumnDef::new(CollabSession::Options).text())
                     .col(ColumnDef::new(CollabSession::WorktreeBase).text())
@@ -113,6 +114,12 @@ impl MigrationTrait for Migration {
                             .boolean()
                             .not_null()
                             .default(false),
+                    )
+                    .col(
+                        ColumnDef::new(CollabRun::Steps)
+                            .integer()
+                            .not_null()
+                            .default(0),
                     )
                     .col(ColumnDef::new(CollabRun::Reply).text())
                     .col(ColumnDef::new(CollabRun::Error).text())
@@ -302,6 +309,7 @@ enum CollabSession {
     Depth,
     Name,
     NameKey,
+    Title,
     Task,
     Options,
     WorktreeBase,
@@ -323,6 +331,7 @@ enum CollabRun {
     Recipients,
     UserSpoke,
     Nudged,
+    Steps,
     Reply,
     Error,
     StoppedBy,

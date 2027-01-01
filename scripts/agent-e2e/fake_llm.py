@@ -73,7 +73,7 @@ def own_tool(kind, arg, agent, turns):
         return ASK_USER, question(arg)
     name, _, rest = arg.partition(" ")
     if kind == "START":
-        given = {"name": name, "agent_type": agent}
+        given = {"name": name, "title": f"Work of {name}", "agent_type": agent}
         named = re.findall(r'"options":\s*"([^"]+)"', "\n".join(turn[1] for turn in turns))
         if rest.startswith("?"):
             options, _, rest = rest[1:].partition(" ")

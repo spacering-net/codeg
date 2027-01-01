@@ -94,21 +94,47 @@ if (typeof window !== "undefined") {
 const COLLAB_ROOT_ID = 200
 const COLLAB_AGENTS = (
   [
-    ["tests", "completed", "Run the test suite and say what fails."],
-    ["fix", "waiting_for_user", "Fix the CSV export of empty rows."],
-    ["docs", "running", "Update the export page of the manual."],
-    ["review", "waiting_for_limit", "Review the change once it is in."],
-    ["survey", "waiting_for_agents", "Look for other callers of the export."],
-    ["old", "stopped", "Try the export with the previous schema."],
+    [
+      "tests",
+      "completed",
+      "Run the tests",
+      "Run the test suite and say what fails.",
+    ],
+    [
+      "fix",
+      "waiting_for_user",
+      "Fix the CSV export",
+      "Fix the CSV export of empty rows.",
+    ],
+    [
+      "docs",
+      "running",
+      "Update the manual",
+      "Update the export page of the manual.",
+    ],
+    [
+      "review",
+      "waiting_for_limit",
+      "Review the change",
+      "Review the change once it is in.",
+    ],
+    [
+      "survey",
+      "waiting_for_agents",
+      "Find other callers",
+      "Look for other callers of the export.",
+    ],
+    ["old", "stopped", null, "Try the export with the previous schema."],
   ] as const
-).map(([name, status, task], index) => ({
+).map(([name, status, title, task], index) => ({
   conversation_id: COLLAB_ROOT_ID + index + 1,
   parent_id: COLLAB_ROOT_ID,
   name,
   agent_type: index % 2 === 0 ? ("codex" as const) : ("claude_code" as const),
   bot_uid: null,
+  title,
   task,
-  options: null,
+  options: index === 0 ? "model=gpt-6.3-astra&effort=high" : null,
   status,
   since: "2026-12-31T08:00:00Z",
   deleted: false,
@@ -129,6 +155,7 @@ const COLLAB_TREE: CollabTree = {
           ? agent.status
           : "running",
     request: agent.task,
+    steps: 12,
     reply:
       agent.status === "completed"
         ? "Two tests fail, both in `export.test.ts`: an empty row is dropped."

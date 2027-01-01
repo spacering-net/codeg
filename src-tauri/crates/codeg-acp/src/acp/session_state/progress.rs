@@ -4,7 +4,7 @@
 use crate::acp::delegation::types::{BlockedKind, BlockedOn};
 use crate::db::service::pending_question_service;
 
-use super::{LiveContentBlock, SessionState};
+use super::{LiveContentBlock, SessionState, ToolCallStatus};
 
 impl SessionState {
     /// The title of the tool call the turn in flight made last, finished or
@@ -18,6 +18,16 @@ impl SessionState {
             _ => None,
         })?;
         last_nonempty_line(&call.label).map(|label| truncate_one_line(label, max_chars))
+    }
+
+    /// How many tool calls the turn in flight has finished: what the step bar
+    /// counts.
+    pub(crate) fn finished_steps(&self) -> usize {
+        let calls = self.active_tool_calls.values();
+        let over = |status: &ToolCallStatus| {
+            matches!(status, ToolCallStatus::Completed | ToolCallStatus::Failed)
+        };
+        calls.filter(|call| over(&call.status)).count()
     }
 
     /// Whether the agent waits for the user on something it asked by itself. A

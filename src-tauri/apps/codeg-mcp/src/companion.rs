@@ -4459,7 +4459,7 @@ mod tests {
             schema(0)["properties"]["isolation"]["enum"],
             json!(["worktree"])
         );
-        for text in ["name", "task", "options", "working_dir"] {
+        for text in ["name", "title", "task", "options", "working_dir"] {
             assert_eq!(schema(0)["properties"][text]["type"], "string", "{text}");
         }
         assert_eq!(schema(1)["required"], json!(["name", "message"]));
@@ -8542,7 +8542,7 @@ mod tests {
         });
         let start = start_schema(&ctx_on(&sock)).await;
         let input = &start["inputSchema"];
-        assert_eq!(input["required"], json!(["name", "task"]));
+        assert_eq!(input["required"], json!(["name", "title", "task"]));
         let bot = input["properties"]["bot"]["description"].as_str().unwrap();
         assert!(bot.starts_with(BOT_DESCRIPTION), "{bot}");
         assert!(bot.contains("u3: Reviewer [Codex CLI] — Reviews diffs"), "{bot}");

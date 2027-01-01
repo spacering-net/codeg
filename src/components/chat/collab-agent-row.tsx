@@ -5,14 +5,18 @@ import { useTranslations } from "next-intl"
 import { Loader2, Square } from "lucide-react"
 
 import { CollabAgentBadge } from "@/components/message/collab-status-badge"
-import { DelegationIdentityAvatar } from "@/components/message/delegation-identity"
+import {
+  DelegationIdentityAvatar,
+  DelegationIdentityName,
+} from "@/components/message/delegation-identity"
+import { NameDot } from "@/components/message/name-dot"
 import { useCollabIdentity } from "@/components/message/use-collab-identity"
 import { Button } from "@/components/ui/button"
 import { collabAgentIsAtWork, type CollabAgent } from "@/lib/collab"
 import { cn } from "@/lib/utils"
 
-/** An agent another one started: who it is, how it stands and what it was
- *  asked, with the way into its conversation and, while it has work left, the
+/** An agent another one started: who it is, how it stands and what it is
+ *  for, with the way into its conversation and, while it has work left, the
  *  stop. `className` is the row's box, as the list it is in draws it. */
 export const CollabAgentRow = memo(function CollabAgentRow({
   agent,
@@ -27,7 +31,7 @@ export const CollabAgentRow = memo(function CollabAgentRow({
   onOpen: ((agent: CollabAgent) => void) | null
   onStop: (conversationId: number) => void
   stopping: boolean
-  /** All on one line, or the task under the name. */
+  /** All on one line, or what it is for under the name. */
   layout?: "line" | "stacked"
   className?: string
 }) {
@@ -37,17 +41,28 @@ export const CollabAgentRow = memo(function CollabAgentRow({
   const name = (
     <span
       className={cn(
-        "truncate font-medium text-foreground",
-        stacked ? "min-w-0" : "max-w-[50%] shrink-0"
+        "flex items-center gap-1 text-foreground",
+        stacked ? "min-w-0" : "max-w-[60%] shrink-0"
       )}
-      title={agent.name}
     >
-      {agent.name}
+      <DelegationIdentityName
+        identity={identity}
+        className="max-w-[60%] shrink-0 truncate font-medium"
+      />
+      <NameDot />
+      <span dir="auto" className="min-w-0 truncate" title={agent.name}>
+        {agent.name}
+      </span>
     </span>
   )
-  const task = agent.task ? (
-    <span className="min-w-0 truncate text-muted-foreground" title={agent.task}>
-      {agent.task}
+  const purpose = agent.title ?? agent.task
+  const task = purpose ? (
+    <span
+      dir="auto"
+      className="min-w-0 truncate text-muted-foreground"
+      title={agent.task || purpose}
+    >
+      {purpose}
     </span>
   ) : null
   const body = (

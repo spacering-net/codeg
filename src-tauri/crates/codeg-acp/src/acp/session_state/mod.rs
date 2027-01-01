@@ -1186,6 +1186,7 @@ impl SessionState {
             stop_reason: stop_reason.to_owned(),
             error: self.last_turn_error.clone(),
             reply: self.last_assistant_text.clone(),
+            steps: self.finished_steps(),
             at: Utc::now(),
         });
     }

@@ -37,6 +37,8 @@ export interface CollabAgent {
   agent_type: AgentType
   /** The owner's assistant it runs as (its `uid`). */
   bot_uid: string | null
+  /** What it is for in a few words, where that was given. */
+  title: string | null
   task: string
   /** What the user picked for it, as `model=…&effort=…`. */
   options: string | null
@@ -56,6 +58,8 @@ export interface CollabRun {
   conversation_id: number
   state: CollabRunState
   request: string
+  /** The tool calls its turns so far have finished. */
+  steps: number
   reply: string | null
   error: string | null
   stopped_by: CollabStoppedBy | null

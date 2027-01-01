@@ -10,6 +10,7 @@ export function collabAgentFixture(
     name: "tests",
     agent_type: "codex",
     bot_uid: null,
+    title: null,
     task: "Fix the failing tests",
     options: null,
     status: "running",

@@ -173,6 +173,7 @@ async fn ensure_session<C: ConnectionTrait>(
         depth: Set(depth),
         name: Set(None),
         name_key: Set(None),
+        title: Set(None),
         task: Set(None),
         options: Set(None),
         worktree_base: Set(None),
@@ -232,6 +233,9 @@ pub struct NewAgent<'a> {
     pub folder_id: i32,
     pub agent_type: AgentType,
     pub instance: Option<&'a AgentInstanceId>,
+    /// What it is for in a few words, as the one that starts it puts it.
+    pub label: Option<String>,
+    /// Its conversation's.
     pub title: Option<String>,
     /// The assistant it runs as.
     pub assistant: Option<AssistantLink>,
@@ -305,6 +309,14 @@ pub async fn reserve(conn: &DatabaseConnection, new: NewAgent<'_>) -> Result<Res
         new.assistant,
     )
     .await?;
+    if new.label.is_some() {
+        // Given on purpose: no title the agent finds for itself takes its place.
+        conversation::Entity::update_many()
+            .col_expr(conversation::Column::TitleLocked, Expr::value(true))
+            .filter(conversation::Column::Id.eq(row.id))
+            .exec(&txn)
+            .await?;
+    }
     let now = Utc::now();
     session::ActiveModel {
         conversation_id: Set(row.id),
@@ -313,6 +325,7 @@ pub async fn reserve(conn: &DatabaseConnection, new: NewAgent<'_>) -> Result<Res
         depth: Set(parent.depth + 1),
         name: Set(Some(new.name.to_owned())),
         name_key: Set(Some(new.name_key.to_owned())),
+        title: Set(new.label.clone()),
         task: Set(Some(task.clone())),
         options: Set(new.options.map(str::to_owned)),
         worktree_base: Set(new.worktree.then(String::new)),
@@ -470,6 +483,7 @@ async fn open_run<C: ConnectionTrait>(
         recipients: Set(ids_json(recipients)),
         user_spoke: Set(false),
         nudged: Set(false),
+        steps: Set(0),
         reply: Set(None),
         error: Set(None),
         stopped_by: Set(None),
@@ -557,6 +571,24 @@ pub async fn move_run<C: ConnectionTrait>(
         update = update.col_expr(run::Column::Reply, Expr::value(capped(reply, BODY_CAP)));
     }
     Ok(update.exec(conn).await?.rows_affected > 0)
+}
+
+/// A turn of the run ended that finished `steps` tool calls.
+pub async fn add_steps<C: ConnectionTrait>(
+    conn: &C,
+    run_id: &str,
+    steps: usize,
+) -> Result<(), DbError> {
+    if steps == 0 {
+        return Ok(());
+    }
+    let steps = i32::try_from(steps).unwrap_or(i32::MAX);
+    run::Entity::update_many()
+        .col_expr(run::Column::Steps, Expr::col(run::Column::Steps).add(steps))
+        .filter(run::Column::Id.eq(run_id))
+        .exec(conn)
+        .await?;
+    Ok(())
 }
 
 /// The user wrote to the agent while it worked.

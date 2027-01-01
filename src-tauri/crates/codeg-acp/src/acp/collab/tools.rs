@@ -183,9 +183,11 @@ impl Collab {
         let _starting = self.is_starting(caller.conversation_id);
         let epoch = self.epoch_of(caller).await?;
         let launch = self.inner.starts.prepare(caller, args, &config).await?;
+        let label = text_of(args, "title").map(listed);
+        let title = label.clone().unwrap_or_else(|| listed(task));
         // Held until the row has it: an extension switched off meanwhile must
         // not have named it.
-        let chosen = self.inner.starts.title(caller, &launch, listed(task)).await;
+        let chosen = self.inner.starts.title(caller, &launch, title.clone()).await;
         let key = names::key_of(name);
         let new = NewAgent {
             parent_id: caller.conversation_id,
@@ -196,7 +198,8 @@ impl Collab {
             folder_id: launch.folder_id,
             agent_type: launch.agent_type,
             instance: Some(&launch.instance),
-            title: title_to_write(chosen.as_ref(), Some(listed(task))),
+            label,
+            title: title_to_write(chosen.as_ref(), Some(title)),
             assistant: launch.assistant.clone(),
             worktree,
             depth_limit: i32::try_from(config.depth_limit).unwrap_or(i32::MAX),
@@ -522,7 +525,7 @@ impl Collab {
             .into_iter()
             .map(|(done, at, entry)| match oldest {
                 Some(oldest) if done && at < oldest => {
-                    let keep = ["name", "relation", "agent_type", "status", "task"];
+                    let keep = ["name", "relation", "agent_type", "status", "title", "task"];
                     let mut entry = entry;
                     if let Some(entry) = entry.as_object_mut() {
                         entry.retain(|key, _| keep.contains(&key.as_str()));
@@ -608,9 +611,11 @@ impl Collab {
         entry.insert("agent_type".into(), there.agent_type.clone().into());
         entry.insert("status".into(), json!(status));
         entry.insert("status_for".into(), how_long(since, now).into());
-        if let Some(task) = &row.task {
-            entry.insert("task".into(), listed(task).into());
-        }
+        match (&row.title, &row.task) {
+            (Some(title), _) => entry.insert("title".into(), title.clone().into()),
+            (None, Some(task)) => entry.insert("task".into(), listed(task).into()),
+            (None, None) => None,
+        };
         if how == "child" {
             self.listed_child(caller, row, status, run.as_ref(), messages, &mut entry)
                 .await?;

@@ -17,6 +17,7 @@ import {
   collabAgentFixture,
   collabTreeFixture,
 } from "@/lib/collab-test-fixtures"
+import { rememberAgentOptions } from "@/lib/known-agent-options"
 import { ContentPartsRenderer } from "../../content-parts-renderer"
 import { resetDisclosureStore } from "../disclosure-store"
 
@@ -109,6 +110,7 @@ function run(over: Partial<CollabRun> = {}): CollabRun {
     conversation_id: 7,
     state: "running",
     request: "Fix the failing tests",
+    steps: 0,
     reply: null,
     error: null,
     stopped_by: null,
@@ -169,6 +171,52 @@ describe("start_agent", () => {
     expect(row()).toHaveTextContent("Fix the failing tests")
     expect(within(row()).getByText("running")).toBeInTheDocument()
     expect(row()).toHaveAttribute("data-status", "running")
+  })
+
+  it("begins with the agent, then its name, title, picks and steps", () => {
+    given({ status: "completed", options: "model=gpt-6.3-astra&effort=high" }, [
+      { ...DONE, steps: 12 },
+    ])
+    const input = { ...JSON.parse(START.input!), title: "Get them green" }
+    draw([{ ...START, input: JSON.stringify(input) }])
+    expect(row()).toHaveTextContent(
+      "Codex·tests·Get them green·gpt-6.3-astra · high · 12 stepsFix the failing tests"
+    )
+  })
+
+  it("calls what was picked by the names its last session gave", () => {
+    const select = (id: string, category: string, value: string) => ({
+      id,
+      name: id,
+      category,
+      kind: {
+        type: "select" as const,
+        current_value: value,
+        options: [{ value, name: value.toUpperCase() }],
+        groups: [],
+      },
+    })
+    rememberAgentOptions(
+      "codex",
+      "codex",
+      {
+        modes: [],
+        options: [
+          select("model", "model", "astra"),
+          select("reasoning_effort", "thought_level", "high"),
+        ],
+      },
+      { folder: null, values: { mode: null, options: {} } }
+    )
+    given({ status: "running", options: "model=astra&effort=high" })
+    draw([START])
+    expect(row()).toHaveTextContent("Codex·tests·ASTRA · HIGH")
+  })
+
+  it("leaves out what it wasn't given", () => {
+    given({ status: "running" })
+    draw([START])
+    expect(row()).toHaveTextContent("Codex·testsFix the failing tests")
   })
 
   it("leads into its conversation, and stops it", () => {
@@ -325,13 +373,15 @@ describe("list_agents and stop_agent", () => {
       agents: [
         { name: "ui", status: "waiting_for_limit", status_for: "4m" },
         { name: "docs", status: "completed", task: "Write them" },
+        { name: "qa", status: "completed", title: "Try it all" },
       ],
     })
     draw([call("list_agents", {}, { output })])
-    expect(row()).toHaveTextContent("2 agents")
+    expect(row()).toHaveTextContent("3 agents")
     fireEvent.click(row().querySelector(":scope > button")!)
     expect(row()).toHaveTextContent("waiting for usage limit · 4m")
     expect(row()).toHaveTextContent("Write them")
+    expect(row()).toHaveTextContent("Try it all")
   })
 
   it("names the one it stopped", () => {

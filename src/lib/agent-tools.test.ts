@@ -118,6 +118,7 @@ describe("finding what a call is about", () => {
     conversation_id: agent.conversation_id,
     state: "completed",
     request: "",
+    steps: 0,
     reply: null,
     error: null,
     stopped_by: null,

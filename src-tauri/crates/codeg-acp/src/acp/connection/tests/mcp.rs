@@ -201,6 +201,7 @@ async fn an_agent_of_another_gets_the_tools_of_its_place() {
             folder_id,
             agent_type: AgentType::Codex,
             instance: None,
+            label: None,
             title: None,
             assistant: None,
             worktree: false,

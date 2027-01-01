@@ -41,7 +41,12 @@ describe("SubAgentOverlay", () => {
   it("opens from its chip into a row per agent, those done included", () => {
     renderOverlay([
       agent({ conversation_id: 7, name: "tests", status: "running" }),
-      agent({ conversation_id: 8, name: "review", status: "completed" }),
+      agent({
+        conversation_id: 8,
+        name: "review",
+        title: "Read the change",
+        status: "completed",
+      }),
     ])
     expect(screen.queryByText("tests")).not.toBeInTheDocument()
 
@@ -50,6 +55,9 @@ describe("SubAgentOverlay", () => {
     expect(rows).toHaveLength(2)
     expect(rows[0]).toHaveTextContent("running")
     expect(rows[1]).toHaveTextContent("done")
+    // The agent, its name, and what it is for: its title, else its task.
+    expect(rows[0]).toHaveTextContent(/Codex·tests.*Fix the failing tests/)
+    expect(rows[1]).toHaveTextContent(/Codex·review.*Read the change/)
   })
 
   it("opens an agent's conversation, and stops the one with work left", () => {

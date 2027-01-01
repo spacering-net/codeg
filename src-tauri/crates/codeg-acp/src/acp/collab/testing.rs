@@ -102,6 +102,7 @@ pub async fn start_under(db: &DatabaseConnection, parent_id: i32, name: &str) ->
         folder_id: parent.folder_id,
         agent_type: crate::models::agent::AgentType::Codex,
         instance: None,
+        label: None,
         title: None,
         assistant: None,
         worktree: false,

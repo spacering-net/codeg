@@ -59,6 +59,8 @@ pub struct AgentView {
     pub name: String,
     pub agent_type: String,
     pub bot_uid: Option<String>,
+    /// What it is for in a few words, where that was given.
+    pub title: Option<String>,
     pub task: String,
     pub options: Option<String>,
     pub status: AgentStatus,
@@ -75,6 +77,8 @@ pub struct RunView {
     pub conversation_id: i32,
     pub state: RunState,
     pub request: String,
+    /// The tool calls its turns so far have finished.
+    pub steps: i32,
     pub reply: Option<String>,
     pub error: Option<String>,
     pub stopped_by: Option<StoppedBy>,
@@ -167,6 +171,7 @@ impl Collab {
                 name: row.name.clone().unwrap_or_default(),
                 agent_type: there.agent_type.clone(),
                 bot_uid: there.bot_uid.clone(),
+                title: row.title.clone(),
                 task: short(row.task.as_deref().unwrap_or_default()),
                 options: row.options.clone(),
                 status: status_of(run.map(|run| run.state), limit, user),
@@ -188,6 +193,7 @@ impl Collab {
                     conversation_id: run.conversation_id,
                     state: run.state,
                     request: short(&run.request),
+                    steps: run.steps,
                     reply: run.reply.as_deref().map(short),
                     error: run.error.as_deref().map(short),
                     stopped_by: StoppedBy::of(run),

@@ -175,6 +175,7 @@ impl Stage {
             stop_reason: stop_reason.to_owned(),
             error: None,
             reply: reply.map(str::to_owned),
+            steps: 2,
             at: Utc::now(),
         });
     }

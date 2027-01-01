@@ -52,6 +52,8 @@ pub struct Model {
     pub user_spoke: bool,
     /// It was told once to go on after requests nobody answered.
     pub nudged: bool,
+    /// The tool calls its turns have finished so far.
+    pub steps: i32,
     /// What its last turn said.
     #[sea_orm(column_type = "Text", nullable)]
     pub reply: Option<String>,

@@ -46,6 +46,7 @@ impl Tree {
             folder_id: self.folder,
             agent_type: AgentType::Codex,
             instance: None,
+            label: None,
             title: None,
             assistant: None,
             worktree: false,
@@ -817,6 +818,7 @@ async fn an_agent_is_not_started_by_one_that_was_stopped_since_it_asked() {
         folder_id: tree.folder,
         agent_type: AgentType::Codex,
         instance: None,
+        label: None,
         title: None,
         assistant: None,
         worktree: false,
@@ -876,4 +878,40 @@ async fn an_agent_hears_that_its_message_to_the_one_above_may_be_lost() {
     let claimed = claim(tree.conn(), &waiting, Channel::Turn, own.stop_epoch).await.unwrap();
     let woken = lose(tree.conn(), &claimed.unwrap().delivery_id, true).await.unwrap();
     assert_eq!(woken, [below]);
+}
+
+#[tokio::test]
+async fn a_title_it_was_given_is_its_conversations_for_good() {
+    let tree = Tree::new().await;
+    let new = NewAgent {
+        parent_id: tree.root,
+        name: "ui",
+        name_key: "ui",
+        task: "You are a reviewer. Look at the page.",
+        options: None,
+        folder_id: tree.folder,
+        agent_type: AgentType::Codex,
+        instance: None,
+        label: Some("Review the page".to_owned()),
+        title: Some("Review the page".to_owned()),
+        assistant: None,
+        worktree: false,
+        depth_limit: 8,
+        parallel_limit: 8,
+        epoch: 0,
+    };
+    let Reserved::Yes { conversation, run_id, .. } = reserve(tree.conn(), new).await.unwrap() else {
+        panic!("it starts");
+    };
+    let own = session(tree.conn(), conversation.id).await.unwrap().unwrap();
+    assert_eq!(own.title.as_deref(), Some("Review the page"));
+    let found = "Codex's own title".to_owned();
+    conversation_service::refresh_auto_title(tree.conn(), conversation.id, found).await.unwrap();
+    let row = conversation_service::get_by_id(tree.conn(), conversation.id).await.unwrap();
+    assert_eq!(row.title.as_deref(), Some("Review the page"));
+
+    for steps in [3, 0, 2] {
+        add_steps(tree.conn(), &run_id, steps).await.unwrap();
+    }
+    assert_eq!(run(tree.conn(), &run_id).await.unwrap().unwrap().steps, 5);
 }

@@ -22,6 +22,9 @@ pub struct Model {
     /// conversation is deleted.
     #[sea_orm(column_type = "Text", nullable)]
     pub name_key: Option<String>,
+    /// What it was started for, in the few words the user is shown.
+    #[sea_orm(column_type = "Text", nullable)]
+    pub title: Option<String>,
     /// What it was started for.
     #[sea_orm(column_type = "Text", nullable)]
     pub task: Option<String>,

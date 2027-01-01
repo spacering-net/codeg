@@ -1546,6 +1546,8 @@ fn the_latest_step_is_the_call_that_started_last() {
     assert_eq!(s.latest_step(100).as_deref(), Some("edit 完成.rs"));
     s.apply_event(&settle("a-2", "failed"));
     assert_eq!(s.latest_step(6).as_deref(), Some("edit 完…"), "finished or not");
+    s.apply_event(&tool_call("b-3", "run ls", "in_progress"));
+    assert_eq!(s.finished_steps(), 2);
 }
 
 #[test]

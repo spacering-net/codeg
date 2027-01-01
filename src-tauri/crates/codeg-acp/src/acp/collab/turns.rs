@@ -34,6 +34,8 @@ pub struct EndedTurn {
     /// What it failed on, in the agent's words.
     pub error: Option<String>,
     pub reply: Option<String>,
+    /// The tool calls it finished.
+    pub steps: usize,
     pub at: DateTime<Utc>,
 }
 
@@ -196,6 +198,7 @@ impl Collab {
             // The user's, or one of a run that was stopped.
             return Ok(());
         }
+        svc::add_steps(self.db(), &run.id, turn.steps).await?;
         let outcome = turn.outcome();
         if let Some(said) = self.state().held.get_mut(&run.id) {
             // The run ends once what runs is through, with what it said last.
