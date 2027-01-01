@@ -790,15 +790,38 @@ impl SessionRead {
 /// holds"). A session that several of them are on is parsed once. Blocking.
 #[derive(Default)]
 pub struct SegmentReader {
+    without_images: bool,
     events: Vec<(SessionRead, Vec<AgentEvent>)>,
     details: Vec<(SessionRead, ConversationDetail)>,
 }
 
 impl SegmentReader {
+    /// One whose items may be without their pictures' data
+    /// ([`AgentParser::read_events_without_images`]).
+    pub fn without_images() -> Self {
+        Self {
+            without_images: true,
+            ..Self::default()
+        }
+    }
+
+    fn read(
+        &self,
+        parser: &dyn AgentParser,
+        external_id: &str,
+        label: &str,
+    ) -> Result<Vec<AgentEvent>, ParseError> {
+        if self.without_images {
+            parser.read_events_without_images(external_id, label)
+        } else {
+            parser.read_events(external_id, label)
+        }
+    }
+
     /// The segment's items, in its turns.
     pub fn events(&mut self, at: SegmentAt<'_>) -> Result<Vec<AgentEvent>, ParseError> {
         if at.stretch.is_whole() {
-            return at.parser().read_events(at.external_id, at.label);
+            return self.read(&*at.parser(), at.external_id, at.label);
         }
         let mut events = at.stretch.of_events(self.session_events(at)?);
         relabel(&mut events, at.label);
@@ -865,9 +888,7 @@ impl SegmentReader {
         let place = match known {
             Some(place) => place,
             None => {
-                let events = session
-                    .parser()
-                    .read_events(&session.external_id, &session.label)?;
+                let events = self.read(&*session.parser(), &session.external_id, &session.label)?;
                 self.events.push((session, events));
                 self.events.len() - 1
             }

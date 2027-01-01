@@ -43,6 +43,7 @@ use crate::models::{
     UnifiedMessage,
 };
 use crate::parsers::claude::group_into_turns;
+use crate::parsers::jsonl_file::JsonlFile;
 use crate::parsers::{
     backfill_turn_durations, compute_session_stats, folder_name_from_path,
     infer_context_window_max_tokens, is_safe_subagent_id, merge_context_window_stats,
@@ -752,7 +753,7 @@ pub fn structure_tool_output(canonical: Option<&CanonicalTool>, text: String) ->
     }
 }
 
-fn parse_transcript(log: &[u8], meta: &SessionMeta) -> Transcript {
+fn parse_transcript(log: &mut JsonlFile, meta: &SessionMeta) -> std::io::Result<Transcript> {
     let mut messages: Vec<UnifiedMessage> = Vec::new();
     let mut seen_ids: HashSet<String> = HashSet::new();
     let mut first_prompt_text = None;
@@ -761,15 +762,13 @@ fn parse_transcript(log: &[u8], meta: &SessionMeta) -> Transcript {
     // The newest prompt's time: every record after it happened no earlier.
     let mut cursor = meta.created_at;
 
-    for line in log.split(|b| *b == b'\n') {
-        let Ok(line) = std::str::from_utf8(line) else {
-            continue;
-        };
+    for line in log.lines()? {
+        let line = line?.text;
         if line.trim().is_empty() {
             continue;
         }
         // A trailing line can be half-written while a turn streams.
-        let Ok(record) = serde_json::from_str::<Value>(line) else {
+        let Ok(record) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
         let Some(data) = record.get("data") else {
@@ -860,13 +859,13 @@ fn parse_transcript(log: &[u8], meta: &SessionMeta) -> Transcript {
         .iter()
         .map(|m| m.completed_at.unwrap_or(m.timestamp))
         .max();
-    Transcript {
+    Ok(Transcript {
         messages,
         first_prompt_text,
         first_ts,
         last_ts,
         thinking_model,
-    }
+    })
 }
 
 /// Everything both the summary and the detail path need, read ONCE so the two
@@ -879,11 +878,11 @@ struct Session {
 
 impl Session {
     fn read(log_path: &Path) -> std::io::Result<(Self, u64)> {
-        let log = fs::read(log_path)?;
+        let mut log = JsonlFile::open(log_path)?;
         let meta_bytes = fs::read(log_path.with_extension("json")).ok();
         let meta = parse_meta(meta_bytes.as_deref());
-        let transcript = parse_transcript(&log, &meta);
-        Ok((Self { meta, transcript }, log.len() as u64))
+        let transcript = parse_transcript(&mut log, &meta)?;
+        Ok((Self { meta, transcript }, log.size()))
     }
 
     fn title(&self) -> Option<String> {

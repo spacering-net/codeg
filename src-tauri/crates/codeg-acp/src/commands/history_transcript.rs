@@ -98,7 +98,8 @@
 //! fallback takes for it is a guess, which would put another conversation's
 //! words under this one; once this view has written an id down, it is the
 //! row's. A segment that can't be read, the current one too, is left out and
-//! told of. Children and approvals are left out: they say nothing.
+//! told of. Children and approvals are left out: they say nothing. So do
+//! pictures, which may be there without their data.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -846,12 +847,16 @@ struct SegmentsRead {
 }
 
 /// Every segment's events (module docs, "Errors"). Without a `fallback`, only
-/// what the segments name is read, and no other id is looked for. Blocking.
+/// what the segments name is read, and no other id is looked for: that is the
+/// search's read, which needs no pictures. Blocking.
 fn read_segments(
     reads: Vec<SegmentRead>,
     fallback: Option<&SessionFallback>,
 ) -> Result<SegmentsRead, AppCommandError> {
-    let mut reader = SegmentReader::default();
+    let mut reader = match fallback {
+        Some(_) => SegmentReader::default(),
+        None => SegmentReader::without_images(),
+    };
     let mut out = SegmentsRead {
         segments: Vec::with_capacity(reads.len()),
         resolved_external_id: None,

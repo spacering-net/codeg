@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
+use std::io::{BufRead, BufReader, Seek};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
@@ -148,13 +149,13 @@ impl GeminiParser {
                 .collect();
             files.sort();
             for file in files {
-                let Ok(raw) = fs::read_to_string(&file) else {
+                let Ok(chat) = fs::File::open(&file) else {
                     continue;
                 };
-                let mut billed: Vec<_> = Self::billed_replies(&raw).into_values().collect();
+                let mut billed: Vec<_> = Self::billed_replies(&chat).into_values().collect();
                 billed.sort_by_key(|(at, _)| *at);
                 spend.extend(billed);
-                if let Some(child) = Self::parse_chat_value(&file, &raw)
+                if let Some(child) = Self::parse_chat_value(&file, &chat)
                     .as_ref()
                     .and_then(|value| value.get("sessionId"))
                     .and_then(Value::as_str)
@@ -183,36 +184,46 @@ impl GeminiParser {
     /// Replies are found wherever replay finds them: their own lines, a
     /// metadata record's `messages`, a whole-file chat (`.json`, or JSON under a
     /// `.jsonl` name), and `$set.messages` snapshots.
-    fn billed_replies(raw: &str) -> HashMap<String, (Option<DateTime<Utc>>, TurnUsage)> {
+    fn billed_replies(chat: &fs::File) -> HashMap<String, (Option<DateTime<Utc>>, TurnUsage)> {
         // Every top-level record: the file itself when it is one JSON document
         // (a `.json` chat, or one stored under a `.jsonl` name — replay accepts
         // both; a line of it may parse alone, which says nothing), else each
         // JSONL line.
-        let roots: Vec<Value> = match serde_json::from_str::<Value>(raw) {
-            Ok(whole) => vec![whole],
-            Err(_) => raw
-                .lines()
-                .filter_map(|line| serde_json::from_str::<Value>(line.trim()).ok())
-                .collect(),
+        let whole = match super::read_json::<Value>(chat) {
+            Ok(whole) => Some(whole),
+            Err(ParseError::Json(error)) if !error.is_io() => None,
+            Err(_) => return HashMap::new(),
         };
+        let by_line = if whole.is_none() {
+            let Ok(lines) = Self::lines(chat) else {
+                return HashMap::new();
+            };
+            Some(lines)
+        } else {
+            None
+        };
+        let mut unreadable = false;
+        let lines = by_line
+            .into_iter()
+            .flatten()
+            .map_while(|line| {
+                unreadable |= line.is_err();
+                line.ok()
+            })
+            .filter_map(|line| serde_json::from_str::<Value>(line.trim()).ok());
         // A reply can be a record of its own, or sit in a `messages` array —
         // a metadata record's, a whole-file chat's, or a `$set` snapshot's.
-        let records: Vec<Value> = roots
-            .into_iter()
-            .flat_map(|root| {
-                let nested = [
-                    root.get("messages"),
-                    root.get("$set").and_then(|set| set.get("messages")),
-                ]
+        let records = whole.into_iter().chain(lines).flat_map(|mut root| {
+            let nested: Vec<Value> = ["/messages", "/$set/messages"]
                 .into_iter()
+                .filter_map(|at| match root.pointer_mut(at)?.take() {
+                    Value::Array(messages) => Some(messages),
+                    _ => None,
+                })
                 .flatten()
-                .filter_map(Value::as_array)
-                .flatten()
-                .cloned()
-                .collect::<Vec<_>>();
-                std::iter::once(root).chain(nested)
-            })
-            .collect();
+                .collect();
+            std::iter::once(root).chain(nested)
+        });
 
         let mut billed: HashMap<String, (Option<DateTime<Utc>>, TurnUsage)> = HashMap::new();
         for record in records {
@@ -245,18 +256,33 @@ impl GeminiParser {
                 }
             }
         }
+        if unreadable {
+            // Part of what it spent is no answer.
+            return HashMap::new();
+        }
         billed
     }
 
-    fn parse_chat_value(path: &Path, raw: &str) -> Option<Value> {
+    /// The lines of `chat` from the first on.
+    fn lines(
+        mut chat: &fs::File,
+    ) -> std::io::Result<impl Iterator<Item = std::io::Result<String>> + '_> {
+        chat.rewind()?;
+        Ok(BufReader::new(chat).lines())
+    }
+
+    /// The chat in the file at `path`, which `chat` is: what was looked up in
+    /// it and what is read are of one file, whatever `path` names since.
+    fn parse_chat_value(path: &Path, chat: &fs::File) -> Option<Value> {
         let extension = path
             .extension()
             .and_then(|e| e.to_str())
             .map(|s| s.to_ascii_lowercase());
         if extension.as_deref() == Some("jsonl") {
-            Self::parse_jsonl_chat_value(raw)
+            let lines = Self::lines(chat).ok()?;
+            Self::parse_jsonl_chat_value(lines, || Self::parse_legacy_record_value(chat))
         } else {
-            serde_json::from_str(raw).ok()
+            super::read_json(chat).ok()
         }
     }
 
@@ -432,13 +458,18 @@ impl GeminiParser {
     ///
     /// A line that is not valid JSON is SKIPPED (upstream wraps `JSON.parse` in
     /// its own try/catch); it used to abort the entire file, so one truncated
-    /// write made a whole session disappear.
-    fn parse_jsonl_chat_value(raw: &str) -> Option<Value> {
+    /// write made a whole session disappear. `legacy` reads the file as one
+    /// record ([`Self::parse_legacy_record_value`]).
+    fn parse_jsonl_chat_value(
+        lines: impl Iterator<Item = std::io::Result<String>>,
+        legacy: impl FnOnce() -> Option<Value>,
+    ) -> Option<Value> {
         let mut metadata = Map::new();
         let mut messages: Vec<Value> = Vec::new();
         let mut index_by_id: HashMap<String, usize> = HashMap::new();
 
-        for line in raw.lines() {
+        for line in lines {
+            let line = line.ok()?;
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
@@ -502,7 +533,7 @@ impl GeminiParser {
 
         if !has_session_id || !has_project_hash {
             // `parseLegacyRecordFallback`: re-read the file as ONE JSON object.
-            if let Some(legacy) = Self::parse_legacy_record_value(raw) {
+            if let Some(legacy) = legacy() {
                 return Some(legacy);
             }
             // Upstream gives up here. codeg keeps a transcript that named its
@@ -520,8 +551,8 @@ impl GeminiParser {
 
     /// The pre-JSONL layout: the whole file is a single object carrying
     /// `sessionId` and a `messages` array (`parseLegacyRecordFallback`).
-    fn parse_legacy_record_value(raw: &str) -> Option<Value> {
-        let value: Value = serde_json::from_str(raw).ok()?;
+    fn parse_legacy_record_value(chat: &fs::File) -> Option<Value> {
+        let value: Value = super::read_json(chat).ok()?;
         value.get("sessionId").and_then(|v| v.as_str())?;
         Some(value)
     }
@@ -1075,15 +1106,20 @@ impl GeminiParser {
     /// The chat file that records `conversation_id`, parsed.
     fn find_chat(&self, conversation_id: &str) -> Option<(PathBuf, Value)> {
         for chat_file in self.list_chat_files() {
-            let raw = match fs::read_to_string(&chat_file) {
-                Ok(raw) => raw,
-                Err(_) => continue,
+            let Ok(chat) = fs::File::open(&chat_file) else {
+                continue;
             };
-            if !raw.contains(conversation_id) {
+            let Ok(lines) = Self::lines(&chat) else {
+                continue;
+            };
+            if !lines
+                .map_while(Result::ok)
+                .any(|line| line.contains(conversation_id))
+            {
                 continue;
             }
 
-            let Some(value) = Self::parse_chat_value(&chat_file, &raw) else {
+            let Some(value) = Self::parse_chat_value(&chat_file, &chat) else {
                 continue;
             };
             let session_id = value.get("sessionId").and_then(|v| v.as_str());
@@ -1110,8 +1146,8 @@ impl GeminiParser {
         let messages_raw = value
             .get("messages")
             .and_then(|m| m.as_array())
-            .cloned()
-            .unwrap_or_default();
+            .into_iter()
+            .flatten();
 
         let mut messages: Vec<UnifiedMessage> = Vec::new();
         // Ids of the rendered replies that carry their own usage; every other
@@ -1136,7 +1172,7 @@ impl GeminiParser {
 
             match msg_type.as_str() {
                 "user" => {
-                    let blocks = Self::parse_user_blocks(&raw);
+                    let blocks = Self::parse_user_blocks(raw);
                     if blocks.is_empty() {
                         continue;
                     }
@@ -1153,11 +1189,11 @@ impl GeminiParser {
                     });
                 }
                 "gemini" | "assistant" | "model" => {
-                    let blocks = Self::parse_assistant_blocks(&raw);
+                    let blocks = Self::parse_assistant_blocks(raw);
                     if blocks.is_empty() {
                         continue;
                     }
-                    if Self::parse_usage(&raw).is_some() {
+                    if Self::parse_usage(raw).is_some() {
                         rendered_billed.insert(msg_id.clone());
                     }
                     messages.push(UnifiedMessage {
@@ -1165,7 +1201,7 @@ impl GeminiParser {
                         role: MessageRole::Assistant,
                         content: blocks,
                         timestamp,
-                        usage: Self::parse_usage(&raw),
+                        usage: Self::parse_usage(raw),
                         duration_ms: None,
                         model: raw
                             .get("model")
@@ -1176,7 +1212,7 @@ impl GeminiParser {
                     });
                 }
                 "system" => {
-                    let Some(text) = Self::extract_message_text(&raw) else {
+                    let Some(text) = Self::extract_message_text(raw) else {
                         continue;
                     };
                     messages.push(UnifiedMessage {
@@ -1193,7 +1229,7 @@ impl GeminiParser {
                 }
                 // No message of their own, but how the turn they close ended.
                 "error" | "info" => {
-                    let text = Self::extract_message_text(&raw);
+                    let text = Self::extract_message_text(raw);
                     let mark = match (msg_type.as_str(), text) {
                         // A local command's error (`/model set` without a
                         // model) is in its own words, and fails no request.
@@ -1253,9 +1289,8 @@ impl GeminiParser {
         // `parse_usage` reconstitutes exactly `promptTokenCount`.
         let context_window_used_tokens = super::latest_turn_prompt_usage_tokens(&turns);
         // After the context reading: none of this occupied this prompt.
-        let mut spend_elsewhere: Vec<(Option<DateTime<Utc>>, TurnUsage)> = fs::read_to_string(path)
-            .ok()
-            .map(|raw| Self::billed_replies(&raw))
+        let mut spend_elsewhere: Vec<(Option<DateTime<Utc>>, TurnUsage)> = fs::File::open(path)
+            .map(|chat| Self::billed_replies(&chat))
             .unwrap_or_default()
             .into_iter()
             .filter(|(id, _)| !rendered_billed.contains(id))
@@ -1327,11 +1362,10 @@ impl AgentParser for GeminiParser {
             // from external `.project_root` / `projects.json` files that can change
             // while the chat file does not, so an (mtime, size) key on the chat
             // file alone would serve a stale folder. See summary_cache.rs.
-            let raw = match fs::read_to_string(&chat_file) {
-                Ok(raw) => raw,
-                Err(_) => continue,
+            let Ok(chat) = fs::File::open(&chat_file) else {
+                continue;
             };
-            let Some(value) = Self::parse_chat_value(&chat_file, &raw) else {
+            let Some(value) = Self::parse_chat_value(&chat_file, &chat) else {
                 continue;
             };
             if let Some(summary) = self.parse_summary_from_value(&chat_file, &value) {
@@ -2015,7 +2049,8 @@ mod tests {
 {patch}
 "#
         );
-        let value = GeminiParser::parse_jsonl_chat_value(&log).expect("a session");
+        let lines = log.lines().map(|line| Ok(line.to_owned()));
+        let value = GeminiParser::parse_jsonl_chat_value(lines, || None).expect("a session");
         value["messages"]
             .as_array()
             .expect("messages")

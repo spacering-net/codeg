@@ -1091,56 +1091,72 @@ pub fn read_transcript_in(root: &Path, agent_dir: &str, session_id: &str) -> Tra
     let Some(path) = transcript_path_in(root, agent_dir, session_id) else {
         return Transcript::default();
     };
-    let Ok(bytes) = std::fs::read(&path) else {
+    let mut out = Transcript::default();
+    let read = scan_lines(&path, |line| {
+        out.take_line(line);
+        true
+    });
+    // Half of it is not the conversation.
+    if read.is_err() {
         return Transcript::default();
-    };
+    }
     // Decoded lossily rather than read as a `String`: `append_line_in` writes a
     // line with one `write_all`, so a hard kill can tear it in the middle of a
     // multi-byte character. Rejecting the file for that would throw away every
     // turn recorded before it; lossily, the torn line alone fails to parse and
     // is skipped like any other malformed line. It also keeps this in step with
-    // the streaming readers below, which cannot see a later byte before
+    // the readers below that stop early, which cannot see a later byte before
     // returning an earlier answer.
-    parse_transcript(&String::from_utf8_lossy(&bytes))
+    out.drop_rejected_steers();
+    out
 }
 
-/// Parse transcript file content. Split out so tests (and the reader) share one
-/// definition of "what a valid line is".
+/// Parse transcript file content, as [`read_transcript_in`] does the file.
 pub fn parse_transcript(content: &str) -> Transcript {
     let mut out = Transcript::default();
-    for line in content.lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
+    for line in content.lines().map(str::trim) {
+        if !line.is_empty() {
+            out.take_line(line);
         }
+    }
+    out.drop_rejected_steers();
+    out
+}
+
+impl Transcript {
+    /// The one definition of "what a valid line is", and of what it adds.
+    fn take_line(&mut self, line: &str) {
         // A header is distinguished by its `kind` field, not its position.
-        if out.header.is_none() {
+        if self.header.is_none() {
             if let Some(header) = parse_header_line(line) {
-                out.header = Some(header);
-                continue;
+                self.header = Some(header);
+                return;
             }
         }
         if let Ok(entry) = serde_json::from_str::<TranscriptEntry>(line) {
-            out.entries.push(entry);
+            self.entries.push(entry);
         }
     }
-    if out.entries.iter().any(|e| e.k == EntryKind::SteerRejected) {
-        let rejected: std::collections::HashSet<String> = out
-            .entries
-            .iter()
-            .filter(|e| e.k == EntryKind::SteerRejected)
-            .filter_map(|e| e.p.get("id").and_then(serde_json::Value::as_str))
-            .map(str::to_owned)
-            .collect();
-        out.entries.retain(|e| {
-            e.k != EntryKind::SteerRejected
-                && !e
-                    .steer_id
-                    .as_deref()
-                    .is_some_and(|id| rejected.contains(id))
-        });
+
+    /// Once every line was taken: a steer is rejected after it was recorded.
+    fn drop_rejected_steers(&mut self) {
+        if self.entries.iter().any(|e| e.k == EntryKind::SteerRejected) {
+            let rejected: std::collections::HashSet<String> = self
+                .entries
+                .iter()
+                .filter(|e| e.k == EntryKind::SteerRejected)
+                .filter_map(|e| e.p.get("id").and_then(serde_json::Value::as_str))
+                .map(str::to_owned)
+                .collect();
+            self.entries.retain(|e| {
+                e.k != EntryKind::SteerRejected
+                    && !e
+                        .steer_id
+                        .as_deref()
+                        .is_some_and(|id| rejected.contains(id))
+            });
+        }
     }
-    out
 }
 
 /// A header line, or `None` when this line is something else. The one
@@ -1161,18 +1177,14 @@ fn parse_header_line(line: &str) -> Option<TranscriptHeader> {
 /// (The split is safe to do before decoding: `\n` cannot occur inside a
 /// multi-byte UTF-8 sequence, so per-line lossy decoding and whole-file lossy
 /// decoding produce the same lines.)
-fn scan_lines(path: &Path, mut visit: impl FnMut(&str) -> bool) {
+fn scan_lines(path: &Path, mut visit: impl FnMut(&str) -> bool) -> std::io::Result<()> {
     use std::io::BufRead as _;
-    let Ok(file) = std::fs::File::open(path) else {
-        return;
-    };
-    let mut reader = std::io::BufReader::new(file);
+    let mut reader = std::io::BufReader::new(std::fs::File::open(path)?);
     let mut buf = Vec::new();
     loop {
         buf.clear();
-        match reader.read_until(b'\n', &mut buf) {
-            Ok(0) | Err(_) => return,
-            Ok(_) => {}
+        if reader.read_until(b'\n', &mut buf)? == 0 {
+            return Ok(());
         }
         let decoded = String::from_utf8_lossy(&buf);
         let line = decoded.trim();
@@ -1180,7 +1192,7 @@ fn scan_lines(path: &Path, mut visit: impl FnMut(&str) -> bool) {
             continue;
         }
         if !visit(line) {
-            return;
+            return Ok(());
         }
     }
 }
@@ -1193,7 +1205,7 @@ fn scan_lines(path: &Path, mut visit: impl FnMut(&str) -> bool) {
 pub fn read_header_in(root: &Path, agent_dir: &str, session_id: &str) -> Option<TranscriptHeader> {
     let path = transcript_path_in(root, agent_dir, session_id)?;
     let mut found = None;
-    scan_lines(&path, |line| {
+    let _ = scan_lines(&path, |line| {
         found = parse_header_line(line);
         // Keep looking until a header parses: the whole-file parser accepts one
         // at any position, so this must too.
@@ -1249,7 +1261,7 @@ pub fn has_entries_in(root: &Path, agent_dir: &str, session_id: &str) -> bool {
     };
     let mut header_seen = false;
     let mut found = false;
-    scan_lines(&path, |line| {
+    let _ = scan_lines(&path, |line| {
         // Mirrors the whole-file parser: the header is consumed, not counted.
         if !header_seen && parse_header_line(line).is_some() {
             header_seen = true;

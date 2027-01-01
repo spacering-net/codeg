@@ -45,6 +45,7 @@ use crate::models::{
 use crate::parsers::claude::{
     background_task_marker, group_into_turns, BACKGROUND_RESULT_MAX_CHARS,
 };
+use crate::parsers::jsonl_file::JsonlFile;
 use crate::parsers::{
     add_usage_to_turn_current_at, backfill_turn_durations, compute_session_stats,
     file_lines_contain, folder_name_from_path, infer_context_window_max_tokens,
@@ -415,17 +416,17 @@ struct Reader {
 }
 
 impl Reader {
-    fn read(log: &[u8]) -> Transcript {
+    fn read(log: &mut JsonlFile) -> std::io::Result<Transcript> {
         let mut reader = Self::default();
-        for line in log.split(|b| *b == b'\n') {
-            if let Ok(record) = serde_json::from_slice::<Value>(line) {
+        for line in log.lines()? {
+            if let Ok(record) = serde_json::from_str::<Value>(&line?.text) {
                 reader.record(&record);
             }
         }
         let mut transcript = reader.transcript;
         transcript.spent_unseen.extend(reader.spent);
         transcript.settle_background();
-        transcript
+        Ok(transcript)
     }
 
     /// `None`: a record there is nothing to take from.
@@ -862,13 +863,13 @@ struct Session {
 impl Session {
     /// The session in `dir`, and how many bytes of its log were read.
     fn read(dir: &Path) -> std::io::Result<(Self, u64)> {
-        let log = fs::read(dir.join(EVENTS_FILE))?;
+        let mut log = JsonlFile::open(&dir.join(EVENTS_FILE))?;
         let workspace = fs::read(dir.join(WORKSPACE_FILE)).ok();
         let session = Self {
             workspace: workspace.as_deref().map(Workspace::parse).unwrap_or_default(),
-            transcript: Reader::read(&log),
+            transcript: Reader::read(&mut log)?,
         };
-        Ok((session, log.len() as u64))
+        Ok((session, log.size()))
     }
 
     fn summary(&self, id: String) -> ConversationSummary {

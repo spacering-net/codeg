@@ -156,30 +156,90 @@ fn is_read_form(path: &Path) -> bool {
     compressed_wins == compressed
 }
 
-/// Every line of the rollout file at `path`, a compressed one decoded. Reading
-/// stops at the first line that is not UTF-8, in either form.
-fn read_rollout_lines(path: &Path) -> std::io::Result<Vec<String>> {
-    let file = fs::File::open(path)?;
-    if !is_compressed_jsonl(path) {
-        return Ok(BufReader::new(file).lines().map_while(Result::ok).collect());
+/// The lines of a rollout file, a compressed one decoded, each read when it is
+/// asked for: a rollout runs to gigabytes, a single record with pictures to
+/// tens of megabytes. Reading stops at the first line that is not UTF-8, in
+/// either form.
+///
+/// A file that can't be read to its end is an error there, and fails the read
+/// like one that does not open: what came before is not the whole record. A
+/// plain one ends no sooner than it did when it was opened. As for a compressed
+/// one, codex encodes to a temporary file, verifies it and only then renames it
+/// into place, so a `.zst` that does not decode is damaged rather than caught
+/// mid-write. So is one behind a line that is not UTF-8, which may be damage
+/// itself. Who takes the lines for the whole record reads to the end.
+struct RolloutFileLines {
+    reader: Box<dyn BufRead>,
+    compressed: bool,
+    /// How many bytes a plain file has still to give.
+    owed: u64,
+    ended: bool,
+}
+
+impl RolloutFileLines {
+    fn open(path: &Path) -> std::io::Result<Self> {
+        let file = fs::File::open(path)?;
+        let compressed = is_compressed_jsonl(path);
+        let owed = if compressed {
+            0
+        } else {
+            file.metadata()?.len()
+        };
+        let reader: Box<dyn BufRead> = if compressed {
+            Box::new(BufReader::new(zstd::stream::read::Decoder::new(file)?))
+        } else {
+            Box::new(BufReader::new(file))
+        };
+        Ok(Self {
+            reader,
+            compressed,
+            owed,
+            ended: false,
+        })
     }
-    // codex encodes to a temporary file, verifies it and only then renames it
-    // into place, so a `.zst` that does not decode is damaged rather than
-    // caught mid-write: it fails the read like a file that does not open.
-    let decoded = zstd::stream::decode_all(file)?;
-    Ok(std::io::Cursor::new(decoded).lines().map_while(Result::ok).collect())
+}
+
+impl Iterator for RolloutFileLines {
+    type Item = std::io::Result<String>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.ended {
+            return None;
+        }
+        let mut line = Vec::new();
+        let read = self.reader.read_until(b'\n', &mut line);
+        let whole = line.last() == Some(&b'\n');
+        if whole {
+            line.pop();
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+        }
+        if let Ok(read) = read {
+            self.owed = self.owed.saturating_sub(read as u64);
+        }
+        let next = match read {
+            // The end of the file, and it had more.
+            Ok(_) if !whole && self.owed > 0 => Some(Err(std::io::ErrorKind::UnexpectedEof.into())),
+            Ok(0) => None,
+            Ok(_) => match String::from_utf8(line) {
+                Ok(line) => Some(Ok(line)),
+                Err(_) if self.compressed => std::io::copy(&mut self.reader, &mut std::io::sink())
+                    .err()
+                    .map(Err),
+                Err(_) => None,
+            },
+            Err(error) => Some(Err(error)),
+        };
+        self.ended = !matches!(next, Some(Ok(_)));
+        next
+    }
 }
 
 /// The provider a rollout's header names; only the head of the file is read.
 fn header_provider(path: &Path) -> Option<String> {
-    let file = fs::File::open(path).ok()?;
-    let reader: Box<dyn BufRead> = if is_compressed_jsonl(path) {
-        Box::new(BufReader::new(zstd::stream::read::Decoder::new(file).ok()?))
-    } else {
-        Box::new(BufReader::new(file))
-    };
-    let header = reader
-        .lines()
+    let header = RolloutFileLines::open(path)
+        .ok()?
         .take(FORK_HEADER_SCAN_LINES)
         .map_while(Result::ok)
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(&line).ok())
@@ -234,15 +294,23 @@ pub fn inherited_history_pointer(lines: &[String]) -> Option<(usize, String, u64
 
 /// A rollout line's `ordinal`, the position codex assigns within a thread's
 /// stream. `None` for older rollouts, which predate the field.
+///
+/// Only that is taken out of the line: an inherited history is asked for the
+/// ordinal of every record, and the rest of one can be megabytes of pictures.
 fn codex_line_ordinal(line: &str) -> Option<u64> {
-    serde_json::from_str::<serde_json::Value>(line)
+    #[derive(serde::Deserialize)]
+    struct Numbered {
+        #[serde(default)]
+        ordinal: serde_json::Value,
+    }
+    serde_json::from_str::<Numbered>(line)
         .ok()?
-        .get("ordinal")?
+        .ordinal
         .as_u64()
 }
 
-/// Drop the parent history a sub-agent rollout opens with, keeping the child's
-/// own header and everything it did itself.
+/// The parent history a sub-agent rollout opens with, which is dropped: the
+/// child's own header and everything it did itself are kept.
 ///
 /// A codex sub-agent runs as a full rollout of its own, but codex seeds the file
 /// with however much of the parent's thread the spawn asked to carry
@@ -252,21 +320,28 @@ fn codex_line_ordinal(line: &str) -> Option<u64> {
 ///
 /// `subagent_history_start_ordinal` is codex's own declaration of where the seed
 /// ends, so the cut is exact rather than inferred. It is REQUIRED: rollouts
-/// without it (codex ≤ 0.147, `history_mode: "legacy"`) are returned untouched.
+/// without it (codex ≤ 0.147, `history_mode: "legacy"`) are read untouched.
 /// Guessing a boundary there would be a bad trade — the obvious candidate, the
 /// first inter-agent message addressed to this child, also appears inside the
 /// replayed prefix whenever the parent had already talked to an earlier
 /// sub-agent of the same name.
 ///
-/// Independent of the by-reference splice in `rollout_lines`, which runs it on
-/// every rollout it reads before splicing them together, so the seed is dropped
-/// from whichever file of a lineage holds it.
-fn trim_subagent_replay_prefix(own: Vec<String>) -> Vec<String> {
-    let Some((header_idx, cut)) = own
-        .iter()
-        .enumerate()
-        .take_while(|(idx, _)| *idx < FORK_HEADER_SCAN_LINES)
-        .find_map(|(idx, line)| {
+/// Independent of the by-reference splice in `rollout_lines`, which drops it
+/// from every rollout of a lineage that holds one.
+#[derive(Clone, Copy)]
+struct SubagentSeed {
+    /// The index of the child's own header. It declares the lineage the parser
+    /// latches identity from, and sits below the cut itself.
+    header_at: usize,
+    /// The ordinal the child's own records begin at.
+    until: u64,
+}
+
+impl SubagentSeed {
+    /// The seed of the rollout that begins with the lines `head`
+    /// ([`FORK_HEADER_SCAN_LINES`] of them).
+    fn of(head: &[String]) -> Option<Self> {
+        let seed = head.iter().enumerate().find_map(|(header_at, line)| {
             let value: serde_json::Value = serde_json::from_str(line).ok()?;
             if value.get("type").and_then(serde_json::Value::as_str) != Some("session_meta") {
                 return None;
@@ -275,41 +350,135 @@ fn trim_subagent_replay_prefix(own: Vec<String>) -> Vec<String> {
             // Both are required: the ordinal alone would let an ordinary thread
             // that happens to carry the field lose its opening records.
             codex_parent_thread_id(payload)?;
-            let cut = payload
+            let until = payload
                 .get("subagent_history_start_ordinal")
                 .and_then(serde_json::Value::as_u64)?;
-            Some((idx, cut))
-        })
-    else {
-        return own;
-    };
-
-    // The seed is a PREFIX of the stream — `subagent_history_start_ordinal` is
-    // an index into it, not a predicate — so scan for the boundary and keep the
-    // rest verbatim. That costs one JSON parse per SEEDED record (ten or so in
-    // practice) instead of one per line: the session viewer re-reads a running
-    // child every couple of seconds, and these files run past a thousand lines.
-    //
-    // A record with no ordinal ends the scan too. It cannot be placed on either
-    // side, and stopping there can only keep more than necessary — never drop
-    // work the child did.
-    let boundary = own
-        .iter()
-        .position(|line| codex_line_ordinal(line).is_none_or(|ord| ord >= cut))
-        .unwrap_or(own.len());
-    // Nothing was seeded ahead of the child's own stream (a `cut` of 0, or a
-    // header that is already at or past it) — there is nothing to drop, and
-    // splicing the header back in would duplicate it.
-    if boundary <= header_idx {
-        return own;
+            Some(Self { header_at, until })
+        })?;
+        // Nothing was seeded ahead of the child's own stream (an `until` of 0,
+        // or a header that is already at or past it): there is nothing to drop.
+        head[..=seed.header_at]
+            .iter()
+            .all(|line| seed.holds(line))
+            .then_some(seed)
     }
 
-    // The header declares the lineage the parser latches identity from, and
-    // sits below the cut itself.
-    let mut kept = Vec::with_capacity(own.len() - boundary + 1);
-    kept.push(own[header_idx].clone());
-    kept.extend(own.into_iter().skip(boundary));
-    kept
+    /// Whether a line is still of the seed, those before it being so.
+    ///
+    /// The seed is a PREFIX of the stream — `subagent_history_start_ordinal` is
+    /// an index into it, not a predicate — so the first line that isn't ends
+    /// it, and the rest is kept verbatim. That costs one look for an ordinal
+    /// per SEEDED record (ten or so in practice) instead of one per line: the
+    /// session viewer re-reads a running child every couple of seconds, and
+    /// these files run past a thousand lines.
+    ///
+    /// A record with no ordinal ends it too. It cannot be placed on either
+    /// side, and stopping there can only keep more than necessary — never drop
+    /// work the child did.
+    fn holds(&self, line: &str) -> bool {
+        codex_line_ordinal(line).is_some_and(|ordinal| ordinal < self.until)
+    }
+}
+
+/// A history's lines, in order, each with whether another thread's rollout is
+/// the one it is from ([`CodexParser::rollout_lines_tagged`]).
+type RolloutLines = Box<dyn Iterator<Item = Result<(String, bool), ParseError>>>;
+
+/// One of the rollouts a history is spread over, and what of it is the
+/// history's. Its file is opened when its lines are asked for, and again only
+/// then: a lineage can be longer than the files a process may hold open.
+struct RolloutPart {
+    path: PathBuf,
+    /// How long a plain file was when it was found to be one of them. It only
+    /// grows: a shorter one is not all there.
+    size: u64,
+    /// It is another thread's.
+    foreign: bool,
+    seed: Option<SubagentSeed>,
+    /// The index of its header when it continues another rollout: that stands
+    /// ahead of what it inherits ([`RolloutChain::headers`]).
+    header_at: Option<usize>,
+    /// Its records below this ordinal are the inherited rollout's to say.
+    from: Option<u64>,
+    /// Those at or above this one were left behind by a rollout after it.
+    until: Option<u64>,
+}
+
+impl RolloutPart {
+    /// The rollout at `path`, whole, and the first lines of it.
+    fn open(path: &Path, foreign: bool) -> Result<(Self, Vec<String>), ParseError> {
+        let lines = RolloutFileLines::open(path)?;
+        let size = lines.owed;
+        let head = lines
+            .take(FORK_HEADER_SCAN_LINES)
+            .collect::<std::io::Result<Vec<_>>>()?;
+        let part = Self {
+            path: path.to_path_buf(),
+            size,
+            foreign,
+            seed: SubagentSeed::of(&head),
+            header_at: None,
+            from: None,
+            until: None,
+        };
+        Ok((part, head))
+    }
+
+    fn lines(mut self) -> RolloutLines {
+        let mut lines = match RolloutFileLines::open(&self.path) {
+            Ok(lines) => lines,
+            Err(error) => return Box::new(std::iter::once(Err(ParseError::from(error)))),
+        };
+        lines.owed = lines.owed.max(self.size);
+        Box::new(lines.enumerate().filter_map(move |(at, line)| match line {
+            Ok(line) => self.keeps(at, &line).then_some(Ok((line, self.foreign))),
+            Err(error) => Some(Err(ParseError::from(error))),
+        }))
+    }
+
+    /// Whether the line at index `at` is the history's. Asked of each line, in
+    /// order.
+    fn keeps(&mut self, at: usize, line: &str) -> bool {
+        if self.header_at == Some(at) {
+            return false;
+        }
+        if let Some(seed) = self.seed.filter(|seed| at != seed.header_at) {
+            if at < seed.header_at || seed.holds(line) {
+                return false;
+            }
+            self.seed = None;
+        }
+        if self.from.is_none() && self.until.is_none() {
+            return true;
+        }
+        codex_line_ordinal(line).is_none_or(|ordinal| {
+            self.from.is_none_or(|from| ordinal >= from)
+                && self.until.is_none_or(|until| ordinal < until)
+        })
+    }
+}
+
+/// The rollouts a history is spread over ([`CodexParser::rollout_lines_tagged`]).
+struct RolloutChain {
+    /// The headers of those that continue another, newest first, each with
+    /// whether it is another thread's.
+    headers: Vec<(String, bool)>,
+    /// Newest first.
+    parts: Vec<RolloutPart>,
+}
+
+impl RolloutChain {
+    /// Without what is from another thread's rollout.
+    fn own(mut self) -> Self {
+        self.headers.retain(|(_, foreign)| !foreign);
+        self.parts.retain(|part| !part.foreign);
+        self
+    }
+
+    fn lines(self) -> RolloutLines {
+        let bodies = self.parts.into_iter().rev().flat_map(RolloutPart::lines);
+        Box::new(self.headers.into_iter().map(Ok).chain(bodies))
+    }
 }
 
 impl Default for CodexParser {
@@ -387,12 +556,17 @@ impl CodexParser {
     /// child's header, then the inherited stream, then the child's body —
     /// because the parser latches `parent_id` from the FIRST header it sees and
     /// the child's is the one that declares the lineage.
-    fn rollout_lines(&self, path: &Path) -> Result<Vec<String>, ParseError> {
+    ///
+    /// The lines come one at a time, and the files are never in memory whole: a
+    /// lineage with pictures in it runs to gigabytes. A compressed file that
+    /// stops decoding half-way gives an error there, in place of a line.
+    fn rollout_lines(
+        &self,
+        path: &Path,
+    ) -> Result<impl Iterator<Item = Result<String, ParseError>>, ParseError> {
         Ok(self
             .rollout_lines_tagged(path)?
-            .into_iter()
-            .map(|(line, _)| line)
-            .collect())
+            .map(|line| line.map(|(line, _)| line)))
     }
 
     /// [`Self::rollout_lines`], each line tagged with whether it was inherited
@@ -407,27 +581,33 @@ impl CodexParser {
     /// A revert's inherited rollout is the SAME thread's earlier file, its own
     /// history, and is not tagged. Neither is anything when a thread id cannot
     /// be read from the file name.
-    fn rollout_lines_tagged(&self, path: &Path) -> Result<Vec<(String, bool)>, ParseError> {
+    fn rollout_lines_tagged(&self, path: &Path) -> Result<RolloutLines, ParseError> {
+        Ok(self.rollout_chain(path)?.lines())
+    }
+
+    /// The rollouts [`Self::rollout_lines_tagged`] reads, found by the first
+    /// lines of each.
+    fn rollout_chain(&self, path: &Path) -> Result<RolloutChain, ParseError> {
         let own_thread = RolloutFileName::parse(path).map(|name| name.thread_id.to_string());
         let foreign = |file: &Path| match (&own_thread, RolloutFileName::parse(file)) {
             (Some(own), Some(name)) => name.thread_id != own,
             _ => false,
         };
-        let read = |path: &Path| -> Result<Vec<String>, ParseError> {
-            Ok(trim_subagent_replay_prefix(read_rollout_lines(path)?))
-        };
 
-        let mut lines = read(path)?;
-        let mut lines_foreign = false;
-        // Newest first: every rollout that continues another, with whether it
-        // is another thread's, its header's index and the cut into the one it
-        // continues.
-        let mut continuations = Vec::new();
+        let mut headers = Vec::new();
+        let mut parts = Vec::new();
+        let (mut part, mut head) = RolloutPart::open(path, false)?;
         let mut visited: HashSet<String> = RolloutFileName::parse(path)
             .map(|name| name.rollout_id.to_string())
             .into_iter()
             .collect();
-        while let Some((header_idx, base_id, cut)) = inherited_history_pointer(&lines) {
+        loop {
+            // Behind a seed, the header that is kept is the child's own.
+            let skipped = part.seed.map_or(0, |seed| seed.header_at);
+            let Some((header_at, base_id, cut)) = inherited_history_pointer(&head[skipped..])
+            else {
+                break;
+            };
             if !visited.insert(base_id.clone()) {
                 tracing::warn!(target: "codeg_lib::parsers::codex",
                     rollout_id = %base_id,
@@ -442,49 +622,26 @@ impl CodexParser {
                 );
                 break;
             };
-            let base = read(&base_path)?;
-            let base_foreign = foreign(&base_path);
-            continuations.push((
-                std::mem::replace(&mut lines, base),
-                std::mem::replace(&mut lines_foreign, base_foreign),
-                header_idx,
-                cut,
-            ));
-        }
-        if continuations.is_empty() {
-            return Ok(lines.into_iter().map(|line| (line, false)).collect());
-        }
+            let (mut base, base_head) = RolloutPart::open(&base_path, foreign(&base_path))?;
 
-        // Oldest first from here, each record's ordinal read once however many
-        // splices it passes through.
-        let with_ordinals =
-            |lines: Vec<String>, foreign: bool| -> Vec<(Option<u64>, String, bool)> {
-                lines
-                    .into_iter()
-                    .map(|line| (codex_line_ordinal(&line), line, foreign))
-                    .collect()
-            };
-        let mut assembled = with_ordinals(lines, lines_foreign);
-        for (own, own_foreign, header_idx, cut) in continuations.into_iter().rev() {
-            let mut own = with_ordinals(own, own_foreign);
-            let header = own.remove(header_idx);
-            let mut spliced = Vec::with_capacity(assembled.len() + own.len() + 1);
-            spliced.push(header);
-            spliced.extend(
-                assembled
-                    .into_iter()
-                    .filter(|(ord, _, _)| ord.is_none_or(|ord| ord < cut)),
-            );
-            spliced.extend(
-                own.into_iter()
-                    .filter(|(ord, _, _)| ord.is_none_or(|ord| ord >= cut)),
-            );
-            assembled = spliced;
+            let header_at = skipped + header_at;
+            let header = head.swap_remove(header_at);
+            // A rollout after this one left it behind: it is no header of the
+            // history's.
+            let left = part.until.is_some_and(|until| {
+                codex_line_ordinal(&header).is_some_and(|ordinal| ordinal >= until)
+            });
+            if !left {
+                headers.push((header, part.foreign));
+            }
+            part.header_at = Some(header_at);
+            part.from = Some(cut);
+            base.until = Some(part.until.map_or(cut, |until| until.min(cut)));
+            parts.push(std::mem::replace(&mut part, base));
+            head = base_head;
         }
-        Ok(assembled
-            .into_iter()
-            .map(|(_, line, foreign)| (line, foreign))
-            .collect())
+        parts.push(part);
+        Ok(RolloutChain { headers, parts })
     }
 
     /// Every rollout file under the sessions root, in traversal order: each
@@ -721,7 +878,8 @@ impl CodexParser {
         let mut meter = CodexRoundMeter::default();
         let mut header_seen = false;
         let mut spawn_calls: HashSet<String> = HashSet::new();
-        for (line, inherited) in self.rollout_lines_tagged(path)? {
+        for line in self.rollout_lines_tagged(path)? {
+            let (line, inherited) = line?;
             let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) else {
                 continue;
             };
@@ -902,6 +1060,7 @@ impl CodexParser {
         let mut plan_counted = false;
 
         for line in lines {
+            let line = line?;
             if line.trim().is_empty() {
                 continue;
             }
@@ -1318,9 +1477,13 @@ impl AgentParser for CodexParser {
             }
             found_any = true;
             let contains = if is_compressed_jsonl(&path) {
-                read_rollout_lines(&path)
-                    .ok()
-                    .map(|lines| lines.iter().any(|line| line.contains(needle)))
+                RolloutFileLines::open(&path).ok().and_then(|lines| {
+                    let mut found = false;
+                    for line in lines {
+                        found |= line.ok()?.contains(needle);
+                    }
+                    Some(found)
+                })
             } else {
                 super::file_lines_contain(&path, needle)
             };
@@ -1383,7 +1546,7 @@ impl AgentParser for CodexParser {
     fn get_conversation(&self, conversation_id: &str) -> Result<ConversationDetail, ParseError> {
         let path = self.conversation_path(conversation_id)?;
         let lines = self.rollout_lines_tagged(&path)?;
-        let rollout = self.parse_rollout_lines(lines, &path, conversation_id, false)?;
+        let rollout = self.parse_rollout_lines(lines, &path, conversation_id, Reading::Detail)?;
         let mut detail = self.conversation_detail(rollout, conversation_id);
         if let Some(title) = self.load_thread_name_index().get(conversation_id) {
             detail.summary.title = Some(title.clone());
@@ -1404,21 +1567,29 @@ impl AgentParser for CodexParser {
         conversation_id: &str,
         segment: &str,
     ) -> Result<Vec<AgentEvent>, ParseError> {
-        let path = self.conversation_path(conversation_id)?;
-        let lines = self.rollout_lines_tagged(&path)?;
-        let mut rollout = self.parse_rollout_lines(lines, &path, conversation_id, true)?;
-        let lineage = std::mem::take(&mut rollout.source_threads);
-        let events = rollout_events(rollout, conversation_id, segment);
-        if !events.iter().any(|event| started_thread(event).is_some()) {
-            return Ok(events);
-        }
-        let mut children = SubagentReads {
-            segment,
-            current: self.current_rollouts(),
-            seen: lineage.clone(),
-        };
-        Ok(self.nest_subagents(events, &lineage, &mut children, 0))
+        self.items(conversation_id, segment, Reading::Items)
     }
+
+    fn read_events_without_images(
+        &self,
+        conversation_id: &str,
+        segment: &str,
+    ) -> Result<Vec<AgentEvent>, ParseError> {
+        self.items(conversation_id, segment, Reading::ItemsWithoutImages)
+    }
+}
+
+/// What a rollout is read for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    /// `get_conversation`'s turns.
+    Detail,
+    /// `read_events`' items. A launch that is its sub-agent's card there gets no
+    /// stats, which the card doesn't show, so that sub-agent's rollout isn't
+    /// read for them.
+    Items,
+    /// The same, holding no picture ([`shorten_images`]).
+    ItemsWithoutImages,
 }
 
 /// How many generations of sub-agents a transcript nests. Each thread is read
@@ -1428,6 +1599,7 @@ const MAX_SUBAGENT_DEPTH: usize = 8;
 /// The sub-agent threads read for one transcript.
 struct SubagentReads<'a> {
     segment: &'a str,
+    reading: Reading,
     /// Every thread's rollout.
     current: HashMap<String, PathBuf>,
     /// The threads the transcript has already: none is read twice.
@@ -1470,6 +1642,30 @@ fn rollout_events(rollout: ParsedRollout, conversation_id: &str, segment: &str) 
 }
 
 impl CodexParser {
+    /// The items of `conversation_id` ([`AgentParser::read_events`]).
+    fn items(
+        &self,
+        conversation_id: &str,
+        segment: &str,
+        reading: Reading,
+    ) -> Result<Vec<AgentEvent>, ParseError> {
+        let path = self.conversation_path(conversation_id)?;
+        let lines = self.rollout_lines_tagged(&path)?;
+        let mut rollout = self.parse_rollout_lines(lines, &path, conversation_id, reading)?;
+        let lineage = std::mem::take(&mut rollout.source_threads);
+        let events = rollout_events(rollout, conversation_id, segment);
+        if !events.iter().any(|event| started_thread(event).is_some()) {
+            return Ok(events);
+        }
+        let mut children = SubagentReads {
+            segment,
+            reading,
+            current: self.current_rollouts(),
+            seen: lineage.clone(),
+        };
+        Ok(self.nest_subagents(events, &lineage, &mut children, 0))
+    }
+
     /// `events` with what each sub-agent did right behind the card that
     /// started it, as the live driver nests it: the items its own rollout
     /// reads as, under their own thread's ids, in the card's turn and with the
@@ -1544,7 +1740,7 @@ impl CodexParser {
         let rollout = children
             .current
             .get(thread)
-            .and_then(|path| self.subagent_rollout(path, thread, lineage))?;
+            .and_then(|path| self.subagent_rollout(path, thread, lineage, children.reading))?;
         children.seen.insert(thread.to_owned());
         let took_ms = rollout.refs.took_ms;
         // One whose end isn't recorded counts as done, as live.
@@ -1565,17 +1761,19 @@ impl CodexParser {
         path: &Path,
         thread: &str,
         lineage: &HashSet<String>,
+        reading: Reading,
     ) -> Option<ParsedRollout> {
-        let mut lines = self.rollout_lines_tagged(path).ok()?;
-        lines.retain(|(_, inherited)| !inherited);
-        let (line, header) = lines
-            .iter()
+        let mut lines = self.rollout_chain(path).ok()?.own().lines();
+        let head = lines
+            .by_ref()
             .take(FORK_HEADER_SCAN_LINES)
-            .find_map(|(line, _)| {
-                let value: serde_json::Value = serde_json::from_str(line).ok()?;
-                (value.get("type").and_then(serde_json::Value::as_str) == Some("session_meta"))
-                    .then_some((line, value))
-            })?;
+            .collect::<Result<Vec<_>, _>>()
+            .ok()?;
+        let (line, header) = head.iter().find_map(|(line, _)| {
+            let value: serde_json::Value = serde_json::from_str(line).ok()?;
+            (value.get("type").and_then(serde_json::Value::as_str) == Some("session_meta"))
+                .then_some((line, value))
+        })?;
         let payload = header.get("payload")?;
         if !lineage.contains(&codex_parent_thread_id(payload)?) {
             return None;
@@ -1587,7 +1785,8 @@ impl CodexParser {
         if is_forked_thread_header(&header) && !told_apart {
             return None;
         }
-        self.parse_rollout_lines(lines, path, thread, true).ok()
+        let lines = Box::new(head.into_iter().map(Ok).chain(lines));
+        self.parse_rollout_lines(lines, path, thread, reading).ok()
     }
 }
 
@@ -3864,7 +4063,7 @@ fn parse_codex_subagent_stats(
         candidates.into_iter().next()?
     };
 
-    let lines = read_rollout_lines(&session_file).ok()?;
+    let lines = RolloutFileLines::open(&session_file).ok()?;
 
     let mut tool_calls = Vec::new();
     // A code-mode `exec` call expands to one entry per inner `tools.*` call, so
@@ -3875,6 +4074,7 @@ fn parse_codex_subagent_stats(
     let mut checked_header = false;
 
     for line in lines {
+        let line = line.ok()?;
         if line.trim().is_empty() {
             continue;
         }
@@ -4102,23 +4302,21 @@ impl CodexParser {
         conversation_id: &str,
     ) -> Result<ConversationDetail, ParseError> {
         let lines = self.rollout_lines_tagged(path)?;
-        let rollout = self.parse_rollout_lines(lines, path, conversation_id, false)?;
+        let rollout = self.parse_rollout_lines(lines, path, conversation_id, Reading::Detail)?;
         Ok(self.conversation_detail(rollout, conversation_id))
     }
 
     /// The messages of the rollout at `path`, in order, before they are
     /// grouped into turns. `lines` are its records
-    /// ([`Self::rollout_lines_tagged`]). `for_items`: a launch that is its
-    /// sub-agent's card there gets no stats, which the card doesn't show, so
-    /// that sub-agent's rollout isn't read for them.
+    /// ([`Self::rollout_lines_tagged`]); each is let go of once it is read.
     fn parse_rollout_lines(
         &self,
-        lines: Vec<(String, bool)>,
+        lines: RolloutLines,
         path: &Path,
         conversation_id: &str,
-        for_items: bool,
+        reading: Reading,
     ) -> Result<ParsedRollout, ParseError> {
-        let line_count = lines.len();
+        let mut line_count = 0;
         // Where each message came from, for its item id (`read_events`).
         let mut refs = CodexItemRefs::default();
 
@@ -4374,7 +4572,9 @@ impl CodexParser {
         // By-reference forks replay ancestor headers before the child's own records.
         let mut source_threads = HashSet::from([conversation_id.to_owned()]);
 
-        for (line_index, (line, inherited_from_another_thread)) in lines.into_iter().enumerate() {
+        for (line_index, line) in lines.enumerate() {
+            let (line, inherited_from_another_thread) = line?;
+            line_count = line_index + 1;
             // What the record before pushed came from that record.
             refs.adopt(&messages);
             if line.trim().is_empty() {
@@ -4383,10 +4583,13 @@ impl CodexParser {
 
             // Only adjacent records from the same rollout can be twins.
             let preceding_agent = completed_agent.take();
-            let value: serde_json::Value = match serde_json::from_str(&line) {
+            let mut value: serde_json::Value = match serde_json::from_str(&line) {
                 Ok(v) => v,
                 Err(_) => continue,
             };
+            if reading == Reading::ItemsWithoutImages {
+                shorten_images(&mut value);
+            }
 
             let msg_type = value.get("type").and_then(|t| t.as_str()).unwrap_or("");
 
@@ -6361,7 +6564,9 @@ impl CodexParser {
             let cards: HashSet<&str> = refs
                 .calls
                 .iter()
-                .filter(|(_, record)| for_items && matches!(record, CallRecord::Subagent { .. }))
+                .filter(|(_, record)| {
+                    reading != Reading::Detail && matches!(record, CallRecord::Subagent { .. })
+                })
                 .map(|((_, call_id), _)| call_id.as_str())
                 .collect();
             let session_dir = path.parent();
@@ -9169,6 +9374,66 @@ fn parse_data_uri_image(raw: &str) -> Option<(String, String)> {
     Some((mime_type.to_string(), data.to_string()))
 }
 
+/// Cut the pictures of `record`, a rollout's, down to a name each: the same one
+/// for the same picture, so a message recorded twice is still seen to be. What
+/// a picture is kept as is a megabyte and more, and a conversation that makes
+/// them has thousands.
+fn shorten_images(record: &mut serde_json::Value) {
+    use super::picture_name as name;
+
+    fn shorten_uri(uri: Option<&mut serde_json::Value>) {
+        let Some(serde_json::Value::String(uri)) = uri else {
+            return;
+        };
+        if let Some((mime_type, data)) = parse_data_uri_image(uri) {
+            *uri = format!("data:{mime_type};base64,{}", name(&data));
+        }
+    }
+
+    let Some(payload) = record.get_mut("payload") else {
+        return;
+    };
+    if matches!(
+        payload.get("type").and_then(serde_json::Value::as_str),
+        Some("image_generation_end" | "image_generation_call")
+    ) {
+        if let Some(serde_json::Value::String(data)) = payload.get_mut("result") {
+            if !data.is_empty() {
+                *data = name(data);
+            }
+        }
+        return;
+    }
+    // An MCP call's result, where `mcp_result_images` looks for them.
+    for result in ["/item/result/content", "/result/Ok/content"] {
+        let blocks = payload.pointer_mut(result).and_then(|v| v.as_array_mut());
+        for block in blocks.into_iter().flatten() {
+            if block.get("type").and_then(|v| v.as_str()) != Some("image") {
+                continue;
+            }
+            if let Some(serde_json::Value::String(data)) = block.get_mut("data") {
+                if !data.is_empty() {
+                    *data = name(data);
+                }
+            }
+        }
+    }
+    if let Some(images) = payload.get_mut("images").and_then(|v| v.as_array_mut()) {
+        images.iter_mut().for_each(|image| shorten_uri(Some(image)));
+    }
+    for key in ["content", "output"] {
+        let parts = payload.get_mut(key).and_then(|v| v.as_array_mut());
+        for part in parts.into_iter().flatten() {
+            if part.get("type").and_then(|v| v.as_str()) == Some("input_image") {
+                // Where `parse_input_image_data_uri` looks for it.
+                shorten_uri(part.get_mut("image_url"));
+                shorten_uri(part.pointer_mut("/image_url/url"));
+                shorten_uri(part.get_mut("url"));
+            }
+        }
+    }
+}
+
 fn parse_input_image_data_uri(item: &serde_json::Value) -> Option<(String, String)> {
     let data_uri = item
         .get("image_url")
@@ -11735,6 +12000,153 @@ mod tests {
         assert_eq!(rendered_texts(&detail), vec!["own turn"]);
     }
 
+    /// A rollout runs to gigabytes, so its lines are read one at a time: what is
+    /// written to the files after the first lines were handed out is still read.
+    /// A revert's own records come last, its base's just before.
+    #[test]
+    fn a_lineage_is_read_line_by_line() {
+        let temp_dir = tempfile::tempdir().expect("create temp dir");
+        let sessions_dir = temp_dir.path().join("sessions");
+        let thread = "01a0e610-0000-7000-8000-000000000001";
+        let revert = "01a0e611-0000-7000-8000-000000000002";
+        let base_lines = vec![
+            header_line(0, thread, serde_json::json!({})),
+            prompt_line(1, "kept"),
+        ];
+        let base_name = format!("rollout-2026-09-21T10-00-00-{thread}.jsonl");
+        let revert_name = format!("rollout-2026-09-21T10-01-00-{thread}_{revert}.jsonl");
+        write_rollout(&sessions_dir, &base_name, &base_lines);
+        write_rollout(
+            &sessions_dir,
+            &revert_name,
+            &[header_line(
+                3,
+                thread,
+                serde_json::json!({"history_base": history_base(thread, &base_lines, 3)}),
+            )],
+        );
+        let dir = sessions_dir.join("2026").join("09").join("21");
+        let append = |name: &str, line: String| {
+            use std::io::Write;
+            let mut file = fs::OpenOptions::new()
+                .append(true)
+                .open(dir.join(name))
+                .expect("open the rollout");
+            writeln!(file, "{line}").expect("append a record");
+        };
+
+        let parser = CodexParser::with_base_dir(sessions_dir);
+        let mut lines = parser
+            .rollout_lines(&dir.join(&revert_name))
+            .expect("the lineage opens");
+        let header = lines.next().expect("a line").expect("the header");
+        assert_eq!(codex_line_ordinal(&header), Some(3));
+        let first = lines.next().expect("a line").expect("the base's first");
+        assert_eq!(codex_line_ordinal(&first), Some(0));
+
+        append(&base_name, prompt_line(2, "written since"));
+        append(&base_name, prompt_line(3, "left behind by the revert"));
+        append(&revert_name, prompt_line(4, "after the revert"));
+        let ordinals: Vec<_> = lines
+            .map(|line| codex_line_ordinal(&line.expect("a line")))
+            .collect();
+        assert_eq!(ordinals, [Some(1), Some(2), Some(4)]);
+
+        // One that lost what it had when the lineage was found is not all there.
+        let mut lines = parser
+            .rollout_lines(&dir.join(&revert_name))
+            .expect("the lineage opens");
+        lines.next().expect("a line").expect("the revert's header");
+        lines.next().expect("a line").expect("the base's first");
+        let revert = fs::read(dir.join(&revert_name)).expect("read the revert");
+        fs::write(dir.join(&revert_name), &revert[..revert.len() - 5]).expect("cut the revert");
+        assert!(lines.last().expect("a last line").is_err());
+
+        // Nor one cut in the middle of a character.
+        let cut = dir.join("cut.jsonl");
+        fs::write(&cut, "first\n二二二\n").expect("write");
+        let lines = RolloutFileLines::open(&cut).expect("it opens");
+        fs::write(&cut, &"first\n二二二\n".as_bytes()[..10]).expect("cut");
+        let read: Vec<bool> = lines.map(|line| line.is_ok()).collect();
+        assert_eq!(read, [true, false]);
+    }
+
+    /// A compressed rollout that breaks off half-way fails the read, whichever
+    /// of a lineage it is: what was decoded before is not the whole history.
+    #[test]
+    fn a_damaged_compressed_rollout_fails_the_read() {
+        let thread = "01a0e620-0000-7000-8000-000000000001";
+        let revert = "01a0e621-0000-7000-8000-000000000002";
+        // Large and unlike itself, so that the first lines decode all the same.
+        let mut noise = 7u64;
+        let mut text = || -> String {
+            (0..4_000)
+                .map(|_| {
+                    noise = noise
+                        .wrapping_mul(6_364_136_223_846_793_005)
+                        .wrapping_add(1);
+                    format!("{noise:016x}")
+                })
+                .collect()
+        };
+        let first = text();
+        let mut base_lines = vec![
+            header_line(0, thread, serde_json::json!({})),
+            prompt_line(1, &first),
+        ];
+        base_lines.extend((2..20).map(|ord| prompt_line(ord, &text())));
+        let encoded = zstd::stream::encode_all(jsonl_body(&base_lines).as_bytes(), 3)
+            .expect("compress rollout");
+
+        let temp_dir = tempfile::tempdir().expect("create temp dir");
+        let sessions_dir = temp_dir.path().join("sessions");
+        write_rollout(
+            &sessions_dir,
+            &format!("rollout-2026-09-21T10-01-00-{thread}_{revert}.jsonl"),
+            &[
+                header_line(
+                    20,
+                    thread,
+                    serde_json::json!({"history_base": history_base(thread, &base_lines, 20)}),
+                ),
+                prompt_line(21, "after the revert"),
+            ],
+        );
+        let base = sessions_dir
+            .join("2026")
+            .join("09")
+            .join("21")
+            .join(format!("rollout-2026-09-21T10-00-00-{thread}.jsonl.zst"));
+        let parser = CodexParser::with_base_dir(sessions_dir);
+
+        fs::write(&base, &encoded[..encoded.len() / 2]).expect("write half of it");
+        assert!(parser.get_conversation(thread).is_err());
+        assert!(parser.read_events(thread, "s0").is_err());
+        assert!(parser.list_conversations().expect("list").is_empty());
+        assert_ne!(parser.own_record_contains(thread, &first), Some(true));
+
+        fs::write(&base, &encoded).expect("write all of it");
+        let detail = parser
+            .get_conversation(thread)
+            .expect("the whole one opens");
+        assert_eq!(rendered_texts(&detail).len(), 20);
+        assert_eq!(parser.own_record_contains(thread, &first), Some(true));
+
+        // Damage that first shows as a line that is no text.
+        let broken = temp_dir.path().join("broken.jsonl.zst");
+        let body = [&b"first\n\xff\n"[..], jsonl_body(&base_lines).as_bytes()].concat();
+        let encoded = zstd::stream::encode_all(body.as_slice(), 3).expect("compress");
+        let read = || {
+            RolloutFileLines::open(&broken)
+                .expect("it opens")
+                .collect::<std::io::Result<Vec<_>>>()
+        };
+        fs::write(&broken, &encoded[..encoded.len() / 2]).expect("write half of it");
+        assert!(read().is_err());
+        fs::write(&broken, &encoded).expect("write all of it");
+        assert_eq!(read().expect("nothing is damaged"), ["first"]);
+    }
+
     /// Malformed pointers that loop back end the chain instead of spinning.
     #[test]
     fn a_history_pointer_cycle_renders_what_it_reached() {
@@ -12130,7 +12542,7 @@ mod tests {
     use super::parse_codex_subagent_stats;
     use super::redact_encrypted_args;
     use super::resolve_codex_home_dir_from;
-    use super::trim_subagent_replay_prefix;
+    use super::RolloutFileLines;
     use super::RolloutFileName;
     use super::codex_compacted_summary;
     use super::CODEX_COMPACTION_SUMMARY_PREFIX;
@@ -16994,7 +17406,17 @@ mod tests {
             numbered(3, "child said this"),
         ];
 
-        let kept = trim_subagent_replay_prefix(lines);
+        let read = |lines: &[String]| -> Vec<String> {
+            let path = write_temp_rollout("replayed-prefix", lines);
+            let kept = CodexParser::new()
+                .rollout_lines(&path)
+                .expect("rollout opens")
+                .collect::<Result<_, _>>()
+                .expect("rollout reads");
+            let _ = fs::remove_file(path);
+            kept
+        };
+        let kept = read(&lines);
         assert_eq!(kept.len(), 2, "header + the child's own record: {kept:?}");
         assert_eq!(kept[0], header, "the header declares the lineage — keep it");
         assert!(kept[1].contains("child said this"));
@@ -17010,7 +17432,7 @@ mod tests {
             .to_string(),
             numbered(2, "parent said this"),
         ];
-        assert_eq!(trim_subagent_replay_prefix(unmarked.clone()), unmarked);
+        assert_eq!(read(&unmarked), unmarked);
 
         // A cut of 0 seeds nothing: the file is its own from the first record,
         // and the header must not be spliced in on top of itself.
@@ -17024,7 +17446,7 @@ mod tests {
             .to_string(),
             numbered(1, "child said this"),
         ];
-        assert_eq!(trim_subagent_replay_prefix(unseeded.clone()), unseeded);
+        assert_eq!(read(&unseeded), unseeded);
     }
 
     #[test]
@@ -22680,10 +23102,10 @@ mod events_tests {
         let path = parser.find_current_rollout(thread).expect("rollout");
         parser
             .rollout_lines(&path)
-            .expect("rollout lines")
-            .iter()
+            .expect("rollout opens")
+            .map(|line| line.expect("rollout line"))
             .filter(|line| !line.trim().is_empty())
-            .map(|line| serde_json::from_str(line).expect("rollout record"))
+            .map(|line| serde_json::from_str(&line).expect("rollout record"))
             .collect()
     }
 
@@ -24205,6 +24627,171 @@ mod events_tests {
             .filter(|item| item.turn_id == Some(TurnId::new("turn-1")))
             .count();
         assert_eq!(in_first, 2);
+    }
+
+    /// The search reads the items the transcript shows, without holding their
+    /// pictures. Codex writes a prompt's twice, and a generated one too: each is
+    /// one item either way.
+    #[test]
+    fn read_without_images_the_items_are_the_same() {
+        let picture = |letter: &str| letter.repeat(4_096);
+        let uri = |letter: &str| format!("data:image/png;base64,{}", picture(letter));
+        let (_temp, parser) = fixture(&[
+            header(),
+            event(1, json!({"type": "task_started", "turn_id": "turn-1"})),
+            event(
+                2,
+                json!({"type": "user_message", "message": "compare", "images": [uri("A"), uri("B")]}),
+            ),
+            response(
+                2,
+                json!({
+                    "type": "message",
+                    "role": "user",
+                    "content": [
+                        {"type": "input_text", "text": "compare"},
+                        {"type": "input_image", "image_url": uri("A")},
+                        {"type": "input_image", "image_url": {"url": uri("B")}},
+                    ],
+                }),
+            ),
+            // The same words with another picture are another message.
+            event(
+                3,
+                json!({"type": "user_message", "message": "compare", "images": [uri("A"), uri("C")]}),
+            ),
+            response(
+                4,
+                json!({
+                    "type": "function_call",
+                    "namespace": "mcp__browser",
+                    "name": "shot",
+                    "arguments": "{}",
+                    "call_id": "call-1",
+                }),
+            ),
+            event(
+                4,
+                json!({
+                    "type": "mcp_tool_call_end",
+                    "call_id": "call-1",
+                    "invocation": {"server": "browser", "tool": "shot", "arguments": {}},
+                    "result": {"Ok": {"content": [
+                        {"type": "text", "text": "taken"},
+                        {"type": "image", "data": picture("D"), "mimeType": "image/png"},
+                    ]}},
+                }),
+            ),
+            response(
+                5,
+                json!({
+                    "type": "function_call_output",
+                    "call_id": "call-1",
+                    "output": [{"type": "input_image", "image_url": uri("D")}],
+                }),
+            ),
+            // The same as newer rollouts have it, and one that has its output only.
+            response(
+                5,
+                json!({
+                    "type": "function_call",
+                    "namespace": "mcp__browser",
+                    "name": "shot",
+                    "arguments": "{}",
+                    "call_id": "call-2",
+                }),
+            ),
+            event(
+                5,
+                json!({
+                    "type": "item_completed",
+                    "turn_id": "turn-1",
+                    "item": {
+                        "type": "McpToolCall",
+                        "id": "call-2",
+                        "server": "browser",
+                        "tool": "shot",
+                        "arguments": {},
+                        "status": "completed",
+                        "result": {"content": [
+                            {"type": "text", "text": "taken"},
+                            {"type": "image", "data": picture("F"), "mimeType": "image/png"},
+                        ]},
+                    },
+                }),
+            ),
+            response(
+                5,
+                json!({"type": "function_call_output", "call_id": "call-2", "output": "taken"}),
+            ),
+            response(
+                5,
+                json!({
+                    "type": "function_call",
+                    "namespace": "mcp__browser",
+                    "name": "shot",
+                    "arguments": "{}",
+                    "call_id": "call-3",
+                }),
+            ),
+            response(
+                5,
+                json!({
+                    "type": "function_call_output",
+                    "call_id": "call-3",
+                    "output": [{"type": "input_image", "image_url": uri("G")}],
+                }),
+            ),
+            event(
+                6,
+                json!({"type": "image_generation_end", "call_id": "ig-1", "result": picture("E")}),
+            ),
+            response(
+                6,
+                json!({"type": "image_generation_call", "id": "ig-1", "result": picture("E")}),
+            ),
+            event(7, json!({"type": "agent_message", "message": "Done."})),
+            event(8, json!({"type": "task_complete", "turn_id": "turn-1"})),
+        ]);
+
+        /// Every picture's data out of `value`, which is left without.
+        fn take_pictures(value: &mut Value, taken: &mut Vec<String>) {
+            match value {
+                Value::Object(fields) => {
+                    if fields.contains_key("mime_type") {
+                        if let Some(Value::String(data)) = fields.remove("data") {
+                            taken.push(data);
+                        }
+                    }
+                    fields.values_mut().for_each(|v| take_pictures(v, taken));
+                }
+                Value::Array(items) => items.iter_mut().for_each(|v| take_pictures(v, taken)),
+                _ => {}
+            }
+        }
+        let pictures_of = |events: &[AgentEvent]| {
+            let mut events = serde_json::to_value(events).expect("events");
+            let mut taken = Vec::new();
+            take_pictures(&mut events, &mut taken);
+            (events, taken)
+        };
+        let (whole, pictures) = pictures_of(&read(&parser, FIXTURE));
+        let (without, names) = pictures_of(
+            &crate::parsers::sanitized(parser)
+                .read_events_without_images(FIXTURE, SEGMENT)
+                .expect("read events"),
+        );
+
+        assert_eq!(
+            pictures,
+            ["A", "B", "A", "C", "D", "F", "G", "E"].map(picture),
+            "the transcript has them whole"
+        );
+        assert_eq!(without, whole, "but for the pictures, the same");
+        assert_eq!(names.len(), pictures.len());
+        assert!(names.iter().all(|name| !name.is_empty() && name.len() < 64));
+        assert_eq!(names[0], names[2], "one picture, one name");
+        assert_ne!(names[1], names[3]);
     }
 
     /// In a rollout without tasks a prompt that is only an image opens a turn

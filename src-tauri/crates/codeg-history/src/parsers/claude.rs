@@ -16,6 +16,7 @@ use crate::history_events::{
 };
 use crate::item_ids::claude::{history_id, HistoryRef};
 use crate::models::*;
+use crate::parsers::jsonl_file::JsonlFile;
 use crate::parsers::{
     add_usage_to_turn_current_at, folder_name_from_path, is_safe_subagent_id,
     subagent_transcript_paths, title_from_user_text, truncate_str, AgentEnv, AgentParser,
@@ -1840,8 +1841,29 @@ impl AgentParser for ClaudeParser {
         conversation_id: &str,
         segment: &str,
     ) -> Result<Vec<AgentEvent>, ParseError> {
+        self.items(conversation_id, segment, true)
+    }
+
+    fn read_events_without_images(
+        &self,
+        conversation_id: &str,
+        segment: &str,
+    ) -> Result<Vec<AgentEvent>, ParseError> {
+        self.items(conversation_id, segment, false)
+    }
+}
+
+impl ClaudeParser {
+    /// [`AgentParser::read_events`], holding its pictures or not.
+    fn items(
+        &self,
+        conversation_id: &str,
+        segment: &str,
+        pictures: bool,
+    ) -> Result<Vec<AgentEvent>, ParseError> {
         let (resolved_id, resolved_path, fork_at) = self.session_source(conversation_id)?;
-        let history = load_item_history(&resolved_path, &resolved_id, fork_at.as_deref())?;
+        let history =
+            load_item_history(&resolved_path, &resolved_id, fork_at.as_deref(), pictures)?;
         Ok(events_from_messages(
             AgentType::ClaudeCode,
             segment,
@@ -1851,9 +1873,7 @@ impl AgentParser for ClaudeParser {
             &history.ids,
         ))
     }
-}
 
-impl ClaudeParser {
     /// Where `conversation_id` is read: its transcript ([`Self::session_file`]),
     /// or, for a fork that has none yet, its parent's up to the entry returned
     /// with it ([`ForkPoint`]).
@@ -3200,8 +3220,8 @@ impl ClaudeParser {
 
 /// Read the transcript at `path` into `acc`: every line but those of a
 /// rewound branch, then the end-of-file fold. `observe` sees each record just
-/// before the accumulator takes it in. Returns the accumulator and the number
-/// of bytes read.
+/// before the accumulator takes it in, and may cut it down. Returns the
+/// accumulator and the number of bytes read.
 ///
 /// `fork`: read it as the session named, forked at the entry named and without
 /// a transcript of its own yet, so 0 bytes of that one are read.
@@ -3209,29 +3229,31 @@ fn feed_transcript(
     path: &Path,
     fork: Option<(&str, &str)>,
     mut acc: ClaudeRecordAccumulator,
-    mut observe: impl FnMut(&serde_json::Value, &ClaudeRecordAccumulator),
+    mut observe: impl FnMut(&mut serde_json::Value, &ClaudeRecordAccumulator),
 ) -> Result<(ClaudeRecordAccumulator, u64), ParseError> {
-    // Read the file fully up front: `transcript_watermark` must be EXACTLY
-    // the byte length this parse consumed. Stat-ing around a streaming read
-    // could over-claim (bytes appended mid-parse get counted but not read),
-    // and an over-claiming watermark makes the frontend retire background-
-    // overlay turns whose content this detail does NOT include — silent
-    // loss. An exact length risks at most a transient duplicate.
-    let bytes = fs::read(path)?;
+    // `transcript_watermark` must be EXACTLY the byte length this parse
+    // consumed, which is what a `JsonlFile` reads to, whatever is appended
+    // mid-parse. An over-claiming watermark makes the frontend retire
+    // background-overlay turns whose content this detail does NOT include —
+    // silent loss. An exact length risks at most a transient duplicate.
+    let mut file = JsonlFile::open(path)?;
     let transcript_watermark = match fork {
         Some(_) => 0,
-        None => bytes.len() as u64,
+        None => file.size(),
     };
 
-    // Mirror `BufReader::lines()`: a line that isn't valid UTF-8 is
-    // skipped (the old loop's per-line `Err(_) => continue`).
-    let lines: Vec<&str> = bytes
-        .split(|b| *b == b'\n')
-        .filter_map(|chunk| std::str::from_utf8(chunk).ok())
-        .collect();
+    // Two passes: which lines are left out is known only at the end of the
+    // file, and what a record shows is not kept to wait for it.
+    let mut nodes = Vec::new();
+    let mut starts = Vec::new();
+    for line in file.lines()? {
+        let line = line?;
+        nodes.push(super::claude_rewind::parse_node(&line.text));
+        starts.push(line.at);
+    }
     let left_out = match fork {
         Some((session_id, at)) => {
-            let outside = super::claude_rewind::lines_outside_fork(&lines, at)
+            let outside = super::claude_rewind::lines_outside_fork(&nodes, at)
                 .ok_or_else(|| ParseError::ConversationNotFound(session_id.to_string()))?;
             Some(outside)
         }
@@ -3239,10 +3261,20 @@ fn feed_transcript(
         // it, and neither does this (see `claude_rewind`).
         None => {
             let pending_drop = super::claude_rewind::pending_rewind_drop(path);
-            super::claude_rewind::rewound_lines(&lines, pending_drop.as_deref())
+            super::claude_rewind::rewound_lines(&nodes, pending_drop.as_deref())
         }
     };
-    for (idx, line) in lines.iter().enumerate() {
+    drop(nodes);
+    // Rewritten between the passes: what was found out is of other lines.
+    let rewritten = || ParseError::from(std::io::Error::from(std::io::ErrorKind::InvalidData));
+    let mut seen = 0;
+    for (idx, line) in file.lines()?.enumerate() {
+        let line = line?;
+        if starts.get(idx) != Some(&line.at) {
+            return Err(rewritten());
+        }
+        seen = idx + 1;
+        let line = line.text;
         if left_out.as_ref().is_some_and(|mask| mask[idx]) {
             continue;
         }
@@ -3251,11 +3283,14 @@ fn feed_transcript(
         if line.trim().is_empty() {
             continue;
         }
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+        let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&line) else {
             continue;
         };
-        observe(&value, &acc);
+        observe(&mut value, &acc);
         acc.feed_value(value);
+    }
+    if seen != starts.len() {
+        return Err(rewritten());
     }
     acc.finalize_background_lifecycle();
     Ok((acc, transcript_watermark))
@@ -3507,18 +3542,25 @@ impl ConvertHooks for ClaudeHistoryIds {
 /// The transcript at `path` as [`ItemHistory`]. `conversation_id` names the
 /// session when no record does, and for a fork read from its parent's
 /// transcript up to the entry `fork_at`, whose records name the parent: the
-/// ids are the ones the fork's own records will have.
+/// ids are the ones the fork's own records will have. Without `pictures` it
+/// holds none ([`shorten_images`]).
 fn load_item_history(
     path: &Path,
     conversation_id: &str,
     fork_at: Option<&str>,
+    pictures: bool,
 ) -> Result<ItemHistory, ParseError> {
     let mut ids = ClaudeHistoryIds::default();
     let (acc, _) = feed_transcript(
         path,
         fork_at.map(|at| (conversation_id, at)),
         ClaudeRecordAccumulator::for_items(path.to_path_buf()),
-        |record, _| ids.observe(record),
+        |record, _| {
+            if !pictures {
+                shorten_images(record);
+            }
+            ids.observe(record);
+        },
     )?;
     let ClaudeRecordAccumulator {
         messages,
@@ -3542,7 +3584,9 @@ fn load_item_history(
         if known.is_empty() {
             break;
         }
-        let read = super::read_all(&known, |(transcript, _)| subagent_work(transcript));
+        let read = super::read_all(&known, |(transcript, _)| {
+            subagent_work(transcript, pictures)
+        });
         for ((_, call), read) in known.into_iter().zip(read) {
             let Ok((child, own)) = read else {
                 continue;
@@ -3655,9 +3699,10 @@ fn subagent_call(transcript: &Path, agent_calls: &HashMap<String, String>) -> Op
 /// `input.prompt`, not an item; a fork's inherited history (everything before
 /// its directive, see [`is_fork_directive_record`]) is the parent's; and
 /// what no record holds (a divider, a goal card) stays out. With what its
-/// records name them by.
+/// records name them by. `pictures` as in [`load_item_history`].
 fn subagent_work(
     transcript: &Path,
+    pictures: bool,
 ) -> Result<(Vec<UnifiedMessage>, ClaudeHistoryIds), ParseError> {
     let mut ids = ClaudeHistoryIds::default();
     let mut own_from = 0;
@@ -3666,6 +3711,9 @@ fn subagent_work(
         None,
         ClaudeRecordAccumulator::for_items(transcript.to_path_buf()),
         |record, acc| {
+            if !pictures {
+                shorten_images(record);
+            }
             ids.observe(record);
             if record.get("type").and_then(|t| t.as_str()) == Some("user")
                 && is_fork_directive_record(record)
@@ -3959,6 +4007,50 @@ fn extract_claude_user_image(item: &serde_json::Value) -> Option<ContentBlock> {
         mime_type: mime_type.to_string(),
         uri,
     })
+}
+
+/// Cut the pictures of `record`, a transcript's, down to a name each
+/// ([`super::picture_name`]), where [`extract_claude_user_image`] looks for
+/// them: in the blocks of a message, one folded into a running turn
+/// ([`queued_human_prompt`]) too, and in those of its tool results.
+pub(crate) fn shorten_images(record: &mut serde_json::Value) {
+    fn shorten(block: &mut serde_json::Value) {
+        for at in ["/source/data", "/data"] {
+            let Some(serde_json::Value::String(data)) = block.pointer_mut(at) else {
+                continue;
+            };
+            if data.trim().is_empty() {
+                continue;
+            }
+            *data = match parse_data_uri_image(data) {
+                Some((mime_type, data)) => {
+                    format!("data:{mime_type};base64,{}", super::picture_name(&data))
+                }
+                None => super::picture_name(data),
+            };
+        }
+    }
+    fn blocks(of: Option<&mut serde_json::Value>) -> impl Iterator<Item = &mut serde_json::Value> {
+        of.and_then(serde_json::Value::as_array_mut)
+            .into_iter()
+            .flatten()
+    }
+
+    for content in ["/message/content", "/attachment/prompt"] {
+        for block in blocks(record.pointer_mut(content)) {
+            match block.get("type").and_then(serde_json::Value::as_str) {
+                Some("image") => shorten(block),
+                Some("tool_result" | "server_tool_result") => {
+                    for part in blocks(block.get_mut("content")) {
+                        if part.get("type").and_then(serde_json::Value::as_str) == Some("image") {
+                            shorten(part);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 fn parse_data_uri_image(raw: &str) -> Option<(String, String)> {
@@ -11878,6 +11970,81 @@ mod item_event_tests {
         assert!(!pending.is_empty() && pending.is_subset(&written), "{pending:?}");
         // The rest is the prompt that wrote the transcript, and its answer.
         assert_eq!(written.len() - pending.len(), 2, "{written:?}");
+    }
+
+    /// Everywhere a transcript has a picture, and a rewound branch behind lines
+    /// that are no records.
+    #[test]
+    fn read_without_images_the_items_are_the_same() {
+        let picture = |letter: &str| letter.repeat(4_096);
+        let image = |data: String| {
+            json!({"type": "image",
+                   "source": {"type": "base64", "media_type": "image/png", "data": data}})
+        };
+        let user = |uuid: &str, parent: Option<&str>, content: serde_json::Value| {
+            json!({"type": "user", "uuid": uuid, "parentUuid": parent, "sessionId": "s-pic",
+                   "timestamp": "2026-11-24T23:37:59.000Z",
+                   "message": {"role": "user", "content": content}})
+        };
+        let assistant = |uuid: &str, parent: &str, content: serde_json::Value| {
+            json!({"type": "assistant", "uuid": uuid, "parentUuid": parent, "sessionId": "s-pic",
+                   "timestamp": "2026-11-24T23:38:00.000Z",
+                   "message": {"id": format!("msg_{uuid}"), "role": "assistant",
+                               "model": "claude-sonnet-5-5", "content": content}})
+        };
+        let (dir, parser) = fixture("s-pic", &[]);
+        let mut transcript = b"\xff\xfe\n\nno record\n".to_vec();
+        for record in [
+            user(
+                "u1",
+                None,
+                json!([{"type": "text", "text": "what is this"}, image(picture("A"))]),
+            ),
+            assistant(
+                "a1",
+                "u1",
+                json!([{"type": "tool_use", "id": "toolu_1", "name": "Read",
+                        "input": {"file_path": "/tmp/b.png"}}]),
+            ),
+            user(
+                "r1",
+                Some("a1"),
+                json!([{"type": "tool_result", "tool_use_id": "toolu_1",
+                        "content": [image(picture("B"))]}]),
+            ),
+            json!({"type": "attachment", "uuid": "q1", "parentUuid": "r1", "sessionId": "s-pic",
+                   "timestamp": "2026-11-24T23:38:01.000Z",
+                   "attachment": {"type": "queued_command", "commandMode": "prompt",
+                                  "source_uuid": "q0", "origin": {"kind": "human"},
+                                  "prompt": [{"type": "text", "text": "and this"},
+                                             image(format!("data:image/png;base64,{}", picture("C")))]}}),
+            assistant("a2", "q1", json!([{"type": "text", "text": "pictures"}])),
+            user("u2", Some("a2"), json!("taken back")),
+            assistant("a3", "u2", json!([{"type": "text", "text": "gone"}])),
+            user("u3", Some("a2"), json!("asked instead")),
+            assistant("a4", "u3", json!([{"type": "text", "text": "kept"}])),
+        ] {
+            transcript.extend_from_slice(record.to_string().as_bytes());
+            transcript.push(b'\n');
+        }
+        let path = dir.path().join("-Users-test-proj").join("s-pic.jsonl");
+        std::fs::write(path, transcript).unwrap();
+
+        let mut whole = serde_json::to_string(&read(&parser, "s-pic")).unwrap();
+        assert!(
+            whole.contains("kept") && !whole.contains("taken back"),
+            "{whole}"
+        );
+        let without = parser.read_events_without_images("s-pic", SEG).unwrap();
+        let without = serde_json::to_string(&without).unwrap();
+        for letter in ["A", "B", "C"] {
+            assert!(whole.contains(&picture(letter)), "picture {letter}");
+            whole = whole.replace(
+                &picture(letter),
+                &crate::parsers::picture_name(&picture(letter)),
+            );
+        }
+        assert_eq!(without, whole);
     }
 
     /// A transcript of `records` in a project directory of its own.

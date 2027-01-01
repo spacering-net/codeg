@@ -1,6 +1,8 @@
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
+use std::io::{BufRead, BufReader, Read, Seek};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
@@ -608,36 +610,113 @@ where
     }
 }
 
-/// Read a session's log text from whichever generation currently addresses it.
-fn read_session_log_text(session_dir: &Path) -> Option<String> {
-    match resolve_generation_log_path(session_dir)? {
-        (path, LogEncoding::Zstd) => decode_zstd_frames_prefix(&fs::read(path).ok()?),
-        (path, LogEncoding::Raw) => fs::read_to_string(path).ok(),
+/// One generation's log, as long as it was when it was opened: every pass over
+/// it sees the same lines.
+struct SessionLog {
+    file: fs::File,
+    size: u64,
+    encoding: LogEncoding,
+    /// A pass could not read it to its end.
+    unreadable: Cell<bool>,
+}
+
+/// The file of a [`SessionLog`], for one pass over it. One that ends before the
+/// log did when it was opened lost some of it since, if only for a moment (it
+/// is being written anew): what this pass saw is not what another does.
+struct LogBytes<'a> {
+    log: &'a SessionLog,
+    left: u64,
+}
+
+impl Read for LogBytes<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let read = (&self.log.file).take(self.left).read(buf)?;
+        self.left -= read as u64;
+        if read == 0 && self.left > 0 && !buf.is_empty() {
+            self.log.unreadable.set(true);
+        }
+        Ok(read)
     }
 }
 
-/// Decode every complete Zstandard frame, KEEPING the prefix when the stream
-/// errors partway. The writer appends one frame per batch, so a concurrent
-/// read can catch the final frame half-written — failing the whole decode
-/// there would make a LIVE session vanish from the list until the next flush.
-/// The JSONL walk upstream skips whatever broken tail line the cut leaves.
-fn decode_zstd_frames_prefix(bytes: &[u8]) -> Option<String> {
-    use std::io::Read as _;
-    let mut decoder = zstd::stream::read::Decoder::with_buffer(bytes).ok()?;
-    let mut decoded = Vec::new();
-    // On Err, `read_to_end` has already appended every byte that decoded
-    // cleanly before the failure — exactly the prefix to keep.
-    let _ = decoder.read_to_end(&mut decoded);
-    // Lossy: one bad byte must not drop the whole session; the JSON lines
-    // that decode cleanly still parse.
-    Some(String::from_utf8_lossy(&decoded).into_owned())
+impl SessionLog {
+    fn open(path: &Path, encoding: LogEncoding) -> std::io::Result<Self> {
+        let file = fs::File::open(path)?;
+        let size = file.metadata()?.len();
+        Ok(Self {
+            file,
+            size,
+            encoding,
+            unreadable: Cell::new(false),
+        })
+    }
+
+    /// From its first byte on, decoded.
+    fn reader(&self) -> std::io::Result<Box<dyn BufRead + '_>> {
+        (&self.file).rewind()?;
+        let log = LogBytes {
+            log: self,
+            left: self.size,
+        };
+        Ok(match self.encoding {
+            LogEncoding::Zstd => Box::new(BufReader::new(zstd::stream::read::Decoder::new(log)?)),
+            LogEncoding::Raw => Box::new(BufReader::new(log)),
+        })
+    }
+
+    /// Its lines, each decoded when it is asked for. One pass at a time: they
+    /// share the file's position.
+    ///
+    /// A Zstandard stream that breaks off KEEPS the prefix. The writer appends
+    /// one frame per batch, so a concurrent read can catch the final frame
+    /// half-written — failing the whole decode there would make a LIVE session
+    /// vanish from the list until the next flush. The JSONL walk upstream skips
+    /// whatever broken tail line the cut leaves.
+    fn lines(&self) -> impl Iterator<Item = String> + '_ {
+        let mut reader = self.reader().ok();
+        if reader.is_none() {
+            self.unreadable.set(true);
+        }
+        std::iter::from_fn(move || {
+            let mut line = Vec::new();
+            let read = reader.as_mut()?.read_until(b'\n', &mut line);
+            if let Err(error) = read {
+                // The system's own error is the file's, not the stream's.
+                if self.encoding == LogEncoding::Raw || error.raw_os_error().is_some() {
+                    self.unreadable.set(true);
+                }
+                // `line` has every byte that was read before the failure.
+                reader = None;
+            }
+            if line.is_empty() {
+                return None;
+            }
+            if line.last() == Some(&b'\n') {
+                line.pop();
+            }
+            match (String::from_utf8(line), self.encoding) {
+                (Ok(line), _) => Some(line),
+                // Lossy: one bad byte must not drop the whole session; the JSON
+                // lines that decode cleanly still parse.
+                (Err(error), LogEncoding::Zstd) => {
+                    Some(String::from_utf8_lossy(error.as_bytes()).into_owned())
+                }
+                (Err(_), LogEncoding::Raw) => {
+                    self.unreadable.set(true);
+                    reader = None;
+                    None
+                }
+            }
+        })
+    }
 }
 
+/// The session's log, from whichever generation currently addresses it.
 fn parse_session_log(session_dir: &Path, attachments: Option<&Path>) -> Option<SessionParse> {
-    Some(parse_session_events(
-        &read_session_log_text(session_dir)?,
-        attachments,
-    ))
+    let (path, encoding) = resolve_generation_log_path(session_dir)?;
+    let log = SessionLog::open(&path, encoding).ok()?;
+    let parsed = parse_session_lines(|| log.lines(), attachments);
+    (!log.unreadable.get()).then_some(parsed)
 }
 
 /// Byte ceiling for inlining one attachment into a history turn.
@@ -885,7 +964,11 @@ fn compaction_id(data: &Value) -> Option<String> {
         .map(String::from)
 }
 
-fn parse_session_events(text: &str, attachments: Option<&Path>) -> SessionParse {
+/// `lines` gives the log's lines from the first on, each time it is called.
+fn parse_session_lines<I: Iterator<Item = String>>(
+    lines: impl Fn() -> I,
+    attachments: Option<&Path>,
+) -> SessionParse {
     let mut sp = SessionParse::default();
 
     // The open assistant turn for the CURRENT log turn: index into `sp.turns`,
@@ -901,9 +984,9 @@ fn parse_session_events(text: &str, attachments: Option<&Path>) -> SessionParse 
     // What a seeded session (a fork) copied from its parent: see
     // `SeedCut`. Each copied step's usage is the parent's spend, which the
     // parent's own conversation counts.
-    let seed = SeedCut::of(text);
+    let seed = SeedCut::of(lines());
     // What an "edit and resend" withdrew: see `rewound_seq_ranges`.
-    let rewound = rewound_seq_ranges(text);
+    let rewound = rewound_seq_ranges(&lines);
     // Whether the current log turn has already seen a user-source message. Only
     // the FIRST one opened the turn; a later one was steered into it.
     let mut user_seen_in_turn = false;
@@ -916,7 +999,7 @@ fn parse_session_events(text: &str, attachments: Option<&Path>) -> SessionParse 
     let mut log_turn_begin = 0usize;
     let mut log_turn_begins: Vec<usize> = Vec::new();
 
-    for (line_idx, line) in text.lines().enumerate() {
+    for (line_idx, line) in lines().enumerate() {
         let line = line.trim();
         if line.is_empty() {
             continue;
@@ -1599,9 +1682,9 @@ fn finalize_assistant(
 /// content. A rewind whose tombstone never landed (the process exited before
 /// the next prompt, or the edited message was compacted in between) hides
 /// nothing — upstream keeps both branches in that case too.
-fn rewound_seq_ranges(text: &str) -> Vec<(u64, u64)> {
+fn rewound_seq_ranges<I: Iterator<Item = String>>(lines: impl Fn() -> I) -> Vec<(u64, u64)> {
     // Every tombstone is a replace op, and most logs contain none.
-    if !text.contains("\"replace\"") {
+    if !lines().any(|line| line.contains("\"replace\"")) {
         return Vec::new();
     }
     #[derive(serde::Deserialize)]
@@ -1618,7 +1701,7 @@ fn rewound_seq_ranges(text: &str) -> Vec<(u64, u64)> {
     let mut is_system: HashMap<u64, bool> = HashMap::new();
     let mut turn_starts: Vec<u64> = Vec::new();
     let mut candidates: Vec<(u64, u64, Value)> = Vec::new();
-    for line in text.lines() {
+    for line in lines() {
         let line = line.trim();
         if line.is_empty() {
             continue;
@@ -1715,9 +1798,8 @@ enum SeedCut {
 }
 
 impl SeedCut {
-    fn of(text: &str) -> Self {
-        let mut lines = text
-            .lines()
+    fn of(lines: impl Iterator<Item = String>) -> Self {
+        let mut lines = lines
             .enumerate()
             .filter(|(_, line)| !line.trim().is_empty());
         let Some(header) = lines
@@ -1782,6 +1864,10 @@ fn read_subdirs(dir: &Path) -> Vec<PathBuf> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn parse_session_events(text: &str, attachments: Option<&Path>) -> SessionParse {
+        parse_session_lines(|| text.lines().map(str::to_owned), attachments)
+    }
 
     #[test]
     fn resolve_home_prefers_env_override() {
@@ -3118,10 +3204,33 @@ mod tests {
         .expect("tail frame");
         bytes.extend(&torn[..torn.len() / 2]);
 
-        let text = decode_zstd_frames_prefix(&bytes).expect("prefix survives");
-        let sp = parse_session_events(&text, None);
+        let dir = tempfile::tempdir().expect("a directory");
+        let path = dir.path().join("log.jsonl.zstd");
+        fs::write(&path, &bytes).expect("write the log");
+        let log = SessionLog::open(&path, LogEncoding::Zstd).expect("open the log");
+        let sp = parse_session_lines(|| log.lines(), None);
+        assert!(!log.unreadable.get());
         assert_eq!(sp.turns.len(), 2);
         assert_eq!(sp.title.as_deref(), Some("读一下 /tmp/target.txt"));
+
+        // Shorter for one pass only, it is no log to go by.
+        for (name, encoding) in [
+            ("cut.jsonl.zstd", LogEncoding::Zstd),
+            ("cut.jsonl", LogEncoding::Raw),
+        ] {
+            let path = dir.path().join(name);
+            let whole = match encoding {
+                LogEncoding::Zstd => bytes.clone(),
+                LogEncoding::Raw => b"{}\n{}\n".to_vec(),
+            };
+            fs::write(&path, &whole).expect("write the log");
+            let log = SessionLog::open(&path, encoding).expect("open the log");
+            fs::write(&path, &whole[..3]).expect("cut it");
+            log.lines().for_each(drop);
+            fs::write(&path, &whole).expect("write it again");
+            log.lines().for_each(drop);
+            assert!(log.unreadable.get(), "{name}");
+        }
     }
 
     #[test]

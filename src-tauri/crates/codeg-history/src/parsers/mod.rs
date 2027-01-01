@@ -18,6 +18,7 @@ pub mod deepseek;
 pub mod gemini;
 pub mod grok;
 pub mod hermes;
+mod jsonl_file;
 pub mod kimi_code;
 pub mod kiro;
 pub mod openclaw;
@@ -463,6 +464,19 @@ pub trait AgentParser {
         None
     }
 
+    /// [`Self::read_events`] for a reader that shows no pictures (the search):
+    /// the same items under the same ids. A picture that has data has some here
+    /// too, but a parser may leave it less than the whole, which is most of what
+    /// a long conversation with pictures takes; a tool's output that quotes it
+    /// then quotes that. Default: the whole.
+    fn read_events_without_images(
+        &self,
+        conversation_id: &str,
+        segment: &str,
+    ) -> Result<Vec<crate::history_events::AgentEvent>, ParseError> {
+        self.read_events(conversation_id, segment)
+    }
+
     /// The conversation as normalized events. Default: `get_conversation`,
     /// then every turn's blocks through `NativeIds` + `NoHooks` (positional
     /// within the detail). Parsers override it to use their `UnifiedMessage`
@@ -501,6 +515,25 @@ pub fn file_lines_contain(path: &Path, needle: &str) -> Option<bool> {
         }
     }
     Some(false)
+}
+
+/// The JSON document `file` is, from its first byte on, parsed as it is read:
+/// its text is never held next to what it becomes.
+pub(crate) fn read_json<T: serde::de::DeserializeOwned>(
+    mut file: &std::fs::File,
+) -> Result<T, ParseError> {
+    std::io::Seek::rewind(&mut file)?;
+    Ok(serde_json::from_reader(std::io::BufReader::new(file))?)
+}
+
+/// What a picture's `data` is kept as where no picture is shown
+/// ([`AgentParser::read_events_without_images`]): a name, the same one for the
+/// same picture, so what is recorded twice is still seen to be.
+pub(crate) fn picture_name(data: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    data.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
 }
 
 /// The ONE place a history parser is constructed.
@@ -689,7 +722,29 @@ impl AgentParser for RouteSanitized {
         self.0.get_conversation(conversation_id).map(without_frames)
     }
 
-    /// The same strip as [`Self::get_conversation`], on the text of every
+    fn read_events(
+        &self,
+        conversation_id: &str,
+        segment: &str,
+    ) -> Result<Vec<crate::history_events::AgentEvent>, ParseError> {
+        self.0
+            .read_events(conversation_id, segment)
+            .map(Self::events_without_frames)
+    }
+
+    fn read_events_without_images(
+        &self,
+        conversation_id: &str,
+        segment: &str,
+    ) -> Result<Vec<crate::history_events::AgentEvent>, ParseError> {
+        self.0
+            .read_events_without_images(conversation_id, segment)
+            .map(Self::events_without_frames)
+    }
+}
+
+impl RouteSanitized {
+    /// The same strip as [`without_frames`], on the text of every
     /// `user_message` item: a part that held only a frame goes, and a message
     /// that held only frames goes too. A turn such a message opened is then
     /// what the dropped user turn leaves in the detail: with nothing else in
@@ -697,11 +752,9 @@ impl AgentParser for RouteSanitized {
     /// turn before keeps its own completion); with items, and right after the
     /// previous turn ended, it is part of that turn, its completion closing
     /// both.
-    fn read_events(
-        &self,
-        conversation_id: &str,
-        segment: &str,
-    ) -> Result<Vec<crate::history_events::AgentEvent>, ParseError> {
+    fn events_without_frames(
+        events: Vec<crate::history_events::AgentEvent>,
+    ) -> Vec<crate::history_events::AgentEvent> {
         use crate::acp::agent_mentions::delivery_in;
         use crate::history_events::AgentEvent;
 
@@ -719,7 +772,7 @@ impl AgentParser for RouteSanitized {
         // Strip, and cut the stream into turns.
         let mut pieces: Vec<Piece> = Vec::new();
         let mut open: Option<Turn> = None;
-        for mut event in self.0.read_events(conversation_id, segment)? {
+        for mut event in events {
             if matches!(event, AgentEvent::TurnStarted { .. }) {
                 if let Some(turn) = open.take() {
                     pieces.push(Piece::Turn(turn));
@@ -824,7 +877,7 @@ impl AgentParser for RouteSanitized {
                 kept.push(event);
             }
         }
-        Ok(kept)
+        kept
     }
 }
 

@@ -142,17 +142,18 @@ impl<'de> Deserialize<'de> for PromptShape {
     }
 }
 
-struct Node<'a> {
-    uuid: Cow<'a, str>,
-    parent: Option<Cow<'a, str>>,
-    logical_parent: Option<Cow<'a, str>>,
+/// What the branch pass keeps of a record: its place among the others.
+pub struct Node {
+    uuid: String,
+    parent: Option<String>,
+    logical_parent: Option<String>,
     /// `compactMetadata.preservedSegment.tailUuid` of a `compact_boundary`.
     preserved_tail: Option<String>,
     is_prompt: bool,
     is_attachment: bool,
 }
 
-impl Node<'_> {
+impl Node {
     /// The record this one follows across a compaction, besides `parentUuid`:
     /// its `logicalParentUuid`, or — for a boundary with no `parentUuid` whose
     /// logical parent is not in the file — the last preserved message, when
@@ -167,7 +168,7 @@ impl Node<'_> {
         let Some(tail) = self.preserved_tail.as_deref() else {
             return Some(logical);
         };
-        match (positions.get(tail), positions.get(self.uuid.as_ref())) {
+        match (positions.get(tail), positions.get(self.uuid.as_str())) {
             (Some(tail_at), Some(at)) if tail_at < at => Some(tail),
             _ => Some(logical),
         }
@@ -228,19 +229,19 @@ impl ForkPoint {
     }
 }
 
-/// Which of a parent's `lines` a fork that ends at the entry `at` does not
-/// hold; `None` when `at` isn't among them. It holds what Claude Code copies:
-/// the entries from the start to `at`, and what hangs off one of them without
-/// a prompt between (one of several parallel tool calls). What the parent
-/// edited away or went on with is not the fork's, nor is its bookkeeping.
-pub fn lines_outside_fork(lines: &[&str], at: &str) -> Option<Vec<bool>> {
-    let nodes: Vec<Option<Node<'_>>> = lines.iter().map(|line| parse_node(line)).collect();
+/// Which of a parent's lines, `nodes` being what [`parse_node`] makes of each, a
+/// fork that ends at the entry `at` does not hold; `None` when `at` isn't among
+/// them. It holds what Claude Code copies: the entries from the start to `at`,
+/// and what hangs off one of them without a prompt between (one of several
+/// parallel tool calls). What the parent edited away or went on with is not the
+/// fork's, nor is its bookkeeping.
+pub fn lines_outside_fork(nodes: &[Option<Node>], at: &str) -> Option<Vec<bool>> {
     let positions: HashMap<&str, usize> = nodes
         .iter()
         .enumerate()
-        .filter_map(|(idx, node)| node.as_ref().map(|n| (n.uuid.as_ref(), idx)))
+        .filter_map(|(idx, node)| node.as_ref().map(|n| (n.uuid.as_str(), idx)))
         .collect();
-    let parent = |node: &Node<'_>| -> Option<usize> {
+    let parent = |node: &Node| -> Option<usize> {
         node.parent
             .as_deref()
             .and_then(|parent| positions.get(parent))
@@ -263,22 +264,18 @@ pub fn lines_outside_fork(lines: &[&str], at: &str) -> Option<Vec<bool>> {
             held.insert(idx);
         }
     }
-    Some((0..lines.len()).map(|idx| !held.contains(&idx)).collect())
+    Some((0..nodes.len()).map(|idx| !held.contains(&idx)).collect())
 }
 
-/// Which of `lines` belong to a rewound branch. `None` when nothing does —
-/// the overwhelmingly common case, which then costs one light scan.
-pub fn rewound_lines(lines: &[&str], pending_drop: Option<&str>) -> Option<Vec<bool>> {
-    let mut nodes: Vec<Option<Node<'_>>> = Vec::with_capacity(lines.len());
-    for line in lines {
-        nodes.push(parse_node(line));
-    }
-
+/// Which lines, `nodes` being what [`parse_node`] makes of each, belong to a
+/// rewound branch. `None` when nothing does — the overwhelmingly common case,
+/// which then costs one light scan.
+pub fn rewound_lines(nodes: &[Option<Node>], pending_drop: Option<&str>) -> Option<Vec<bool>> {
     // The last line of each uuid, as the adapter's `recordPositions`.
     let positions: HashMap<&str, usize> = nodes
         .iter()
         .enumerate()
-        .filter_map(|(idx, node)| node.as_ref().map(|n| (n.uuid.as_ref(), idx)))
+        .filter_map(|(idx, node)| node.as_ref().map(|n| (n.uuid.as_str(), idx)))
         .collect();
 
     // Children in file order, by the edge that defines siblings (`parentUuid`)
@@ -303,7 +300,7 @@ pub fn rewound_lines(lines: &[&str], pending_drop: Option<&str>) -> Option<Vec<b
         let mut stack = vec![root];
         while let Some(idx) = stack.pop() {
             let Some(node) = &nodes[idx] else { continue };
-            for &child in descendants.get(node.uuid.as_ref()).into_iter().flatten() {
+            for &child in descendants.get(node.uuid.as_str()).into_iter().flatten() {
                 if seen.insert(child) {
                     stack.push(child);
                 }
@@ -335,7 +332,7 @@ pub fn rewound_lines(lines: &[&str], pending_drop: Option<&str>) -> Option<Vec<b
             let Some(node) = nodes[idx].as_ref().filter(|n| n.is_attachment) else {
                 continue;
             };
-            for &child in siblings.get(node.uuid.as_ref()).into_iter().flatten() {
+            for &child in siblings.get(node.uuid.as_str()).into_iter().flatten() {
                 if seen.insert(child) {
                     stack.push(child);
                 }
@@ -369,14 +366,16 @@ pub fn rewound_lines(lines: &[&str], pending_drop: Option<&str>) -> Option<Vec<b
     if dropped.is_empty() {
         return None;
     }
-    let mut mask = vec![false; lines.len()];
+    let mut mask = vec![false; nodes.len()];
     for idx in dropped {
         mask[idx] = true;
     }
     Some(mask)
 }
 
-fn parse_node(line: &str) -> Option<Node<'_>> {
+/// The record on `line` as the branch pass takes it; `None` for one that is not
+/// on any branch.
+pub fn parse_node(line: &str) -> Option<Node> {
     // Every record a branch is made of carries a uuid; bookkeeping lines do
     // not, and are by far the cheapest to rule out.
     if !line.contains("\"uuid\"") {
@@ -407,9 +406,15 @@ fn parse_node(line: &str) -> Option<Node<'_>> {
     .flatten();
     let is_attachment = record.kind.as_deref() == Some("attachment");
     Some(Node {
-        uuid,
-        parent: record.parent_uuid.filter(|p| !p.is_empty()),
-        logical_parent: record.logical_parent_uuid.filter(|p| !p.is_empty()),
+        uuid: uuid.into_owned(),
+        parent: record
+            .parent_uuid
+            .filter(|p| !p.is_empty())
+            .map(Cow::into_owned),
+        logical_parent: record
+            .logical_parent_uuid
+            .filter(|p| !p.is_empty())
+            .map(Cow::into_owned),
         preserved_tail,
         is_prompt,
         is_attachment,
@@ -439,9 +444,12 @@ mod tests {
         .to_string()
     }
 
+    fn nodes(lines: &[String]) -> Vec<Option<Node>> {
+        lines.iter().map(|line| parse_node(line)).collect()
+    }
+
     fn dropped(lines: &[String], pending: Option<&str>) -> Vec<usize> {
-        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-        rewound_lines(&refs, pending)
+        rewound_lines(&nodes(lines), pending)
             .map(|mask| {
                 mask.iter()
                     .enumerate()
@@ -469,10 +477,10 @@ mod tests {
             user("u3", Some("a3"), "edited second"),
             assistant("a5", "u3"),
         ];
-        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let nodes = nodes(&lines);
         let held = |at: &str| -> Option<Vec<usize>> {
-            let outside = lines_outside_fork(&refs, at)?;
-            Some((0..refs.len()).filter(|&idx| !outside[idx]).collect())
+            let outside = lines_outside_fork(&nodes, at)?;
+            Some((0..nodes.len()).filter(|&idx| !outside[idx]).collect())
         };
         assert_eq!(held("a3"), Some(vec![0, 1, 2, 3, 4, 5]));
         assert_eq!(held("a4"), Some(vec![0, 1, 2, 3, 4, 5, 7, 8, 9]));
