@@ -123,6 +123,30 @@ describe("a conversation on screen", () => {
     expect(h.get).toHaveBeenCalledExactlyOnceWith(5)
   })
 
+  it("looks again when they change before its first answer is here", async () => {
+    let answerFirst: (value: ConversationStop | null) => void = () => {}
+    h.get.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answerFirst = resolve
+      })
+    )
+    const { result } = renderHook(() => useConversationStop(5))
+    await settle()
+    const offers = [{ instance: "codex@work", carried: "native" as const }]
+    h.get.mockResolvedValueOnce(stop(5, { offers }))
+    await emit(SOURCES_CHANGED_EVENT, { kind: "codex" })
+    expect(h.get).toHaveBeenCalledTimes(2)
+    await act(async () => answerFirst(stop(5)))
+    expect(result.current).toEqual(stop(5, { offers }))
+
+    // One that isn't stopped has nothing to look for.
+    h.get.mockResolvedValue(null)
+    await changed(5)
+    h.get.mockClear()
+    await emit(SOURCES_CHANGED_EVENT, { kind: "codex" })
+    expect(h.get).not.toHaveBeenCalled()
+  })
+
   it("isn't shown as it was once it comes back on screen", async () => {
     h.get.mockResolvedValue(stop(5))
     const other = renderHook(() => useConversationStop(6))

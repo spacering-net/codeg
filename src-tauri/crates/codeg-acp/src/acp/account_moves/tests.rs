@@ -65,6 +65,24 @@ async fn calm() {
     tokio::time::sleep(Duration::from_millis(60)).await;
 }
 
+#[tokio::test]
+async fn what_comes_too_late_is_still_heard() {
+    let (tell, mut told) = tokio::sync::mpsc::unbounded_channel();
+    let late = || {
+        let tell = tell.clone();
+        move |said: &str| tell.send(said.to_owned()).unwrap()
+    };
+    let soon = within(Duration::from_secs(60), tokio::spawn(async { "soon" }), late()).await;
+    assert_eq!(soon, Some("soon"));
+
+    let (answer, answered) = tokio::sync::oneshot::channel();
+    let asking = tokio::spawn(async move { answered.await.unwrap() });
+    assert_eq!(within(Duration::from_millis(5), asking, late()).await, None);
+    answer.send("later").unwrap();
+    assert_eq!(told.recv().await.as_deref(), Some("later"));
+    assert!(told.try_recv().is_err(), "what came in time isn't told again");
+}
+
 /// The variable that names the folder of an agent hosted natively here.
 fn home_var(kind: AgentType) -> Option<&'static str> {
     match kind {

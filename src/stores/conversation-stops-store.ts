@@ -55,6 +55,8 @@ let issued = 0
 /** Answers to requests before this one are another backend's. */
 let first = 0
 const applied = new Map<number, number>()
+/** The last request of each conversation that isn't answered yet. */
+const reading = new Map<number, number>()
 
 function put(conversationId: number, stop: ConversationStop | null): void {
   useConversationStopsStore.setState((state) => {
@@ -69,6 +71,7 @@ function put(conversationId: number, stop: ConversationStop | null): void {
 async function readOne(conversationId: number): Promise<void> {
   issued += 1
   const request = issued
+  reading.set(conversationId, request)
   try {
     const stop = await getConversationStop(conversationId)
     if (request < Math.max(first, applied.get(conversationId) ?? 0)) return
@@ -77,6 +80,8 @@ async function readOne(conversationId: number): Promise<void> {
   } catch (error) {
     // What is shown stays, and the next change reads again.
     console.warn("[ConversationStops] read:", error)
+  } finally {
+    if (reading.get(conversationId) === request) reading.delete(conversationId)
   }
 }
 
@@ -146,12 +151,17 @@ function startListening(): void {
       else put(conversation_id, null)
     }
   )
-  // Added, turned on or usable again: a stopped one may go on there.
+  // Added, turned on, usable again, or its models known at last: a stopped one
+  // may go on there. What is being read now may be from before that.
   listen<SourcesChangedPayload>(SOURCES_CHANGED_EVENT, ({ kind }) => {
     const { open } = useConversationStopsStore.getState()
     for (const id of shown.keys()) {
       const stop = open[id]
-      if (stop && parseAgentInstanceId(stop.instance)?.kind === kind) {
+      if (
+        stop
+          ? parseAgentInstanceId(stop.instance)?.kind === kind
+          : reading.has(id)
+      ) {
         void readOne(id)
       }
     }
@@ -284,6 +294,7 @@ function reset(): void {
   issued += 1
   first = issued
   applied.clear()
+  reading.clear()
   useConversationStopsStore.setState({ listed: {}, read: false, open: {} })
 }
 

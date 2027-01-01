@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 WINDOWS = sys.platform == "win32"
+MACOS = sys.platform == "darwin"
 # Every time limit is multiplied by this. Processes start slower on Windows,
 # and each look at them takes seconds.
 PACE = 3 if WINDOWS else 1

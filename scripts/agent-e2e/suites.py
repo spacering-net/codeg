@@ -11,7 +11,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from harness import PROGRAM, alive, brief, processes, until
-from host_os import KILL, PACE, WINDOWS, runs
+from host_os import KILL, MACOS, PACE, WINDOWS, runs
 
 
 def item_id(item):
@@ -637,7 +637,8 @@ def freeze_and_stop(r, c, conv, what, secs=45):
     r.signal(old, signal.SIGSTOP)
     t = time.time()
     r.must("acp_cancel", {"connectionId": c})
-    end = r.settled(c, n, secs)
+    # The turn ends once a new process is up: on CI's Macs that alone took 37 s.
+    end = r.settled(c, n, secs * 2 if MACOS else secs)
     r.check(end and end["stop_reason"] == "cancelled", f"{what} ({time.time() - t:.1f}s)", end)
     return old
 
@@ -1637,7 +1638,13 @@ def used_up(r):
     """The card offers the other sources, and the turn goes on with one."""
     conv, c, stop = runs_out(r, "mine")
     r.check(stop["instance"] == r.source and stop["reason"] == "usage_limit", "the card says what is used up", stop)
-    offers = [x["instance"] for x in stop.get("offers") or []]
+
+    def offered():
+        return [x["instance"] for x in (r.stop(conv) or {}).get("offers") or []]
+
+    # One that has to be started to say which models it has may come later.
+    until(lambda: r.third in offered(), 90)
+    offers = offered()
     others = offers[:1] == [r.second] and r.third in offers and r.source not in offers
     r.check(others, "and offers the others, the one used without asking first", offers)
     r.check(not r.snap(c)["turns"][-1].get("stop_reason"), "while the turn stays open", r.snap(c)["turns"][-1:])

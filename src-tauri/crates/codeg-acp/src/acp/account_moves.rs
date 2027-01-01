@@ -47,6 +47,7 @@ use codeg_protocol::agent::{
 };
 use sea_orm::{DatabaseConnection, EntityTrait};
 use tokio::sync::watch;
+use tokio::task::JoinHandle;
 
 use self::receipt::Word;
 use crate::acp::connection::hosted;
@@ -98,7 +99,7 @@ pub(crate) use self::another_agent::{drop_mode, Handed, MODE_OPTION};
 pub(crate) use self::one_look::OneLook;
 
 /// How long an account that has no session open may take to say which models
-/// it offers. Asking goes on behind that, for the next time.
+/// it offers. Asking goes on behind that, and clients hear when it came.
 const MODELS_WAIT: Duration = Duration::from_secs(20);
 
 /// How long the agent may take to stop one background task.
@@ -160,6 +161,27 @@ struct RealAccounts {
     db: AppDatabase,
     data_dir: PathBuf,
     manager: ConnectionManager,
+    emitter: EventEmitter,
+}
+
+/// What `asking` comes to within `wait`. `late` is called with what comes after
+/// that.
+async fn within<T: Send + 'static>(
+    wait: Duration,
+    mut asking: JoinHandle<T>,
+    late: impl FnOnce(T) + Send + 'static,
+) -> Option<T> {
+    match tokio::time::timeout(wait, &mut asking).await {
+        Ok(said) => said.ok(),
+        Err(_) => {
+            tokio::spawn(async move {
+                if let Ok(said) = asking.await {
+                    late(said);
+                }
+            });
+            None
+        }
+    }
 }
 
 #[async_trait]
@@ -199,24 +221,38 @@ impl Accounts for RealAccounts {
             }
         };
         let binding = launch.credential_binding.clone();
-        // On a task of its own: given up on, it still closes its session.
-        let probe = tokio::spawn(async move {
-            manager
+        let (asked, signed_in) = (instance.clone(), binding.clone());
+        // On a task of its own: given up on, it still closes its session, and
+        // what it says is kept.
+        let asking = tokio::spawn(async move {
+            let offered = manager
                 .probe_agent_options(None, launch, Default::default())
-                .await
+                .await;
+            match offered {
+                Ok(offered) => {
+                    session_host::note_new_session(&asked, &signed_in, &offered.config_options);
+                    known_models(&asked, &signed_in)
+                }
+                Err(error) => {
+                    tracing::info!(target: "codeg_lib::acp::account_moves",
+                        instance = %asked, %error,
+                        "the source didn't say which models it offers");
+                    None
+                }
+            }
         });
-        match tokio::time::timeout(MODELS_WAIT, probe).await {
-            Ok(Ok(Ok(offered))) => {
-                session_host::note_new_session(instance, &binding, &offered.config_options);
-                known_models(instance, &binding).unwrap_or_default()
+        // Whoever asked went on without it: a card that lists what a stopped
+        // conversation can go on with is read again. Only once it is known, or
+        // that would ask again, and so on.
+        let (emitter, kind) = (self.emitter.clone(), instance.kind());
+        let late = move |models: Option<Vec<ConfigChoice>>| {
+            if models.is_some() {
+                crate::sources::announce(&emitter, kind);
             }
-            Ok(Ok(Err(error))) => {
-                tracing::info!(target: "codeg_lib::acp::account_moves", %instance, %error,
-                    "the source didn't say which models it offers");
-                Vec::new()
-            }
-            Ok(Err(_)) | Err(_) => Vec::new(),
-        }
+        };
+        let said = within(MODELS_WAIT, asking, late).await.flatten();
+        // Another one that asked may have heard meanwhile.
+        said.or_else(|| known_models(instance, &binding)).unwrap_or_default()
     }
 }
 
@@ -310,6 +346,7 @@ pub fn install(
         db: AppDatabase { conn: db.clone() },
         data_dir: data_dir.clone(),
         manager: manager.clone_ref(),
+        emitter: emitter.clone(),
     });
     AccountMoves::new(manager, db, data_dir, emitter, accounts);
 }
