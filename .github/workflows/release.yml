@@ -198,12 +198,15 @@ jobs:
             core.setOutput("release_body", releaseBody);
 
   # The speech recognition program, with its C++ engine: built and tested by
-  # speech.yml, or taken from its cache when nothing in it changed. Comes back
-  # as the artifacts `codeg-speech-<target>`.
+  # speech.yml, or taken from the pre-release `speech-engine`, where it keeps
+  # them, when nothing in it changed. Comes back as the artifacts
+  # `codeg-speech-<target>`. Only its job that keeps them writes.
   speech:
     uses: ./.github/workflows/speech.yml
+    with:
+      rehearsal: ${{ github.event_name == 'workflow_dispatch' }}
     permissions:
-      contents: read
+      contents: write
 
   build-tauri:
     needs:
