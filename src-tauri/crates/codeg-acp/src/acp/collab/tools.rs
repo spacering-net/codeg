@@ -220,10 +220,10 @@ impl Collab {
             Reserved::TooMany(running) => {
                 let names = self.names_of(&running).await;
                 return Err(format!(
-                    "{} agents run already, the most that may at once: {names}. Do not try again \
-                     now. Start this one when one of them has finished, or give the work to one \
-                     of them, with `tell_agent`.",
-                    running.len()
+                    "Not started: the limit of {} agents running at once is reached ({names}). \
+                     Start it after one of them finishes, or give the work to one of them with \
+                     `tell_agent`. Do not retry before then.",
+                    config.parallel_limit
                 ));
             }
             Reserved::TooDeep => {
@@ -365,10 +365,10 @@ impl Collab {
             Sent::TooMany(running) => {
                 let names = self.names_of(&running).await;
                 return Err(format!(
-                    "Not sent: it has finished, and would have to run again. {} agents run \
-                     already, the most that may at once: {names}. Do not try again now. Send it \
-                     when one of them has finished.",
-                    running.len()
+                    "Not sent: `{}` has finished, and the limit of {places} agents running at \
+                     once is reached ({names}). Send it after one of them finishes. Do not retry \
+                     before then.",
+                    row.name.as_deref().unwrap_or_default()
                 ));
             }
             Sent::Stopped => return Err("This conversation was stopped.".to_owned()),
