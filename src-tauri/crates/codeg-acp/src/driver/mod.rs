@@ -433,6 +433,20 @@ pub trait AgentDriver: Send + Sync {
         answer: RequestAnswer,
     ) -> Result<(), DriverError>;
 
+    /// Refuse the request this once, as nobody answered it in time: the agent
+    /// goes on with its turn, and is asked again another time. `note` tells it
+    /// why, where the protocol carries words.
+    async fn refuse_once(
+        &self,
+        fence: Fence,
+        request_id: &RequestId,
+        note: &str,
+    ) -> Result<(), DriverError> {
+        let feedback = Some(note.to_owned());
+        self.respond(fence, request_id, RequestAnswer::Decline { feedback })
+            .await
+    }
+
     /// Release this session only, and return once its writer has stopped
     /// (Codex: `thread/closed` / `notLoaded`; never stops other threads).
     async fn close(&self, fence: Fence) -> Result<(), DriverError>;

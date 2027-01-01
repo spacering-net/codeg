@@ -7,6 +7,7 @@ import {
   EMPTY_ATTENTION_INDEX,
   sameAttentionIndex,
   withStops,
+  withUnanswered,
 } from "@/lib/conversation-attention"
 
 const PERMISSION: AgentRequest = {
@@ -156,6 +157,24 @@ describe("withStops", () => {
     expect(index?.get(1)).toBe("plan")
     expect(index?.get(3)).toBe("question")
     expect(index?.get(5)).toBe("source")
+  })
+})
+
+describe("withUnanswered", () => {
+  it("leaves the index alone while every question is answered", () => {
+    expect(withUnanswered(null, new Set())).toBeNull()
+    expect(withUnanswered(EMPTY_ATTENTION_INDEX, new Set())).toBe(
+      EMPTY_ATTENTION_INDEX
+    )
+  })
+
+  it("marks a conversation open nowhere, and keeps the marks there are", () => {
+    const requests = buildAttentionIndex([
+      { conversationId: 1, prompts: prompts({ permission: PERMISSION }) },
+    ])
+    const index = withUnanswered(requests, new Set([1, 6]))
+    expect(index?.get(1)).toBe("permission")
+    expect(index?.get(6)).toBe("question")
   })
 })
 

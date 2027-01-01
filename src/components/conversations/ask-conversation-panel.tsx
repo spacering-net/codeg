@@ -11,7 +11,7 @@ import {
 } from "react"
 import { createPortal } from "react-dom"
 import { useTranslations } from "next-intl"
-import { ArrowLeft, PanelBottomClose, Unlink } from "lucide-react"
+import { ArrowLeft, ArrowUpRight, PanelBottomClose, Unlink } from "lucide-react"
 import { AgentIcon } from "@/components/agent-icon"
 import {
   CanvasConversationSurface,
@@ -23,6 +23,7 @@ import {
   DelegationIdentityAvatar,
   DelegationIdentityName,
 } from "@/components/message/delegation-identity"
+import { useCollabIdentity } from "@/components/message/use-collab-identity"
 import { LiveTranscriptView } from "@/components/message/live-transcript-view"
 import { Button } from "@/components/ui/button"
 import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
@@ -39,7 +40,11 @@ import { useLinkedConversations } from "@/hooks/use-ask-conversations"
 import {
   useDelegationCardModel,
   type DelegationCardSource,
+  type DelegationIdentity,
 } from "@/hooks/use-delegation-card-model"
+import { useCollabSelect } from "@/hooks/use-collab-tree"
+import { useOpenAgentTab } from "@/hooks/use-open-agent-tab"
+import { collabAgent } from "@/lib/collab"
 import { useIsMobile } from "@/hooks/use-mobile"
 import type { AgentInstanceId } from "@/lib/agent-contract"
 import { createAskConversation } from "@/lib/api"
@@ -73,15 +78,16 @@ import {
   AskPanelContext,
   AskSourceContext,
   OpenNavSubAgentContext,
+  type NavSubAgent,
 } from "./ask-panel-slot"
 import { ConvertAskDialog } from "./convert-ask-dialog"
 
-// Viewing a delegation is temporary. Keep the selected ask (and any draft
+// Viewing an agent is temporary. Keep the selected ask (and any draft
 // or pending first send) intact, and never carry a child to another parent.
-type NavDelegation = { parentId: number; source: DelegationCardSource }
+type ShownAgent = { parentId: number; agent: NavSubAgent }
 
 function usePanelDetail(parentId: number | null, onReveal: () => void) {
-  const [detail, setDetail] = useState<"linked" | NavDelegation | null>(null)
+  const [detail, setDetail] = useState<"linked" | ShownAgent | null>(null)
   const activate = useOptionalWorkspaceActions()?.activateConversationPane
   const hasLinked = useAskConversationStore(
     (s) => selectedAsk(s, parentId) != null
@@ -91,21 +97,21 @@ function usePanelDetail(parentId: number | null, onReveal: () => void) {
     setDetail("linked")
   }, [onReveal])
   const openAgent = useCallback(
-    (source: DelegationCardSource) => {
+    (agent: NavSubAgent) => {
       if (parentId == null) return
       // Reveal the parent too if a maximized file had hidden it.
       activate?.()
       onReveal()
-      setDetail({ parentId, source })
+      setDetail({ parentId, agent })
     },
     [parentId, activate, onReveal]
   )
   const back = useCallback(() => setDetail(null), [])
-  const delegation = detail === "linked" ? null : detail
+  const shownAgent = detail === "linked" ? null : detail
   return {
     reading: detail != null,
-    hasTarget: delegation ? delegation.parentId === parentId : hasLinked,
-    delegation,
+    hasTarget: shownAgent ? shownAgent.parentId === parentId : hasLinked,
+    shownAgent,
     openAgent: parentId == null ? null : openAgent,
     openLinked,
     back,
@@ -126,7 +132,7 @@ export function AskConversationDock({ children }: { children: ReactNode }) {
       s.tabs.find((tab) => tab.id === s.activeTabId)?.conversationId ?? null
   )
   const reveal = useCallback(() => openTab("session_details"), [openTab])
-  const { reading, hasTarget, delegation, openAgent, openLinked, back } =
+  const { reading, hasTarget, shownAgent, openAgent, openLinked, back } =
     usePanelDetail(parentId, reveal)
   const narrow = useIsMobile()
   const inDetails = isOpen && activeTab === "session_details"
@@ -160,7 +166,7 @@ export function AskConversationDock({ children }: { children: ReactNode }) {
     <AskPanelHost
       parentId={parentId}
       visible={visible}
-      delegation={delegation}
+      shownAgent={shownAgent}
       openAgent={openAgent}
       onCollapse={collapse}
       onBack={back}
@@ -181,7 +187,7 @@ export function PhoneAskDock({
   onReveal: () => void
   children: ReactNode
 }) {
-  const { reading, hasTarget, delegation, openAgent, openLinked, back } =
+  const { reading, hasTarget, shownAgent, openAgent, openLinked, back } =
     usePanelDetail(parentId, onReveal)
   if (reading && !hasTarget) back()
   useEffect(
@@ -200,7 +206,7 @@ export function PhoneAskDock({
     <AskPanelHost
       parentId={parentId}
       visible={reading && hasTarget}
-      delegation={delegation}
+      shownAgent={shownAgent}
       openAgent={openAgent}
       onCollapse={back}
     >
@@ -212,7 +218,7 @@ export function PhoneAskDock({
 const AskPanelHost = memo(function AskPanelHost({
   parentId,
   visible,
-  delegation,
+  shownAgent,
   openAgent,
   onCollapse,
   onBack,
@@ -220,8 +226,8 @@ const AskPanelHost = memo(function AskPanelHost({
 }: {
   parentId: number | null
   visible: boolean
-  delegation: NavDelegation | null
-  openAgent: ((source: DelegationCardSource) => void) | null
+  shownAgent: ShownAgent | null
+  openAgent: ((agent: NavSubAgent) => void) | null
   onCollapse: () => void
   onBack?: () => void
   children: ReactNode
@@ -246,13 +252,21 @@ const AskPanelHost = memo(function AskPanelHost({
       </OpenNavSubAgentContext.Provider>
       {container &&
         visible &&
-        delegation?.parentId === parentId &&
+        shownAgent?.parentId === parentId &&
         createPortal(
-          <DelegationPanel
-            source={delegation.source}
-            onCollapse={onCollapse}
-            onBack={onBack}
-          />,
+          shownAgent.agent.kind === "collab" ? (
+            <CollabPanel
+              conversationId={shownAgent.agent.conversationId}
+              onCollapse={onCollapse}
+              onBack={onBack}
+            />
+          ) : (
+            <DelegationPanel
+              source={shownAgent.agent.source}
+              onCollapse={onCollapse}
+              onBack={onBack}
+            />
+          ),
           container
         )}
       {container &&
@@ -260,7 +274,7 @@ const AskPanelHost = memo(function AskPanelHost({
         createPortal(
           <AskSurfaces
             parentId={parentId}
-            visible={visible && !delegation}
+            visible={visible && !shownAgent}
             onCollapse={onCollapse}
             onBack={onBack}
           />,
@@ -509,8 +523,35 @@ function AskSurface({
   )
 }
 
-// Resolve again above the list: the card can unmount and the child's
-// live connection can change while its transcript is being read.
+// Resolved above the list: the row can unmount and the agent's connection can
+// change while its transcript is being read.
+function CollabPanel({
+  conversationId,
+  ...actions
+}: {
+  conversationId: number
+  onBack?: () => void
+  onCollapse: () => void
+}) {
+  const agent = useCollabSelect(conversationId, (tree) =>
+    collabAgent(tree, conversationId)
+  )
+  const identity = useCollabIdentity(agent)
+  const openTab = useOpenAgentTab()
+  return (
+    <AgentPanel
+      conversationId={conversationId}
+      connectionId={agent?.connection_id ?? null}
+      identity={identity}
+      name={agent?.name}
+      onOpenTab={
+        agent && !agent.deleted ? () => openTab(conversationId) : undefined
+      }
+      {...actions}
+    />
+  )
+}
+
 function DelegationPanel({
   source,
   onBack,
@@ -520,9 +561,7 @@ function DelegationPanel({
   onBack?: () => void
   onCollapse: () => void
 }) {
-  const t = useTranslations("Folder.chat.delegation")
-  const { identity, childConversationId, childConnectionId } =
-    useDelegationCardModel(source)
+  const { identity, childConversationId } = useDelegationCardModel(source)
 
   useEffect(() => {
     if (childConversationId == null) onCollapse()
@@ -530,25 +569,78 @@ function DelegationPanel({
   if (childConversationId == null) return null
 
   return (
+    <AgentPanel
+      conversationId={childConversationId}
+      connectionId={null}
+      identity={identity}
+      onBack={onBack}
+      onCollapse={onCollapse}
+    />
+  )
+}
+
+function AgentPanel({
+  conversationId,
+  connectionId,
+  identity,
+  name,
+  onOpenTab,
+  onBack,
+  onCollapse,
+}: {
+  conversationId: number
+  connectionId: string | null
+  identity: DelegationIdentity
+  /** What the one that started it calls it. */
+  name?: string
+  /** Opens it as a tab, where the user can write to it. */
+  onOpenTab?: () => void
+  onBack?: () => void
+  onCollapse: () => void
+}) {
+  const t = useTranslations("Folder.chat.delegation")
+  const tOpen = useTranslations("PersonalAgent.timeline")
+  return (
     <PanelSurface
       visible
       label={t("detailTitle")}
       header={
-        <h2 className="flex min-w-0 flex-1 items-center gap-1.5 pe-1">
-          <DelegationIdentityAvatar identity={identity} size="overlay" />
-          <DelegationIdentityName
-            identity={identity}
-            className="min-w-0 truncate text-sm text-foreground/90"
-          />
-        </h2>
+        <>
+          <h2 className="flex min-w-0 flex-1 items-center gap-1.5 pe-1">
+            <DelegationIdentityAvatar identity={identity} size="overlay" />
+            {name ? (
+              <span className="min-w-0 truncate text-sm text-foreground/90">
+                {name}
+              </span>
+            ) : (
+              <DelegationIdentityName
+                identity={identity}
+                className="min-w-0 truncate text-sm text-foreground/90"
+              />
+            )}
+          </h2>
+          {onOpenTab ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              className={GIT_TOOLBAR_ICON_BUTTON_CLASS}
+              title={tOpen("openConversation")}
+              aria-label={tOpen("openConversation")}
+              onClick={onOpenTab}
+            >
+              <ArrowUpRight className="size-3.5 rtl:-scale-x-100" aria-hidden />
+            </Button>
+          ) : null}
+        </>
       }
       onBack={onBack}
       onCollapse={onCollapse}
     >
       <LiveTranscriptView
-        key={childConversationId}
-        conversationId={childConversationId}
-        connectionId={childConnectionId}
+        key={conversationId}
+        conversationId={conversationId}
+        connectionId={connectionId}
         agentType={identity.agentType}
       />
     </PanelSurface>

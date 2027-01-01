@@ -12,6 +12,7 @@ import {
   useState,
   type MouseEvent,
   type ReactElement,
+  type ReactNode,
   type RefObject,
 } from "react"
 import {
@@ -32,7 +33,10 @@ import {
 import { useLocale, useTranslations } from "next-intl"
 import { Virtualizer, type VirtualizerHandle } from "virtua"
 
-import { OpenNavSubAgentContext } from "@/components/conversations/ask-panel-slot"
+import {
+  OpenNavSubAgentContext,
+  type NavSubAgent as OpenedSubAgent,
+} from "@/components/conversations/ask-panel-slot"
 import { CompactDiff } from "@/components/diff/compact-diff"
 import { ViewModeToggle } from "@/components/diff/view-mode-toggle"
 import { RailIcon } from "@/components/message/activity/rail-icon"
@@ -44,12 +48,21 @@ import {
   DelegationStatusWord,
   delegationStepStatus,
 } from "@/components/message/delegation-status-badge"
+import {
+  CollabStatusWord,
+  collabStepStatus,
+} from "@/components/message/collab-status-word"
 import { MessageNavScrollContext } from "@/components/message/message-nav-scroll-context"
+import { NameDot } from "@/components/message/name-dot"
 import { useSessionViewerHost } from "@/components/message/session-viewer-host-context"
 import { useActiveFolder } from "@/contexts/active-folder-context"
+import { useCollabIdentity } from "@/components/message/use-collab-identity"
+import { useCollabAgentLive } from "@/hooks/use-collab-agent-live"
+import { useCollabSelect } from "@/hooks/use-collab-tree"
 import {
   useDelegationCardModel,
   type DelegationCardSource,
+  type DelegationIdentity,
 } from "@/hooks/use-delegation-card-model"
 import { useMinuteNow } from "@/hooks/use-minute-now"
 import { useOpenFileTarget } from "@/hooks/use-open-file-target"
@@ -65,6 +78,13 @@ import {
 } from "@/lib/file-path-display"
 import { useSessionDetailsDiffView } from "@/lib/session-details-prefs"
 import type { FileChangeStat } from "@/lib/session-files"
+import { agentOfCall } from "@/lib/agent-tools"
+import type { StepStatus } from "@/lib/activity/types"
+import {
+  isStartedAgent,
+  type StartedAgentSource,
+  type SubAgentSource,
+} from "@/lib/sub-agent-source"
 import { cn } from "@/lib/utils"
 
 /** One navigable user message. Present for every user turn, even when it made
@@ -88,7 +108,7 @@ export interface MessageNavEntry {
   /** The files the message's round changed, one per file. */
   files: readonly FileChangeStat[]
   /** The sub-agents its round started or brought back, in order. */
-  subAgents: readonly DelegationCardSource[]
+  subAgents: readonly SubAgentSource[]
   hasChanges: boolean
 }
 
@@ -912,37 +932,105 @@ const DISCLOSURE =
 const tool =
   "flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
 
-/**
- * A sub-agent of an open message, as the transcript's activity draws a
- * delegation: its logo in a status ring — turning while it works, amber
- * while it waits on the user, red once it failed — its name and how it is
- * doing in words, and its task under them. Once it has a conversation the
- * whole line opens it, the ↗ at its end saying so; hovering it turns its
- * name and the arrow the accent colour. Resolved through the same model as
- * the transcript's row, so the two never disagree.
- */
+/** A sub-agent of an open message: one it started, or, in a conversation from
+ *  before agents had names, one it delegated to. */
 const NavSubAgent = memo(function NavSubAgent({
   source,
 }: {
-  source: DelegationCardSource
+  source: SubAgentSource
+}) {
+  return isStartedAgent(source) ? (
+    <NavStartedAgent source={source} />
+  ) : (
+    <NavDelegation source={source} />
+  )
+})
+
+function NavStartedAgent({ source }: { source: StartedAgentSource }) {
+  const { conversationId, started } = source
+  const agent = useCollabSelect(conversationId, (tree) =>
+    agentOfCall(tree, conversationId, started)
+  )
+  const live = useCollabAgentLive(agent)
+  const identity = useCollabIdentity(agent, started.agentType)
+  return (
+    <NavSubAgentLine
+      identity={identity}
+      name={agent?.name ?? started.name ?? undefined}
+      status={live.status ? collabStepStatus(live.status) : "succeeded"}
+      word={
+        live.status ? (
+          <CollabStatusWord
+            status={live.status}
+            pausedUntil={live.pausedUntil}
+          />
+        ) : null
+      }
+      task={
+        started.title ?? agent?.title ?? started.task ?? agent?.task ?? null
+      }
+      opens={
+        agent && !agent.deleted
+          ? { kind: "collab", conversationId: agent.conversation_id }
+          : null
+      }
+    />
+  )
+}
+
+function NavDelegation({ source }: { source: DelegationCardSource }) {
+  const { identity, task, status, errorCode, childConversationId } =
+    useDelegationCardModel(source)
+  return (
+    <NavSubAgentLine
+      identity={identity}
+      resumed={source.taskIdHint != null}
+      status={delegationStepStatus(status)}
+      word={<DelegationStatusWord status={status} errorCode={errorCode} />}
+      task={task}
+      opens={
+        childConversationId != null ? { kind: "delegation", source } : null
+      }
+    />
+  )
+}
+
+/**
+ * A sub-agent as the transcript's activity draws it: its logo in a status ring
+ * — turning while it works, amber while it waits on the user, red once it
+ * failed — who it is and how it is doing in words, and what it is for under
+ * them.
+ * Once it has a conversation the whole line opens it, the ↗ at its end saying
+ * so; hovering it turns its name and the arrow the accent colour.
+ */
+function NavSubAgentLine({
+  identity,
+  name,
+  resumed = false,
+  status,
+  word,
+  task,
+  opens,
+}: {
+  identity: DelegationIdentity
+  /** What the agent that started it calls it. */
+  name?: string
+  /** A `resume_delegation` brought it back. */
+  resumed?: boolean
+  status: StepStatus
+  word: ReactNode
+  task: string | null
+  opens: OpenedSubAgent | null
 }) {
   const t = useTranslations("Folder.chat.delegation")
   const tActivity = useTranslations("Folder.chat.activity")
   const viewerHost = useSessionViewerHost()
   const openInPanel = useContext(OpenNavSubAgentContext)
-  const {
-    identity,
-    task,
-    status,
-    errorCode,
-    pausedUntil,
-    childConversationId,
-  } = useDelegationCardModel(source)
-  // A `resume_delegation` brought this sub-agent back.
-  const resumed = source.taskIdHint != null
+  const nameClass =
+    "min-w-0 truncate font-semibold text-foreground transition-colors group-hover/agent:text-primary"
   // The panel brings its own viewer host; without one there is nowhere to
   // show the conversation, and the line only reports.
-  const openable = childConversationId != null && viewerHost != null
+  const openable = opens !== null && viewerHost !== null
 
   const body = (
     <>
@@ -953,16 +1041,26 @@ const NavSubAgent = memo(function NavSubAgent({
       >
         <RailIcon
           glyph={<DelegationIdentityGlyph identity={identity} />}
-          status={delegationStepStatus(status)}
-          label={tActivity("kind.delegation")}
+          status={status}
+          label={tActivity("kind.agent")}
         />
       </span>
       <span className="min-w-0 flex-1">
         <span className="flex h-5 min-w-0 items-center gap-1.5 text-xs">
-          <DelegationIdentityName
-            identity={identity}
-            className="min-w-0 truncate font-semibold text-foreground transition-colors group-hover/agent:text-primary"
-          />
+          {identity.agentType || !name ? (
+            <DelegationIdentityName
+              identity={identity}
+              className={cn(nameClass, name && "max-w-[50%] shrink-0")}
+            />
+          ) : null}
+          {name ? (
+            <>
+              {identity.agentType ? <NameDot /> : null}
+              <span dir="auto" className={cn(nameClass, "font-medium")}>
+                {name}
+              </span>
+            </>
+          ) : null}
           {resumed ? (
             <span
               title={t("resumed")}
@@ -972,11 +1070,7 @@ const NavSubAgent = memo(function NavSubAgent({
             </span>
           ) : null}
           <span className="ms-auto shrink-0 text-2xs text-muted-foreground">
-            <DelegationStatusWord
-              status={status}
-              errorCode={errorCode}
-              pausedUntil={pausedUntil}
-            />
+            {word}
           </span>
           {/* The arrow's place is kept on a line that can't open, so the
               status words of every line end in one column. */}
@@ -1003,15 +1097,15 @@ const NavSubAgent = memo(function NavSubAgent({
   )
 
   const line = "flex w-full min-w-0 items-start gap-2 rounded-lg py-1"
-  if (openable) {
+  if (opens && viewerHost) {
     return (
       <button
         type="button"
         data-testid="nav-sub-agent"
         title={t("openDetail")}
         onClick={() => {
-          if (openInPanel) openInPanel(source)
-          else viewerHost.open({ kind: "delegation", source })
+          if (openInPanel) openInPanel(opens)
+          else viewerHost.open(opens)
         }}
         className={cn(
           line,
@@ -1027,7 +1121,7 @@ const NavSubAgent = memo(function NavSubAgent({
       {body}
     </div>
   )
-})
+}
 
 type FileMode = "added" | "modified" | "deleted"
 

@@ -31,8 +31,9 @@ import {
   dedupeCommandsByName,
 } from "@/contexts/acp/session-selectors"
 import {
-  EMPTY_DELEGATED_CHILDREN,
+  EMPTY_AGENTS_AT_WORK,
   EMPTY_BACKGROUND_TASKS,
+  sameAgentsAtWork,
   sameBackgroundTasks,
 } from "@/contexts/acp/background"
 
@@ -84,7 +85,6 @@ export function connectionsReducer(
         loadErrorCommand: null,
         lastAppliedSeq: 0,
         isDelegationChild: false,
-        parentToolUseId: null,
         parentConnectionId: null,
         isViewer: action.isViewer ?? false,
         configStale: false,
@@ -92,22 +92,33 @@ export function connectionsReducer(
         configStaleDismissed: false,
         backgroundOutstanding: 0,
         backgroundTasks: EMPTY_BACKGROUND_TASKS,
-        delegatedChildren: EMPTY_DELEGATED_CHILDREN,
+        agentsAtWork: EMPTY_AGENTS_AT_WORK,
+        agentsMail: false,
+        agentsAsks: false,
         hasPrompted: false,
       })
       return next
     }
 
     case "DELEGATION_CHILD_ATTACH": {
-      // Idempotent: if an entry already exists for this key with the
-      // same connectionId, leave it untouched so a duplicate
-      // delegation_started (e.g. replayed from snapshot hydration after
-      // a refresh) doesn't blow away the live stream that has already
-      // populated. If the connectionId differs we replace, since a new
-      // spawn won the race.
+      // Idempotent: attaching again must not blow away the live stream that
+      // has already populated the entry.
       const existing = state.get(action.contextKey)
       if (existing && existing.connectionId === action.connectionId) {
-        return state
+        // Another parent, once its own went on in a new connection. One that
+        // only views it takes it from no parent.
+        if (
+          existing.parentConnectionId === action.parentConnectionId ||
+          action.parentConnectionId === action.connectionId
+        ) {
+          return state
+        }
+        const next = new Map(state)
+        next.set(action.contextKey, {
+          ...existing,
+          parentConnectionId: action.parentConnectionId,
+        })
+        return next
       }
       const next = new Map(state)
       next.set(action.contextKey, {
@@ -115,9 +126,8 @@ export function connectionsReducer(
         contextKey: action.contextKey,
         agentType: action.agentType,
         workingDir: null,
-        // The child is already alive in the backend by the time
-        // delegation_started fires; treat it as connected so any UI
-        // surface that gates on status reflects reality.
+        // It is already alive in the backend: treat it as connected so any
+        // UI surface that gates on status reflects reality.
         status: "connected",
         promptCapabilities: {
           image: false,
@@ -147,7 +157,6 @@ export function connectionsReducer(
         loadErrorCommand: null,
         lastAppliedSeq: 0,
         isDelegationChild: true,
-        parentToolUseId: action.parentToolUseId,
         parentConnectionId: action.parentConnectionId,
         isViewer: false,
         configStale: false,
@@ -155,7 +164,9 @@ export function connectionsReducer(
         configStaleDismissed: false,
         backgroundOutstanding: 0,
         backgroundTasks: EMPTY_BACKGROUND_TASKS,
-        delegatedChildren: EMPTY_DELEGATED_CHILDREN,
+        agentsAtWork: EMPTY_AGENTS_AT_WORK,
+        agentsMail: false,
+        agentsAsks: false,
         hasPrompted: false,
       })
       return next
@@ -339,9 +350,16 @@ export function connectionsReducer(
         // replay for it, so its teardown gates hold.
         backgroundOutstanding: action.patch.backgroundOutstanding,
         backgroundTasks: action.patch.backgroundTasks,
-        // Current state too, and the only way a client that attaches while a
-        // delegation runs learns of it: the running frame is one-shot.
-        delegatedChildren: action.patch.delegatedChildren,
+        // Current state too, and the only way a client that attaches while
+        // they work learns of them: the event comes only as they change.
+        agentsAtWork: sameAgentsAtWork(
+          current.agentsAtWork,
+          action.patch.agentsAtWork
+        )
+          ? current.agentsAtWork
+          : action.patch.agentsAtWork,
+        agentsMail: action.patch.agentsMail,
+        agentsAsks: action.patch.agentsAsks,
         sessionFailures: mergedSessionFailures,
         toolApprovals: mergedToolApprovals,
         asyncTasks: mergedAsyncTasks,
@@ -451,19 +469,23 @@ export function connectionsReducer(
       return next
     }
 
-    case "DELEGATION_RUNNING": {
+    case "AGENTS_AT_WORK": {
       const conn = state.get(action.contextKey)
       if (!conn) return state
-      const running = conn.delegatedChildren.includes(action.childConnectionId)
-      if (running === action.running) return state
+      const same = sameAgentsAtWork(conn.agentsAtWork, action.agents)
+      if (
+        same &&
+        conn.agentsMail === action.mail &&
+        conn.agentsAsks === action.asks
+      ) {
+        return state
+      }
       const next = new Map(state)
       next.set(action.contextKey, {
         ...conn,
-        delegatedChildren: action.running
-          ? [...conn.delegatedChildren, action.childConnectionId]
-          : conn.delegatedChildren.filter(
-              (id) => id !== action.childConnectionId
-            ),
+        agentsAtWork: same ? conn.agentsAtWork : action.agents,
+        agentsMail: action.mail,
+        agentsAsks: action.asks,
       })
       return next
     }

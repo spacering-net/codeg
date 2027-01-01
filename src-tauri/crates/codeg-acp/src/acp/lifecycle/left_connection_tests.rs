@@ -80,7 +80,7 @@ impl Stage {
         }
         drop(tell);
         let manager = self.manager.clone_ref();
-        connection_worker_loop("c1".into(), self.db.conn.clone(), manager, None, told).await;
+        connection_worker_loop("c1".into(), self.db.conn.clone(), manager, told).await;
     }
 
     async fn row(&self) -> DbConversationSummary {
@@ -209,7 +209,7 @@ async fn a_try_after_the_other_one_began_writes_nothing() {
     let (db, id) = (&stage.db.conn, stage.conversation);
     let row = add_move(db, id, 1, sides, MoveStatus::Pending).await;
     let end = from_c1(1, turn_ends("end_turn"));
-    let again = || handle_event(db, &stage.manager, &end, None, Some(&left));
+    let again = || handle_event(db, &stage.manager, &end, Some(&left));
     again().await.expect("nothing to write");
     assert_eq!(stage.told().await, as_before());
 
@@ -239,7 +239,7 @@ async fn an_end_told_after_the_conversation_came_back_leaves_the_new_turn_alone(
     )]);
     stage.goes_on_at("c2", A).await;
     let end = from_c1(1, turn_ends("end_turn"));
-    handle_event(db, manager, &end, None, Some(&left))
+    handle_event(db, manager, &end, Some(&left))
         .await
         .expect("nothing to write");
     settle_ended_turn(db, manager, &mut cache, "c1", true).await;

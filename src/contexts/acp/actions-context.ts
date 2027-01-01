@@ -156,40 +156,26 @@ export interface AcpActionsValue {
    */
   clearAcpLoadError(contextKey: string): void
   /**
-   * Register a delegation-spawned child connection so its acp://event stream
-   * lands in the reducer. The child connection is already alive on the backend
-   * — this is a frontend-only attach. Idempotent on connectionId.
-   *
-   * Routing:
-   *   * Tauri: registers the connectionId in the global event router
-   *     and drains any envelopes that arrived before registration.
-   *   * Web/remote: opens a per-connection WS attach so the snapshot +
-   *     replay + live events arrive on a dedicated stream.
+   * Show a connection this client doesn't drive — an agent of the
+   * conversation's, a work task's — so its acp://event stream lands in the
+   * reducer, under its own id as the key. It is alive on the backend already
+   * and mid-turn as a rule: it begins with its session snapshot. A
+   * frontend-only attach, idempotent on connectionId.
    */
   attachDelegationChild(args: {
     connectionId: string
+    /** The connection whose conversation answers for it: itself where it is
+     *  only viewed. */
     parentConnectionId: string
-    parentToolUseId: string
     agentType: AgentType
-    /**
-     * Backfill the in-flight turn from a session snapshot before routing
-     * live events. Required when attaching MID-TURN, which the desktop
-     * firehose cannot serve on its own: `acp://event` only carries FUTURE
-     * events, so without a snapshot the viewer misses everything the turn
-     * already reported and its status stays `connected` instead of
-     * `prompting` (no streaming affordance). A
-     * delegation child attached on its live `delegation_started` — before the
-     * child's first event — leaves this off; one re-seeded from the parent's
-     * snapshot (`seedDelegationsFromSnapshot`) is mid-turn and sets it. No
-     * effect on web/remote: the attach protocol always opens with a snapshot.
-     */
-    hydrate?: boolean
+    /** The conversation it runs, which its transcript loads into with no view
+     *  of it open. */
+    conversationId?: number
   }): void
   /**
-   * Tear down a previously-attached delegation child. Releases the
-   * synthetic ConnectionState and any per-connection WS attach. Does
-   * NOT call acpDisconnect — the broker owns the child's backend
-   * lifecycle. No-op when the child isn't attached.
+   * Undo `attachDelegationChild`: releases the synthetic ConnectionState and
+   * any per-connection WS attach. Does NOT call acpDisconnect: the backend
+   * owns its life. No-op when it isn't attached.
    */
   detachDelegationChild(connectionId: string): void
   /**

@@ -5,6 +5,8 @@ use crate::acp::dialect::grok::selector_tests::{
     grok_catalog_entry, grok_handshake_picker, grok_remote_catalog,
 };
 use agent_client_protocol::schema::v1::{Diff, SessionConfigId};
+use codeg_protocol::acp::delegation::transport::AskAnswer;
+use std::time::Duration;
 
 mod antigravity;
 mod claude;
@@ -35,6 +37,7 @@ mod standard;
 mod steering;
 mod tools;
 mod trae_max_mode_tests;
+mod unanswered;
 mod updates;
 mod usage;
 mod wire_mcp_gate_tests;
@@ -981,18 +984,6 @@ async fn pi_emit(
         .expect("a tool-call event is emitted")
 }
 
-struct TestConversationDepthLookup;
-
-#[async_trait::async_trait]
-impl crate::acp::delegation::broker::ConversationDepthLookup for TestConversationDepthLookup {
-    async fn parent_of(
-        &self,
-        _id: i32,
-    ) -> Result<Option<i32>, crate::acp::delegation::types::DelegationError> {
-        Ok(None)
-    }
-}
-
 struct TestNoQuestions;
 
 #[async_trait::async_trait]
@@ -1003,6 +994,17 @@ impl crate::acp::question::SessionQuestionAccess for TestNoQuestions {
         _questions: Vec<crate::acp::question::QuestionSpec>,
     ) -> Option<crate::acp::question::RegisteredQuestion> {
         None
+    }
+
+    async fn ask(
+        &self,
+        _parent_connection_id: &str,
+        _questions: Vec<crate::acp::question::QuestionSpec>,
+        _for_input: Option<String>,
+        _within: Option<Duration>,
+        _gone: CancellationToken,
+    ) -> AskAnswer {
+        AskAnswer::Waiting
     }
 
     async fn cancel_question(&self, _parent_connection_id: &str, _question_id: &str) {}
@@ -1032,36 +1034,6 @@ struct TestAllAgentsAvailable;
 impl AgentAvailabilityLookup for TestAllAgentsAvailable {
     async fn disabled_agent_wire_slugs(&self) -> Vec<String> {
         Vec::new()
-    }
-}
-
-fn test_delegation_injection(
-    agent_availability: Arc<dyn AgentAvailabilityLookup>,
-) -> DelegationInjection {
-    use crate::acp::delegation::broker::DelegationBroker;
-    use crate::acp::delegation::listener::TokenRegistry;
-    use crate::acp::delegation::spawner::{mock::MockSpawner, ConnectionSpawner};
-
-    let broker = Arc::new(DelegationBroker::new(
-        Arc::new(MockSpawner::default()) as Arc<dyn ConnectionSpawner>,
-        Arc::new(TestConversationDepthLookup)
-            as Arc<dyn crate::acp::delegation::broker::ConversationDepthLookup>,
-    ));
-    DelegationInjection {
-        broker,
-        tokens: Arc::new(TokenRegistry::default()),
-        socket_path: std::path::PathBuf::from("/tmp/codeg-mcp.sock"),
-        agent_availability,
-        feedback: crate::acp::feedback::FeedbackRuntimeConfig::new(),
-        ask: crate::acp::question::QuestionRuntimeConfig::new(),
-        sessions: crate::acp::session_info::SessionInfoRuntimeConfig::new(),
-        authoring: crate::acp::chat_authoring::ChatAuthoringRuntimeConfig::new(),
-        browser: crate::acp::browser_tools::BrowserToolsRuntimeConfig::new(),
-        computer: crate::acp::computer_tools::ComputerToolsRuntimeConfig::new(),
-        questions: Arc::new(TestNoQuestions)
-            as Arc<dyn crate::acp::question::SessionQuestionAccess>,
-        plan_approvals: Arc::new(TestNoPlanApprovals)
-            as Arc<dyn crate::acp::plan_approval::SessionPlanApprovalAccess>,
     }
 }
 
@@ -1361,6 +1333,17 @@ impl crate::acp::question::SessionQuestionAccess for RecordingAsks {
         None
     }
 
+    async fn ask(
+        &self,
+        _parent_connection_id: &str,
+        _questions: Vec<crate::acp::question::QuestionSpec>,
+        _for_input: Option<String>,
+        _within: Option<Duration>,
+        _gone: CancellationToken,
+    ) -> AskAnswer {
+        AskAnswer::Waiting
+    }
+
     async fn cancel_question(&self, _parent_connection_id: &str, _question_id: &str) {}
 
     async fn cancel_questions_by_parent(&self, parent_connection_id: &str) {
@@ -1566,9 +1549,7 @@ impl GrokLoop {
             questions: Arc::clone(&asks) as Arc<dyn crate::acp::question::SessionQuestionAccess>,
             plan_approvals: Arc::clone(&asks)
                 as Arc<dyn crate::acp::plan_approval::SessionPlanApprovalAccess>,
-            ..test_delegation_injection(
-                Arc::new(TestAllAgentsAvailable) as Arc<dyn AgentAvailabilityLookup>
-            )
+            ..mcp::injection().await
         };
         let client = tokio::spawn(async move {
             let _ = Client
@@ -1662,6 +1643,7 @@ impl GrokLoop {
             recorded: oneshot::channel().1,
             blocks: vec![PromptInputBlock::Text { text: text.into() }],
             expect_turns_completed: None,
+            only_into_turn: false,
             extension_frames: Vec::new(),
             reply,
         })
@@ -1880,9 +1862,7 @@ impl AskSweepLoop {
                 as Arc<dyn crate::acp::question::SessionQuestionAccess>,
             plan_approvals: Arc::clone(&asks)
                 as Arc<dyn crate::acp::plan_approval::SessionPlanApprovalAccess>,
-            ..test_delegation_injection(
-                Arc::new(TestAllAgentsAvailable) as Arc<dyn AgentAvailabilityLookup>
-            )
+            ..mcp::injection().await
         };
         let client = tokio::spawn(async move {
             let _ = Client
@@ -1970,6 +1950,7 @@ impl AskSweepLoop {
                 recorded: oneshot::channel().1,
                 blocks: vec![PromptInputBlock::Text { text: text.into() }],
                 expect_turns_completed: None,
+                only_into_turn: false,
                 extension_frames: Vec::new(),
                 reply,
             })
@@ -2865,6 +2846,7 @@ impl CustomLoop {
                 recorded: oneshot::channel().1,
                 blocks: vec![PromptInputBlock::Text { text: text.into() }],
                 expect_turns_completed: expect,
+                only_into_turn: false,
                 extension_frames: Vec::new(),
                 reply,
             })
@@ -2979,6 +2961,17 @@ impl crate::acp::question::SessionQuestionAccess for AnswersFirstOption {
             question_id: "q-1".to_string(),
             answer_rx: rx,
         })
+    }
+
+    async fn ask(
+        &self,
+        _parent_connection_id: &str,
+        _questions: Vec<crate::acp::question::QuestionSpec>,
+        _for_input: Option<String>,
+        _within: Option<Duration>,
+        _gone: CancellationToken,
+    ) -> AskAnswer {
+        AskAnswer::Waiting
     }
 
     async fn cancel_question(&self, _parent_connection_id: &str, _question_id: &str) {}

@@ -860,14 +860,12 @@
     "nativeJsonConfig": "Configuration JSON native",
     "multiAgent": {
       "title": "Collaboration multi-agent",
-      "description": "Permet aux agents actifs de déléguer des sous-tâches à d’autres agents.",
+      "description": "Permet aux agents de lancer d’autres agents et de leur confier une partie du travail. Le rapport de chacun revient tout seul une fois terminé.",
       "enable": "Activer la délégation",
-      "enableHint": "Lorsque cette option est désactivée, l’outil delegate_to_agent est masqué du catalogue d’outils MCP de l’agent.",
+      "enableHint": "Si désactivé, les agents n’ont pas les outils pour lancer d’autres agents et leur écrire.",
       "withheldByHostTools": "{agents} ne recevront pas les outils de délégation : « Laisser l’agent gérer les fichiers et les commandes » est activé.",
       "depthLimit": "Profondeur maximale de délégation",
-      "depthHint": "Plage : {min}–{max}. Limite la profondeur d’une chaîne de délégation.",
-      "completedCacheLabel": "Cache des résultats terminés (MB)",
-      "completedCacheHint": "Cache en mémoire des résultats terminés des sous-agents, libéré à la fin de la session. Au-delà du budget, les plus anciens partent en premier (toujours consultables dans la session du sous-agent) ; 0 = illimité.",
+      "depthHint": "Plage : {min}–{max}. À 1, un agent lancé par un autre ne peut pas en lancer lui-même.",
       "save": "Enregistrer",
       "saving": "Enregistrement…",
       "saved": "Paramètres de délégation enregistrés",
@@ -875,7 +873,7 @@
       "loadFailed": "Échec du chargement des paramètres de délégation : {detail}",
       "tabGeneral": "Général",
       "tabAgentDefaults": "Valeurs par défaut du sous-agent",
-      "agentDefaultsDescription": "Remplacements pour les sous-agents lancés par délégation. Les options proviennent d’une sonde en direct de l’agent.",
+      "agentDefaultsDescription": "Les réglages d’un agent lancé par un autre. Les options sont lues en direct auprès de l’agent.",
       "agentDefaultsAgentHint": "Les options laissées sur Par défaut gardent la valeur propre de l’agent.",
       "agentDefaultsDelegationOff": "La collaboration multi-agent est désactivée. Activez-la pour modifier ces valeurs.",
       "probing": "Chargement des options disponibles depuis l’agent…",
@@ -974,7 +972,9 @@
       },
       "assistantsMoved": "Assistants : dans le groupe « Assistants » de la barre latérale",
       "assistantsMovedHint": "Chaque assistant que vous @mentionnez a son propre agent et ses instructions permanentes.",
-      "assistantsMovedOpen": "Ouvrir"
+      "assistantsMovedOpen": "Ouvrir",
+      "parallelLimit": "Sous-agents exécutés en même temps",
+      "parallelHint": "Par conversation principale, {min}–{max}. À la limite, un nouveau ne démarre qu’une fois un autre terminé."
     },
     "actions": {
       "dragSort": "Glisser pour réordonner",
@@ -2327,7 +2327,8 @@
         "toolError": "Erreur",
         "turnFailed": "Échec du tour"
       },
-      "moreActions": "Plus d’actions"
+      "moreActions": "Plus d’actions",
+      "worktreeKept": "{count, plural, one {Un worktree a été conservé car il contient des modifications} other {# worktrees ont été conservés car ils contiennent des modifications}}"
     },
     "sessionDetails": {
       "menuLabel": "Détails de la session",
@@ -2540,7 +2541,7 @@
         "binary": "Compagnon",
         "binaryMissing": "Introuvable",
         "sessions": "Sessions",
-        "activeDelegations": "Délégations",
+        "activeDelegations": "Sous-agents",
         "depthLimit": "Profondeur",
         "start": "Démarrer le service",
         "starting": "Démarrage…",
@@ -3626,6 +3627,8 @@
         "mentionLoading": "Recherche…",
         "mentionListLabel": "Mentions",
         "mentionMore": "Plus de résultats — continuez à taper pour filtrer",
+        "mentionOptions": "Paramètres de {agent}",
+        "mentionOptionDefault": "Par défaut",
         "mentionCount": "{count, plural, one {# résultat} other {# résultats}}",
         "mentionGroupFile": "Fichiers",
         "mentionGroupAgent": "Agents",
@@ -3751,7 +3754,9 @@
       "subAgentOverlay": {
         "title": "Sous-agents",
         "collapsedSummary": "Sous-agents {count}",
-        "collapseAria": "Réduire les sous-agents"
+        "collapseAria": "Réduire les sous-agents",
+        "stop": "Arrêter {name}",
+        "stopFailed": "Impossible d’arrêter le sous-agent"
       },
       "agentPlanOverlay": {
         "title": "Plan de l'agent",
@@ -3928,7 +3933,6 @@
           "starting": "démarrage",
           "running": "en cours",
           "checked": "vérifié",
-          "waiting": "en attente d'approbation",
           "ok": "terminé",
           "err": {
             "default": "échec",
@@ -3951,8 +3955,7 @@
             "assistants_unsupported": "redémarrage requis",
             "assistant_support_unknown": "pas de réponse"
           },
-          "paused": "limite d’utilisation, reprise : {time}",
-          "replied": "réponse reçue, commande encore en cours"
+          "paused": "limite d’utilisation, reprise : {time}"
         },
         "unknownAssistant": "Assistant n° {id}",
         "deletedAssistant": "(supprimée)"
@@ -4198,7 +4201,10 @@
           "byAssistant": "répondu par un assistant pour toi",
           "byExtension": "répondu par une extension",
           "autoApproved": "autorisé automatiquement",
-          "autoRejected": "refusé par la revue automatique"
+          "autoRejected": "refusé par la revue automatique",
+          "unattended": "sans réponse, refusé",
+          "afterWaiting": "refusé automatiquement après 10 minutes",
+          "likeParent": "autorisé automatiquement, comme dans la session qui l'a lancé"
         }
       },
       "messageNav": {
@@ -4287,6 +4293,7 @@
         "title": "Question",
         "answeredLabel": "Question et réponse :",
         "awaiting": "En attente de ta réponse…",
+        "notYet": "Pas encore de réponse à ce moment-là ; elle arrive séparément",
         "declined": "Aucune réponse n’a été choisie — l’agent a utilisé son propre jugement.",
         "noSelection": "Aucune sélection"
       },
@@ -4366,9 +4373,8 @@
         "stopAll": "Tout arrêter",
         "count": "{count} en cours",
         "awaiting": "Un sous-agent attend votre réponse",
-        "groupDelegations": "Délégations",
         "background": "Arrière-plan",
-        "delegatedFallback": "Sous-agent délégué"
+        "groupAgents": "Sous-conversations"
       },
       "remoteControl": {
         "title": "Contrôle à distance activé",
@@ -4397,6 +4403,41 @@
         "textTasks": "{count, plural, one {Une tâche en arrière-plan était} other {# tâches en arrière-plan étaient}} encore en cours quand Codeg s’est fermé.",
         "messageTasks": "Codeg a redémarré et ces tâches que tu avais laissées en arrière-plan se sont arrêtées avec lui :\n{tasks}\n\nVérifie ce qu’elles ont déjà fait, relance ce qui est encore nécessaire, puis poursuis ce qui les attendait.",
         "lostTasks": "Ces tâches en arrière-plan se sont arrêtées en même temps :\n{tasks}"
+      },
+      "collab": {
+        "status": {
+          "running": "en cours",
+          "waiting_for_user": "vous attend",
+          "waiting_for_limit": "en attente du quota",
+          "waiting_for_agents": "attend d’autres agents",
+          "completed": "terminé",
+          "failed": "échec",
+          "stopped": "arrêté",
+          "idle": "inactif"
+        },
+        "message": {
+          "delivered": "remis",
+          "on_its_way": "en route",
+          "not_delivered": "non remis",
+          "unknown": "peut-être pas arrivé"
+        },
+        "from": {
+          "report": "Rapport de <agent>{name}</agent>",
+          "message": "Message de <agent>{name}</agent>",
+          "notice": "À propos de <agent>{name}</agent>",
+          "answer": "Votre réponse",
+          "task": "Tâche confiée"
+        },
+        "parent": "Conversation principale",
+        "toldTo": "Message à",
+        "stopped": "{name} arrêté",
+        "wasIdle": "était inactif",
+        "listed": "Agents consultés",
+        "agentCount": "{count, plural, one {# agent} other {# agents}}",
+        "denied": "Refusé : personne ne l’a approuvé à temps",
+        "again": "Peut-être déjà reçu auparavant.",
+        "userSpoke": "Vous lui avez écrit pendant son travail.",
+        "refused": "Refusé, personne ne l’a approuvé à temps : {what}"
       }
     },
     "diffPreview": {
@@ -6150,8 +6191,8 @@
   "AgentTools": {
     "delegation": {
       "label": "Délégation",
-      "short": "Confie une tâche à un autre agent.",
-      "hint": "Permet à un agent de confier une sous-tâche autonome à un autre agent, qui l'exécute dans sa propre session et rend compte. Le reste — profondeur d'imbrication, agent chargé de l'exécuter — se règle dans la section juste au-dessus."
+      "short": "Lance d’autres agents et leur écrit.",
+      "hint": "Permet à un agent d’en lancer un autre pour une partie du travail, de lui écrire pendant ou après, et de l’arrêter. Chacun travaille dans sa propre conversation, et son rapport revient tout seul. La profondeur d’imbrication, le nombre exécuté en même temps et les réglages de chacun sont dans la section juste au-dessus."
     },
     "feedback": {
       "label": "Retour en direct (Pilotage)",
@@ -15066,7 +15107,8 @@
       "deleteFailed": "Impossible de supprimer la conversation",
       "notFound": "Cette conversation n'existe plus",
       "folderNotFound": "Ce dossier n'est pas dans l'espace de travail",
-      "terminal": "Terminal"
+      "terminal": "Terminal",
+      "subAgents": "Sous-conversations ({count})"
     },
     "files": {
       "title": "Fichiers et modifications",

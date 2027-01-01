@@ -1,0 +1,8 @@
+{
+  "seq": 13,
+  "connection_id": "conn-1",
+  "type": "request.resolved",
+  "request_id": "per_1",
+  "answer": { "type": "option", "option_id": "once" },
+  "origin": { "type": "parent" }
+}

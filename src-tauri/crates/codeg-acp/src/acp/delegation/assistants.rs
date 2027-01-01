@@ -1,5 +1,5 @@
 //! Assistants as the delegation layer sees them: resolving the one a
-//! `delegate_to_agent` call names, and the roster the companion lists in the
+//! `start_agent` call names, and the roster the companion lists in the
 //! tool's schema. They are the owner's personal assistants: a call names one
 //! by its uid (`bot`), or — from an old `codeg://assistant/<id>` link — by
 //! the collaboration settings' assistant it was converted from
@@ -53,8 +53,8 @@ impl DelegatableAssistant {
     }
 }
 
-/// The broker's view of the owner's assistants. A trait so the broker and
-/// the listener can be tested without a database.
+/// The owner's assistants as agents may start them. A trait, for the personal
+/// agent's crate is above this one.
 #[async_trait]
 pub trait AssistantLookup: Send + Sync {
     /// The assistant `uid` names, if a delegation may run as it right now:
@@ -69,35 +69,17 @@ pub trait AssistantLookup: Send + Sync {
     /// order (the primary first).
     async fn roster(&self) -> Vec<DelegatableAssistant>;
 
-    /// A delegation that ran as assistant `uid` came to an end: a line in
-    /// its own log — who @-mentioned it, on what, how it ended — for its
-    /// nightly tidy-up to learn from. Not in its conversation, and no wake
+    /// What an agent that ran as assistant `uid` was asked for came to an end,
+    /// with `completed` as its reply or, `None`, without it: a line in its own
+    /// log — who @-mentioned it, on what, how it ended — for its nightly
+    /// tidy-up to learn from. Not in its conversation, and no wake
     /// of its brain (D4).
     async fn record_delegation(
         &self,
         _uid: &str,
         _child_conversation_id: i32,
-        _result: &crate::acp::types::DelegationResultSummary,
+        _completed: Option<&str>,
     ) {
-    }
-}
-
-/// No assistants at all — the default for brokers built without a database.
-#[derive(Default, Clone)]
-pub struct NoAssistants;
-
-#[async_trait]
-impl AssistantLookup for NoAssistants {
-    async fn by_uid(&self, _uid: &str) -> Option<DelegatableAssistant> {
-        None
-    }
-
-    async fn by_legacy_id(&self, _legacy_id: i32) -> Option<DelegatableAssistant> {
-        None
-    }
-
-    async fn roster(&self) -> Vec<DelegatableAssistant> {
-        Vec::new()
     }
 }
 

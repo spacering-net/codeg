@@ -28,6 +28,7 @@ use serde_json::{json, Map, Value};
 use crate::commands::mcp_engine::fsio;
 use crate::driver::process::LaunchSpec;
 use crate::driver::McpServer;
+use crate::drivers::CODEG_MCP_CALL_LIMIT;
 
 /// The extension's source, as shipped.
 pub const SOURCE: &str = include_str!("../../../resources/pi-extension/codeg.ts");
@@ -108,6 +109,9 @@ pub fn servers_json(servers: &[McpServer]) -> Option<String> {
                 });
                 if !env.is_empty() {
                     entry["env"] = string_map(env);
+                }
+                if name == CODEG_MCP_SERVER {
+                    entry["timeout"] = json!(CODEG_MCP_CALL_LIMIT.as_secs());
                 }
                 (name, entry)
             }
@@ -235,7 +239,9 @@ mod tests {
         assert_eq!(parsed["codeg"]["args"], json!(["--stdio"]));
         assert_eq!(parsed["codeg"]["env"]["CODEG_MCP_TOKEN"], "session-token-fixture");
         assert!(parsed.get(CODEG_MCP_SERVER).is_none());
+        assert_eq!(parsed["codeg"]["timeout"], 86_400);
         assert_eq!(parsed["docs"]["url"], "https://example.invalid/mcp");
+        assert!(parsed["docs"].get("timeout").is_none());
         assert_eq!(parsed["docs"]["headers"]["Authorization"], "Bearer x");
         assert_eq!(servers_json(&[]), None);
     }

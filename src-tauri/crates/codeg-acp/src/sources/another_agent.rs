@@ -26,7 +26,7 @@ use super::switch::{self, SwitchError, SwitchRequest};
 use crate::acp::account_moves::{source_of, tell_stays, wait_until_open, AccountMoves, Handed};
 use crate::acp::connection::session_host::SessionHost;
 use crate::acp::error::AcpError;
-use crate::acp::manager::{is_reserved_turn_id, ConnectionManager, LiveConnection};
+use crate::acp::manager::{may_go_by, ConnectionManager, LiveConnection};
 use crate::acp::prompt_admission::{
     self, AdmissionDecision, HandleReservation, PromptAdmission, PromptSource,
 };
@@ -210,7 +210,7 @@ pub(crate) async fn send(
         .ok_or_else(|| AcpError::protocol("Codeg is still starting up".to_string()))?;
     // The move and the message go by one id.
     let given = draft.message_id.take();
-    let id = given.filter(|id| !id.trim().is_empty() && !is_reserved_turn_id(id));
+    let id = given.filter(|id| !id.trim().is_empty() && may_go_by(id, &draft.source));
     draft.message_id = Some(id.unwrap_or_else(|| format!("user-{}", uuid::Uuid::new_v4())));
     let (works, at_work) = oneshot::channel();
     let sending = Sending {

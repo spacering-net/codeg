@@ -11,7 +11,7 @@ messages, agents, MCP servers, …) and, with a `runtime`, run a Node.js process
 that handles hooks, events, commands, panel requests and model tools and calls
 Codeg's host API through the SDK `@spacering-net/codeg-extension`.
 
-This file covers **host API 1.7**: SDK `@spacering-net/codeg-extension` 1.7.
+This file covers **host API 1.8**: SDK `@spacering-net/codeg-extension` 1.8.
 Codeg 0.54.0 was the first with extensions; what came later says so.
 
 **How to read it.** Read this part and §17 (the checklist) first, whole.
@@ -34,7 +34,7 @@ lists them:
   build, `codeg-cli extension validate dist`, load with `dev`, read the log
   (§13). Never report an extension as working from reading your own code.
 - **Use only what exists.** The manifest fields, capabilities, hooks, events,
-  contribution kinds and host methods here are all of them for host API 1.7;
+  contribution kinds and host methods here are all of them for host API 1.8;
   Codeg refuses anything else. Exact shapes are the SDK's types
   (`node_modules/@spacering-net/codeg-extension/dist/index.d.ts`: `HookMap`,
   `EventMap`, `HostMethods`, `ContribKinds`, …): read them, never guess a
@@ -321,7 +321,9 @@ handlers may call any granted method.
 
 Payloads: `EventMap` in the SDK. A turn that failed may end `end_turn` all
 the same: `turn.completed`'s `failure` then says what it failed on (Codeg
-0.60.0 and older don't send it).
+0.60.0 and older don't send it). With `agentsAtWork: true` the conversation
+isn't done with its turn: agents it started still work, or a question waits for
+the user (host API 1.8). Tell "finished" by a turn that ends without it.
 
 ## 7. Commands, status bar, navigation badge
 

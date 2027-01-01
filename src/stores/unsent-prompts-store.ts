@@ -2,6 +2,7 @@ import { create } from "zustand"
 
 import type { QueuedMessage } from "@/hooks/use-message-queue"
 import type { ItemId, TurnId } from "@/lib/agent-contract"
+import { isAgentDelivery } from "@/lib/agent-messages"
 import { acpPromptsSent } from "@/lib/api"
 import { asDeliveryUnknownError, isAnswerLost } from "@/lib/prompt-delivery"
 import {
@@ -583,11 +584,12 @@ export function deliveryOfFailedSend(
 type Transcript = NonNullable<ConversationRuntimeSession["transcript"]>
 type Turn = Transcript["turns"][number]
 
+/** The last message of the user's. */
 function lastMessage(transcript: Transcript | null | undefined) {
   const items = transcript?.items ?? []
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i]
-    if (item.type === "user_message") return item
+    if (item.type === "user_message" && !isAgentDelivery(item)) return item
   }
   return null
 }

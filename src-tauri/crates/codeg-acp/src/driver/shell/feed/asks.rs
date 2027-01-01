@@ -254,6 +254,7 @@ pub(crate) fn question_origin(origin: Option<&ContractOrigin>) -> Option<AnswerO
         ContractOrigin::CliPolicy { .. } => AnswerOrigin::CliPolicy,
         ContractOrigin::Assistant { bot_id } => AnswerOrigin::Assistant { bot_id: *bot_id },
         ContractOrigin::AssistantPage => AnswerOrigin::AssistantPage,
+        ContractOrigin::Unattended => AnswerOrigin::Unattended,
         _ => return None,
     })
 }
@@ -273,6 +274,8 @@ pub(super) fn permission_origin(origin: Option<&ContractOrigin>) -> Option<Permi
         ContractOrigin::Extension { instance } => PermissionAnswerOrigin::Extension {
             instance: InstanceId::from_str(instance).ok()?,
         },
+        ContractOrigin::Unattended => PermissionAnswerOrigin::Unattended,
+        ContractOrigin::Parent => PermissionAnswerOrigin::Parent,
         _ => return None,
     })
 }
@@ -292,6 +295,8 @@ pub(crate) fn contract_permission_origin(origin: &PermissionAnswerOrigin) -> Con
         PermissionAnswerOrigin::Extension { instance } => ContractOrigin::Extension {
             instance: instance.to_string(),
         },
+        PermissionAnswerOrigin::Unattended => ContractOrigin::Unattended,
+        PermissionAnswerOrigin::Parent => ContractOrigin::Parent,
     }
 }
 
@@ -306,5 +311,6 @@ pub(crate) fn contract_origin(origin: &AnswerOrigin) -> ContractOrigin {
         AnswerOrigin::CliPolicy => ContractOrigin::CliPolicy {
             run_id: String::new(),
         },
+        AnswerOrigin::Unattended => ContractOrigin::Unattended,
     }
 }

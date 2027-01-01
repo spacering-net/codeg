@@ -3707,6 +3707,34 @@ impl AgentDriver for CodexDriver {
         })
     }
 
+    /// Codex takes no words with it. An asynchronous question and a plan review
+    /// hold nothing up, and no answer refuses them: their card goes.
+    async fn refuse_once(
+        &self,
+        fence: Fence,
+        request_id: &RequestId,
+        _note: &str,
+    ) -> Result<(), DriverError> {
+        let inner = &self.inner;
+        inner.check(fence)?;
+        let open = inner
+            .state()
+            .requests
+            .remove(request_id)
+            .ok_or_else(|| DriverError::UnknownRequest(request_id.clone()))?;
+        let Some(rpc) = open.pending.rpc_id() else {
+            return Ok(());
+        };
+        let sent = match requests::refusal_once(&open.pending) {
+            Refusal::Respond(result) => inner.transport.respond(rpc, &result),
+            Refusal::Error(error) => inner.transport.respond_error(rpc, &error),
+            Refusal::Nothing => return Ok(()),
+        };
+        sent.map_err(|error| {
+            DriverError::failed(Failure::new(FailureClass::Transport, error.to_string()))
+        })
+    }
+
     async fn close(&self, fence: Fence) -> Result<(), DriverError> {
         let inner = &self.inner;
         if fence != inner.fence {

@@ -105,7 +105,6 @@ mod tests {
                 conversation_id,
                 folder_id: 1,
                 parent_conversation_id: None,
-                parent_tool_use_id: None,
             },
         )
     }

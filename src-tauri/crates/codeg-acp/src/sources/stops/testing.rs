@@ -351,6 +351,8 @@ pub(super) struct Script {
     pub(super) sent_away: Vec<(NextSource, Option<NextSource>, String)>,
     /// Why a conversation can't be opened.
     pub(super) cannot_open: Option<String>,
+    /// The conversations another process runs.
+    pub(super) elsewhere: Vec<i32>,
 }
 
 pub(super) struct FakeRuntime {
@@ -466,6 +468,10 @@ impl StopRuntime for FakeRuntime {
 
     async fn is_here(&self, _conversation_id: i32, _connection_id: &str) -> bool {
         true
+    }
+
+    async fn takes_on(&self, conversation_id: i32) -> bool {
+        !self.script().elsewhere.contains(&conversation_id)
     }
 
     async fn live(&self, conversation_id: i32) -> Option<LiveConversation> {

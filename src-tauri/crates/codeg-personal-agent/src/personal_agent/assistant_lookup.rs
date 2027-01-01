@@ -1,9 +1,8 @@
 //! The owner's assistants as the delegation layer looks them up
 //! ([`AssistantLookup`]): read from the live database and the data dir,
 //! through the personal agent's own rules for which work an assistant runs
-//! on and what its persona says. Moved here from `acp::delegation::assistants`
-//! for the crate layering (the ACP layer cannot see the personal agent);
-//! startup builds it into the delegation broker as before.
+//! on and what its persona says. The ACP layer cannot see the personal agent,
+//! so it is here, and startup hands it to what starts agents.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -97,7 +96,7 @@ impl AssistantLookup for DbAssistantLookup {
         &self,
         uid: &str,
         child_conversation_id: i32,
-        result: &crate::acp::types::DelegationResultSummary,
+        completed: Option<&str>,
     ) {
         use crate::db::service::conversation_service;
         use crate::db::service::personal_agent_service as pa;
@@ -135,16 +134,10 @@ impl AssistantLookup for DbAssistantLookup {
             }
             out
         };
-        let outcome = match result {
-            crate::acp::types::DelegationResultSummary::Ok { text_preview, .. } => {
-                match text_preview.as_deref().map(one_line).filter(|t| !t.is_empty()) {
-                    Some(t) => format!("done: {t}"),
-                    None => "done".to_string(),
-                }
-            }
-            crate::acp::types::DelegationResultSummary::Err { error_code } => {
-                format!("ended: {error_code}")
-            }
+        let outcome = match completed.map(one_line) {
+            Some(said) if said.is_empty() => "done".to_string(),
+            Some(said) => format!("done: {said}"),
+            None => "ended without a result".to_string(),
         };
         let from = match &parent {
             Some(p) => format!(
@@ -265,5 +258,39 @@ mod tests {
             .await
             .expect("delegatable");
         assert_eq!(ops.agent_instance, None);
+    }
+
+    /// What an assistant was asked for elsewhere is a line in its own log: what
+    /// it said in the end, or that it came to nothing.
+    #[tokio::test]
+    async fn what_an_assistant_was_started_for_is_in_its_log() {
+        use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
+
+        let db = Arc::new(fresh_in_memory_db().await);
+        // Its directory is made on the first line in it.
+        let new = NewWorker {
+            workdir_ready: false,
+            ..NewWorker::made("Dev".into(), "{}".into(), codex(None), codex(None), "{}".into())
+        };
+        let bot = pa::create_worker(&db.conn, new).await.unwrap();
+        let folder = seed_folder(&db, "/tmp/lookup-log").await;
+        let child = seed_conversation(&db, folder, crate::models::AgentType::Codex).await;
+        let data = tempfile::tempdir().unwrap();
+        let lookup = DbAssistantLookup {
+            db: db.clone(),
+            data_dir: data.path().to_path_buf(),
+        };
+        let uid = bot.uid.as_deref().unwrap();
+        lookup.record_delegation(uid, child, Some("All\n green")).await;
+        lookup.record_delegation(uid, child, None).await;
+
+        let row = pa::get_bot(&db.conn, bot.id).await.unwrap().unwrap();
+        let dir = crate::personal_agent::workdir::workdir_of_bot(data.path(), &row);
+        let written: String = std::fs::read_dir(dir.join(crate::personal_agent::workdir::LOG_DIR))
+            .unwrap()
+            .map(|day| std::fs::read_to_string(day.unwrap().path()).unwrap())
+            .collect();
+        assert!(written.contains("done: All green"), "{written}");
+        assert!(written.contains("ended without a result"), "{written}");
     }
 }

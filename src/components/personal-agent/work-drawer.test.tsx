@@ -188,7 +188,6 @@ describe("PersonalAgentWorkDrawer — a conversation", () => {
         connectionId: "c-1",
         parentConnectionId: "c-1",
         agentType: "codex",
-        hydrate: true,
       })
     )
     act(() => usePersonalAgentUi.getState().setWorkOpen(false))

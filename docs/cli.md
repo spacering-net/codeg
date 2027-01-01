@@ -166,7 +166,7 @@ until one does (`--wait`, 60 seconds by default).
 loopback included. `codeg-cli` then fails with `error_runtime_access_denied`:
 allow the command local network access, or run it outside the sandbox.
 Restarting Codeg does not help. An agent in Codeg is better off with Codeg's
-own delegation tools, which do not go through its shell.
+own `start_agent` tool, which does not go through its shell.
 
 ## Commands
 
@@ -280,6 +280,11 @@ used up in the middle of its turn goes on by itself at the reset, too: a line on
 stderr and a `notice` event say until when it waits. A message you send in its
 conversation in Codeg goes on at once, and the reply to it is the run's. When
 Codeg doesn't know when the limit resets, the run fails with `turn_failed`.
+
+**Agents it starts.** When the run's agent starts others with `start_agent`,
+the run goes on until they are done and their reports are answered: the reply
+of its last turn is the run's. A result handed in with `submit_result` ends the
+run at once, and those agents with it, as `--timeout` and Ctrl-C do.
 
 **Interrupting.** Ctrl-C (SIGINT) or SIGTERM cancels the run in Codeg and
 waits up to 10 seconds for it to wind up. A second one quits within two
@@ -401,7 +406,7 @@ When the agent offers no one-time answer of the kind needed, Codeg does not
 pick a lasting one instead: `allow` refuses once, and with no one-time refusal
 either, the run ends with exit code 5. A plan the agent wants approved (Grok)
 is approved under `allow`, left for you under `wait`, and abandoned otherwise.
-Sub-agents the run delegates to answer by the same policy.
+The agents it starts with `start_agent` answer by the same policy.
 
 Whether you trust the folder is asked under `wait` alone. Any other run starts
 without asking and saves no answer: Claude Code works there as `claude -p`
@@ -657,7 +662,7 @@ Each carries:
 | `result` | See [below](#the-result-object) | The last event |
 
 A `permission` or `question` whose `conversation_id` is not the run's came
-from a sub-agent the run delegated to. `?` marks a field that may be missing.
+from an agent the run's agent started. `?` marks a field that may be missing.
 
 The heartbeat is not an event: it only ever goes to stderr.
 

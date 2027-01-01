@@ -52,7 +52,14 @@ export interface AskQuestionAnswer {
 export interface AskQuestionOutcome {
   declined: boolean
   answers: AskQuestionAnswer[]
+  /** The call returned before the user answered: the question stays open, and
+   *  the answer goes to the agent as a message of its own. */
+  waiting?: boolean
 }
+
+/** What such a result says where only its text is kept
+ *  (`companion::render_ask_waiting`). */
+const WAITING_TEXT = "The user has not answered yet. The question stays open"
 
 /**
  * Strip a trailing " (Recommended)" so it can render as a badge while the
@@ -638,7 +645,13 @@ function parseOutcomeJson(output: string): AskQuestionOutcome | null {
     r: Record<string, unknown> | null
   ): Record<string, unknown> | null => {
     if (!r) return null
-    if (Array.isArray(r.answers) || typeof r.declined === "boolean") return r
+    if (
+      Array.isArray(r.answers) ||
+      typeof r.declined === "boolean" ||
+      r.waiting === true
+    ) {
+      return r
+    }
     return asRecord(r.structuredContent)
   }
   // Prefer the bare top-level shape (Claude / the history parser) first, so a
@@ -650,6 +663,9 @@ function parseOutcomeJson(output: string): AskQuestionOutcome | null {
   const result = asRecord(top.result)
   const resultOk = result ? (asRecord(result.Ok) ?? asRecord(result.ok)) : null
   const env = envelopeOf(top) ?? envelopeOf(result) ?? envelopeOf(resultOk)
+  if (env?.waiting === true) {
+    return { declined: false, answers: [], waiting: true }
+  }
   if (
     env &&
     (Array.isArray(env.answers) || typeof env.declined === "boolean")
@@ -706,6 +722,10 @@ export function parseAskQuestionOutcome(
 
   const fromJson = parseOutcomeJson(body)
   if (fromJson) return fromJson
+
+  if (body.trimStart().startsWith(WAITING_TEXT)) {
+    return { declined: false, answers: [], waiting: true }
+  }
 
   const droidText = unwrapTextResult(body).trim()
   if (DROID_CANCELLED_RE.test(droidText)) return { declined: true, answers: [] }

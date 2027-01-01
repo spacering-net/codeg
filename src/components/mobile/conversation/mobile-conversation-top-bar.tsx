@@ -1,7 +1,8 @@
 "use client"
 
-import { useState } from "react"
+import { useMemo, useState } from "react"
 import {
+  Bot,
   CircleCheckBig,
   FileCode2,
   FileImage,
@@ -42,6 +43,9 @@ import {
   updateConversationPinned,
   updateConversationTitle,
 } from "@/lib/api"
+import { useCollabTree } from "@/hooks/use-collab-tree"
+import { useKeptWorktreesNotice } from "@/hooks/use-kept-worktrees-notice"
+import { collabAgentsOf } from "@/lib/collab"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import { cn } from "@/lib/utils"
 import {
@@ -59,6 +63,7 @@ import { useMobileNavigator } from "../mobile-navigator"
 import { MobileTopBar } from "../mobile-top-bar"
 import { setConversationCompleted } from "../rows/set-conversation-completed"
 import { MobileFilesDrawer } from "./mobile-files-drawer"
+import { MobileSubAgentsSheet } from "./mobile-sub-agents-sheet"
 
 /** The header's buttons: the back button's (`mobile-metrics`). */
 const ICON_BUTTON = MOBILE_ICON_BUTTON
@@ -67,10 +72,11 @@ const ICON_BUTTON = MOBILE_ICON_BUTTON
  * A conversation's header on the phone: back, its title (where it is — the
  * project and branch — is the input box's to show), "files & changes" (a
  * drawer from the side, its terminal one of its tabs), and "⋯" — new
- * conversation here, rename, pin, mark completed, export, delete (the desktop
- * header's menu and the panel's export, which a phone cannot right-click for;
- * the session details are the first tab of "files & changes"). A draft has the
- * same buttons, its "⋯" off until its first message makes it a conversation.
+ * conversation here, the agents it started (when it did), rename, pin, mark
+ * completed, export, delete (the desktop header's menu and the panel's export,
+ * which a phone cannot right-click for; the session details are the first tab
+ * of "files & changes"). A draft has the same buttons, its "⋯" off until its
+ * first message makes it a conversation.
  */
 export function MobileConversationTopBar({
   tab,
@@ -108,6 +114,16 @@ export function MobileConversationTopBar({
     (s) => s.refreshConversations
   )
   const { closeTab } = useTabActions()
+  const tellKeptWorktrees = useKeptWorktreesNotice()
+  // The lists leave sub-conversations out: this is the way to them.
+  const tree = useCollabTree(id)
+  const subAgents = useMemo(
+    () => (id == null ? [] : collabAgentsOf(tree, id)),
+    [tree, id]
+  )
+  // Of the conversation it was opened on: another one shown closes it.
+  const [subAgentsOf, setSubAgentsOf] = useState<number | null>(null)
+  if (subAgentsOf !== null && subAgentsOf !== id) setSubAgentsOf(null)
   const tConv = useTranslations("Folder.conversation")
   const tCard = useTranslations("Folder.conversationCard")
   const runtimeId = tab.runtimeConversationId ?? id
@@ -160,6 +176,16 @@ export function MobileConversationTopBar({
                   : { v: "new", folderId: tab.folderId, chat: false }
               ),
           },
+          ...(subAgents.length > 0
+            ? [
+                {
+                  key: "sub-agents",
+                  label: t("subAgents", { count: subAgents.length }),
+                  icon: Bot,
+                  onSelect: () => setSubAgentsOf(id),
+                },
+              ]
+            : []),
           {
             key: "rename",
             label: t("rename"),
@@ -243,7 +269,7 @@ export function MobileConversationTopBar({
 
   const remove = async (target: { id: number; tabId: string }) => {
     try {
-      await deleteConversation(target.id)
+      tellKeptWorktrees([await deleteConversation(target.id)])
     } catch (err) {
       console.error("[MobileConversation] delete:", err)
       toast.error(t("deleteFailed"))
@@ -295,6 +321,13 @@ export function MobileConversationTopBar({
         onOpenChange={setSheetOpen}
         title={title}
         actions={actions}
+      />
+      <MobileSubAgentsSheet
+        open={subAgentsOf !== null}
+        onOpenChange={(open) => {
+          if (!open) setSubAgentsOf(null)
+        }}
+        agents={subAgents}
       />
       {filesMounted ? (
         <MobileFilesDrawer

@@ -2835,7 +2835,7 @@ mod codex {
 
 mod session {
     use super::*;
-    use crate::commands::mcp_engine::session::servers_for_session;
+    use crate::commands::mcp_engine::session::{has_own_codeg_mcp, servers_for_session};
 
     fn env(pairs: &[(&str, &str)]) -> AgentEnv {
         AgentEnv::with_overrides(pairs)
@@ -2895,6 +2895,26 @@ args = ["no command"]
         )
         .unwrap()
         .is_empty());
+    }
+
+    /// agy starts it beside Codeg's own, and names both alike in its calls.
+    #[test]
+    fn a_server_of_the_agents_own_by_codegs_name_is_known() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config").join("mcp_config.json");
+        let home = env(&[("GEMINI_HOME", dir.path().to_str().unwrap())]);
+        let has = || has_own_codeg_mcp(AgentType::Antigravity, &home);
+        assert!(!has(), "no config");
+        for (config, named) in [
+            (r#"{"mcpServers": {"docs": {"command": "docs"}}}"#, false),
+            (r#"{"mcpServers": {"codeg-mcp": {"command": "mine"}}}"#, true),
+            (r#"{"mcpServers": {"Codeg-MCP": {"command": "mine"}}}"#, true),
+            // What agy makes of it isn't known here.
+            ("{", true),
+        ] {
+            write(&file, config);
+            assert_eq!(has(), named, "{config}");
+        }
     }
 
     #[test]

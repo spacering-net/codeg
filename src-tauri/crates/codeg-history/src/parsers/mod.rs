@@ -702,6 +702,7 @@ impl AgentParser for RouteSanitized {
         conversation_id: &str,
         segment: &str,
     ) -> Result<Vec<crate::history_events::AgentEvent>, ParseError> {
+        use crate::acp::agent_mentions::delivery_in;
         use crate::history_events::AgentEvent;
 
         /// A turn's events, `turn.started` first; whether the message that
@@ -730,7 +731,7 @@ impl AgentParser for RouteSanitized {
                 continue;
             }
             if let AgentEvent::ItemUpsert { item } = &mut event {
-                if strip_message_frames(&mut item.body) {
+                if strip_frames(&mut item.body, delivery_in) {
                     if let Some(turn) = open.as_mut() {
                         // Nothing but `turn.started` before it: it opened the turn.
                         if turn.events.len() == 1 {
@@ -829,15 +830,45 @@ impl AgentParser for RouteSanitized {
 
 /// Takes Codeg's internal frames ([`RouteSanitized`]) out of a `user_message`
 /// item's text parts, a part that held only a frame with them; `true` when the
-/// message held frames and nothing else. Any other item is left alone. The
-/// live transcript is shown a message through this too: an agent repeats a
-/// prompt as it was sent, frames included.
+/// message held frames and nothing else. Any other item is left alone. For the
+/// live transcript: an agent repeats a prompt as it was sent, frames included.
+///
+/// A message between agents is made one here ([`UserMessageSource::Collab`]):
+/// by the id it was sent under, or by a frame that nobody but Codeg can have
+/// written.
+///
+/// [`UserMessageSource::Collab`]: codeg_protocol::agent::UserMessageSource::Collab
 pub fn strip_message_frames(body: &mut codeg_protocol::agent::ItemBody) -> bool {
-    use codeg_protocol::agent::{ItemBody, UserBlock};
+    strip_frames(body, crate::acp::agent_mentions::delivery_as_sent)
+}
 
-    let ItemBody::UserMessage { content, .. } = body else {
+/// [`strip_message_frames`], `delivery` reading which one a text names. In
+/// history that is `delivery_in`: an agent may have kept the frame in any form,
+/// and what it says is asked of the database (`commands::history_transcript`).
+fn strip_frames(
+    body: &mut codeg_protocol::agent::ItemBody,
+    delivery: fn(&str) -> Option<String>,
+) -> bool {
+    use crate::acp::agent_mentions::is_delivery_id;
+    use codeg_protocol::agent::{ItemBody, UserBlock, UserMessageSource};
+
+    let ItemBody::UserMessage {
+        source,
+        content,
+        op_id,
+    } = body
+    else {
         return false;
     };
+    let named = content.iter().rev().find_map(|block| match block {
+        UserBlock::Text { text } => delivery(text),
+        UserBlock::Image { .. } => None,
+    });
+    if named.is_some() || op_id.as_deref().is_some_and(is_delivery_id) {
+        *source = UserMessageSource::Collab;
+        // Sent again, it goes by another id, which its sender knows it by.
+        *op_id = op_id.take().or(named);
+    }
     let mut held_frames = false;
     content.retain_mut(|block| {
         let UserBlock::Text { text } = block else {
@@ -863,7 +894,8 @@ fn sanitize_summary(summary: &mut ConversationSummary) {
         // straddle the cut and survive `sanitize_text`, which only removes whole
         // frames. Anything from a leftover marker on is truncated frame.
         crate::acp::agent_mentions::cut_at_route_frame_marker(title);
-        if title.trim().is_empty() {
+        // Nor is a conversation named after what one agent told another.
+        if title.trim().is_empty() || crate::acp::agent_messages::begins_like_one(title) {
             summary.title = None;
         }
     }
@@ -3068,6 +3100,59 @@ mod route_sanitizer_tests {
         .list_conversations()
         .expect("fixture lists");
         assert_eq!(listed[0].title, None);
+    }
+
+    /// History takes the frame in whatever form the agent kept it; live only
+    /// what Codeg can have written counts, not what a message quotes.
+    #[test]
+    fn a_frame_without_its_separators_counts_in_history_only() {
+        use crate::acp::agent_mentions::{delivery_in, render_operation_frame};
+        use codeg_protocol::agent::{ItemBody, UserBlock, UserMessageSource};
+
+        let frame = render_operation_frame("cd-1").expect("a frame");
+        let bare = frame.replace('\u{1e}', " ");
+        let said = |text: String| ItemBody::UserMessage {
+            source: UserMessageSource::Prompt,
+            content: vec![UserBlock::Text { text }],
+            op_id: None,
+        };
+        let shown = |source, op_id: Option<&str>| ItemBody::UserMessage {
+            source,
+            content: vec![UserBlock::Text {
+                text: "Done.".to_owned(),
+            }],
+            op_id: op_id.map(str::to_owned),
+        };
+        let collab = shown(UserMessageSource::Collab, Some("cd-1"));
+
+        let mut history = said(format!("Done.\n\n{bare}"));
+        super::strip_frames(&mut history, delivery_in);
+        assert_eq!(history, collab);
+        let mut live = said(format!("Done.\n\n{bare}"));
+        super::strip_message_frames(&mut live);
+        assert_eq!(live, shown(UserMessageSource::Prompt, None));
+        let mut live = said(format!("Done.\n\n{frame}"));
+        super::strip_message_frames(&mut live);
+        assert_eq!(live, collab);
+    }
+
+    /// An agent another one started keeps the title its task gave it, and a
+    /// session that begins with a report gets none of it.
+    #[test]
+    fn a_message_between_agents_is_no_title() {
+        let introduced = "You are `a-name-of-thirty-two-characters`, started by another agent \
+                          session (`parent`). Your last reply is sent to it as your report.";
+        let report = "<agent-report from=\"ui\" agent_type=\"codex\" status=\"completed\">\nDone.";
+        for first in [introduced, report] {
+            let title = super::title_from_user_text(&super::truncate_str(first, 80));
+            let fixture = || Fixture {
+                summary: summary(Some(&title), 1),
+                turns: vec![turn(TurnRole::User, first)],
+            };
+            assert_eq!(sanitized(fixture()).summary.title, None, "{title}");
+            let listed = RouteSanitized(Box::new(fixture())).list_conversations();
+            assert_eq!(listed.expect("fixture lists")[0].title, None, "{title}");
+        }
     }
 
     /// The extension frames cut a capped title like every other kind, and the

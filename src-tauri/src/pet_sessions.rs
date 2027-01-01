@@ -50,6 +50,7 @@ pub(crate) fn is_sessions_relevant(payload: &AcpEvent) -> bool {
             | AcpEvent::PlanApprovalRequest { .. }
             | AcpEvent::PlanApprovalResolved { .. }
             | AcpEvent::TurnComplete { .. }
+            | AcpEvent::AgentsAtWork { .. }
             | AcpEvent::ConversationLinked { .. }
             | AcpEvent::ConversationStatusChanged { .. }
     )

@@ -80,6 +80,11 @@ const CODEG_TOOL_RE =
 export function fixtureCanonical(name: string): ToolCanonical {
   const lower = name.trim().toLowerCase()
   if (CODEG_TOOL_RE.test(lower)) return "codeg"
+  // By Codeg's server: other agents have tools of their own of these names.
+  if (
+    /codeg-mcp__(?:start_agent|tell_agent|list_agents|stop_agent)$/.test(lower)
+  )
+    return "codeg"
   if (/(?:^|[^a-z0-9])(?:create_goal|update_goal|get_goal)$/.test(lower)) {
     return "goal"
   }

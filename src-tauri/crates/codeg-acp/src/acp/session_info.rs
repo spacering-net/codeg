@@ -100,7 +100,7 @@ pub struct SessionInfo {
     /// The parent conversation id when this session is a delegation child.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<i32>,
-    /// `true` when this session was spawned by a `delegate_to_agent` call.
+    /// `true` when this session was started by another agent (`start_agent`).
     pub is_delegation_child: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stats: Option<SessionStats>,

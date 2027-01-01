@@ -1483,3 +1483,45 @@ fn a_codex_account_its_file_routes_is_on_that_provider() {
     account.args.extend(["-c".to_owned(), pick.to_owned()]);
     assert_eq!(session_provider(&account).as_deref(), Some("codeg-openai"));
 }
+
+/// An agent another one starts is let do as much without asking as the user lets
+/// that one, as far as they picked it (`acp::collab`).
+#[tokio::test]
+async fn an_agent_started_by_another_may_do_no_more_than_that_one() {
+    use AgentType::{CodeBuddy, Codex, Cursor, Pi};
+
+    let rig = Rig::new().await;
+    rig.manager.install_moves(Arc::clone(&rig.moves));
+    let parent = rig.saved(&rig.here(), SESSION).await;
+    let cases = [
+        // The parent's mode, whether the user picked it, what each starts in.
+        ("bypassPermissions", true, Some("full-access"), Some("bypassPermissions")),
+        ("bypassPermissions", false, None, None),
+        ("acceptEdits", true, Some("read-only"), Some("acceptEdits")),
+        ("default", true, None, None),
+    ];
+    for (mode, picked, codex, code_buddy) in cases {
+        let selection = crate::models::ConversationSelection {
+            mode_id: Some(mode.to_owned()),
+            picked_mode: picked.then(|| mode.to_owned()),
+            ..Default::default()
+        };
+        conversation_service::set_selector_state(&rig.db.conn, parent, &selection)
+            .await
+            .unwrap();
+        for (kind, starts_in) in [(Codex, codex), (CodeBuddy, code_buddy), (Pi, None)] {
+            let like = switch::mode_like(&rig.manager, parent, kind, false).await;
+            assert_eq!(like.as_deref(), starts_in, "{kind:?} as {mode}");
+        }
+        // The one that asks nothing is followed by those without a mode for it
+        // too: Codeg allows what they ask about.
+        let all = picked && mode == "bypassPermissions";
+        for (kind, unasked) in [(Codex, false), (Pi, all), (Cursor, all)] {
+            let allowed = switch::may_do_all(&rig.manager, parent, kind).await;
+            assert_eq!(allowed, unasked, "{kind:?} as {mode}");
+        }
+    }
+    // Before a later turn, one that took after it asks again too.
+    let again = switch::mode_like(&rig.manager, parent, Codex, true).await;
+    assert_eq!(again.as_deref(), Some("read-only"));
+}

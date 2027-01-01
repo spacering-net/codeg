@@ -74,6 +74,22 @@ describe("approvalFromItem", () => {
     ).toBe("rejected")
   })
 
+  it("reads one nobody answered in time as a rejection", () => {
+    const unattended = approvalFromItem({
+      request_id: "r",
+      origin: { type: "unattended" },
+      at: "2026-12-31T09:41:12Z",
+    })
+    expect(unattended).toMatchObject({
+      decision: "rejected",
+      optionName: null,
+      origin: "unattended",
+    })
+    // The user's own decline picks no option either, and says nothing here.
+    const declined = { request_id: "r", origin: { type: "user" as const } }
+    expect(approvalFromItem(declined)).toBeNull()
+  })
+
   it("draws nothing for a missing or unanswered approval", () => {
     expect(approvalFromItem(null)).toBeNull()
     expect(approvalFromItem(undefined)).toBeNull()

@@ -300,6 +300,12 @@ pub enum AnswerOrigin {
     AssistantPage,
     /// An extension (`dev:` prefixed for a linked development folder).
     Extension { instance: String },
+    /// Nobody: a request of an agent another agent started, refused this once
+    /// after it waited in vain.
+    Unattended,
+    /// Codeg, for an agent another agent started: the user lets the one that
+    /// started it do everything.
+    Parent,
     /// The agent's own reviewer, in place of the user (Codex's auto-review).
     AutoReview,
     #[serde(other)]

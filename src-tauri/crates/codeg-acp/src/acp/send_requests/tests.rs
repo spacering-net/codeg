@@ -367,7 +367,6 @@ async fn only_what_a_client_sends_is_put_on_record() {
             blocks,
             Some(chat.folder),
             Some(chat.id),
-            None,
             Some("m-1".to_owned()),
             PromptSource::internal(),
         )

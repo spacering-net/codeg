@@ -4,8 +4,7 @@
  * Owns the transcript's side-panel viewers — the "查看会话" drawers and the
  * file viewer — ABOVE the virtual list.
  *
- * The rows that offer those viewers — the delegation row for a
- * `delegate_to_agent` call, the sub-agent row for a grok `spawn_subagent` —
+ * The rows that offer those viewers — the row of an agent this one started, the sub-agent row for a grok `spawn_subagent` —
  * render inside `VirtualizedMessageThread`'s rows. Holding the viewer's open
  * state and rendering the drawer there would mean scrolling the row out of
  * virtua's buffer unmounts it and takes the open drawer down with it. Hoisting
@@ -26,6 +25,8 @@
  */
 
 import * as React from "react"
+import { useTranslations } from "next-intl"
+import { ArrowUpRight } from "lucide-react"
 
 import { BrowserViewerDrawer } from "@/components/browser/browser-viewer-drawer"
 import { FileViewerDrawer } from "@/components/files/file-viewer-drawer"
@@ -36,10 +37,15 @@ import {
 } from "@/components/message/session-viewer-host-context"
 import { SubAgentSessionDialog } from "@/components/message/sub-agent-session-dialog"
 import { SubagentSessionDialog } from "@/components/message/subagent-session-dialog"
+import { useCollabIdentity } from "@/components/message/use-collab-identity"
+import { Button } from "@/components/ui/button"
+import { useCollabSelect } from "@/hooks/use-collab-tree"
 import {
   useDelegationCardModel,
   type DelegationCardSource,
 } from "@/hooks/use-delegation-card-model"
+import { useOpenAgentTab } from "@/hooks/use-open-agent-tab"
+import { collabAgent } from "@/lib/collab"
 
 // The request shapes and `useSessionViewerHost` live in the leaf module beside
 // this one; re-exported here so the cards that already import them from this
@@ -89,11 +95,18 @@ export function SessionViewerHost({
   return (
     <SessionViewerHostContext.Provider value={value}>
       {children}
+      {request?.kind === "collab" && (
+        <CollabViewer
+          key={request.conversationId}
+          conversationId={request.conversationId}
+          open={open}
+          onOpenChange={setOpen}
+        />
+      )}
       {request?.kind === "delegation" && (
         <DelegationViewer
-          // A different delegation is a different child conversation, and the
-          // viewer's whole live bridge is keyed to that. Remount rather than
-          // re-point.
+          // A different delegation is a different child conversation: remount
+          // rather than re-point.
           key={request.source.parentToolUseId}
           source={request.source}
           open={open}
@@ -134,17 +147,51 @@ export function SessionViewerHost({
   )
 }
 
+/** The conversation of an agent another one started, titled with its name. To
+ *  be read here; the user writes to the agent in a tab of it. */
+function CollabViewer({
+  conversationId,
+  open,
+  onOpenChange,
+}: {
+  conversationId: number
+  open: boolean
+  onOpenChange: (open: boolean) => void
+}) {
+  const agent = useCollabSelect(conversationId, (tree) =>
+    collabAgent(tree, conversationId)
+  )
+  const identity = useCollabIdentity(agent)
+  const t = useTranslations("PersonalAgent.timeline")
+  const openTab = useOpenAgentTab()
+  return (
+    <SubAgentSessionDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      childConversationId={conversationId}
+      childConnectionId={agent?.connection_id ?? null}
+      identity={identity}
+      name={agent?.name}
+      headerActions={
+        agent && !agent.deleted ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-7 shrink-0 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+            onClick={() => openTab(conversationId, () => onOpenChange(false))}
+          >
+            {t("openConversation")}
+            <ArrowUpRight className="size-3.5 rtl:-scale-x-100" aria-hidden />
+          </Button>
+        ) : null
+      }
+    />
+  )
+}
+
 /**
- * Re-derives the delegation's live model here rather than taking the card's
- * word for it.
- *
- * `DelegationCardSource` is nothing but the tool call's own serializable
- * fields, and `useDelegationCardModel` turns those plus the live connection /
- * binding stores into the agent type, status and child ids. Running it here
- * means the viewer keeps tracking the child — a late binding, a reconnect that
- * moves `childConnectionId` — long after the card that opened it was scrolled
- * away and unmounted. A snapshot of the resolved ids would have frozen at
- * whatever was known at click time.
+ * Reads who ran the task and in which conversation off the call that delegated
+ * it, as its row does.
  */
 function DelegationViewer({
   source,
@@ -155,8 +202,7 @@ function DelegationViewer({
   open: boolean
   onOpenChange: (open: boolean) => void
 }) {
-  const { identity, childConversationId, childConnectionId } =
-    useDelegationCardModel(source)
+  const { identity, childConversationId } = useDelegationCardModel(source)
 
   if (childConversationId == null) return null
 
@@ -165,7 +211,7 @@ function DelegationViewer({
       open={open}
       onOpenChange={onOpenChange}
       childConversationId={childConversationId}
-      childConnectionId={childConnectionId}
+      childConnectionId={null}
       identity={identity}
     />
   )

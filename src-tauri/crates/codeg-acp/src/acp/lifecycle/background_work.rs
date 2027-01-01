@@ -30,11 +30,8 @@ pub(super) fn changes_it(event: &AcpEvent) -> bool {
     match event {
         // Progress alone changes nothing.
         AcpEvent::AsyncTask { delta } => delta.spawned || delta.state.is_some(),
-        // One without a card (`SessionState::delegated_children`) is noted at
-        // the turn's end.
-        AcpEvent::DelegationStarted { .. } => true,
-        AcpEvent::DelegationChildRunning { running, .. } => !running,
-        AcpEvent::BackgroundActivity { .. }
+        AcpEvent::AgentsAtWork { .. }
+        | AcpEvent::BackgroundActivity { .. }
         | AcpEvent::SessionStarted { .. }
         | AcpEvent::TurnComplete { .. } => true,
         _ => ends_it(event),
@@ -117,13 +114,19 @@ impl BehindTheTurn {
             // message goes on with it: it may say something else.
             self.again = true;
         }
-        let work = {
+        let (work, mail, asks) = {
             let state = handle.0.read().await;
             // A turn of the agent's own may end as a message waits for its turn.
             self.ended_well = ended_well(event) && !turn_in_flight(&state);
-            state.background_work()
+            (state.background_work(), state.agents_mail, state.agents_asks)
         };
-        if self.held && !work.iter().any(BackgroundWork::is_awaited) {
+        let awaited = work.iter().any(BackgroundWork::is_awaited);
+        if self.held && !awaited && mail {
+            // What an agent of its own has to say begins the next turn.
+            self.tell_at = None;
+            return;
+        }
+        if self.held && !awaited && !asks {
             // The row goes on waiting as well: a turn of the agent's own is
             // about to run, or the end is told in a moment.
             self.tell_at
@@ -164,7 +167,8 @@ impl BehindTheTurn {
             let runs = state.turn_in_flight
                 || state.agent_initiated_turn
                 || state.status == ConnectionStatus::Prompting;
-            waits = !runs && work.iter().any(BackgroundWork::is_awaited);
+            waits = !runs
+                && (state.awaits_message() || work.iter().any(BackgroundWork::is_awaited));
             (!runs && !waits).then(|| AcpEvent::BackgroundWorkEnded {
                 agent_type: state.agent_type.to_string(),
             })
@@ -282,6 +286,7 @@ mod tests {
     use crate::acp::current_connection::testing::set_agent;
     use crate::acp::emit::emit_with_state;
     use crate::acp::session_state::SessionState;
+    use crate::acp::types::AgentAtWork;
     use crate::db::test_helpers;
     use crate::db::AppDatabase;
     use crate::models::{AgentType, DbConversationSummary};
@@ -669,40 +674,58 @@ mod tests {
         assert!(stage.behind_it().await.is_empty());
     }
 
-    /// A conversation the agent runs through Codeg is a sub-agent of it too.
+    /// An agent the conversation started through Codeg is a sub-agent of it too.
     #[tokio::test]
-    async fn a_delegated_conversation_is_waited_for() {
+    async fn an_agent_it_started_is_waited_for() {
         let mut stage = Stage::new().await;
-        let runs = |running| AcpEvent::DelegationChildRunning {
-            child_connection_id: "child".into(),
-            running,
+        let left = |names: &[&str]| AcpEvent::AgentsAtWork {
+            agents: names
+                .iter()
+                .map(|name| AgentAtWork {
+                    conversation_id: 99,
+                    name: (*name).to_owned(),
+                })
+                .collect(),
+            mail: false,
+            asks: false,
         };
-        stage.hear(runs(true)).await;
-        stage
-            .hear(AcpEvent::DelegationStarted {
-                parent_connection_id: "c1".into(),
-                parent_tool_use_id: "call".into(),
-                child_connection_id: "child".into(),
-                child_conversation_id: 99,
-                agent_type: AgentType::Codex,
-                task_preview: "Review the diff".into(),
-                task_id: "task".into(),
-                assistant_id: None,
-                assistant_name: None,
-                bot_uid: None,
-            })
-            .await;
+        stage.hear(left(&["review"])).await;
         stage.turn_ends("end_turn").await;
         assert!(matches!(
             stage.told().await.last(),
             Some(AcpEvent::TurnComplete { agents_at_work: true, .. })
         ));
-        assert_eq!(stage.behind_it().await, ["Review the diff"]);
+        assert_eq!(stage.behind_it().await, ["review"]);
 
-        stage.hear(runs(false)).await;
+        stage.hear(left(&[])).await;
         stage.runs_out().await;
         assert_eq!(stage.told_late().await, 1);
         assert!(stage.behind_it().await.is_empty());
+    }
+
+    /// What sets the conversation going again as a message: word from an agent,
+    /// or the user's answer to a question.
+    #[tokio::test]
+    async fn a_message_still_to_come_is_waited_for() {
+        for (mail, asks) in [(true, false), (false, true)] {
+            let mut stage = Stage::new().await;
+            let left = |mail, asks| AcpEvent::AgentsAtWork {
+                agents: Vec::new(),
+                mail,
+                asks,
+            };
+            stage.hear(left(mail, asks)).await;
+            stage.turn_ends("end_turn").await;
+            assert!(matches!(
+                stage.told().await.last(),
+                Some(AcpEvent::TurnComplete { agents_at_work: true, .. })
+            ));
+            assert!(stage.behind.tell_at.is_none());
+
+            stage.hear(left(false, false)).await;
+            stage.runs_out().await;
+            assert_eq!(stage.told_late().await, 1);
+        }
     }
 
     /// A turn that failed says so itself, and is not finished later: a

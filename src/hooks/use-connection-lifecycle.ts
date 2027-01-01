@@ -198,8 +198,8 @@ export interface UseConnectionLifecycleReturn {
  * Unmount-cleanup decision: disconnect unless this client OWNS a connection
  * that still has work in flight — a prompting turn, launched-but-unresolved
  * background tasks (async sub-agents / background shells, on either the
- * watcher's count or the AIR task table), Remote Control, or a codeg
- * delegation whose sub-agent is still running. Disconnecting an
+ * watcher's count or the AIR task table), Remote Control, or agents it
+ * started that have work left. Disconnecting an
  * owner kills the agent CLI, and that work with it; busy owners are left to
  * the idle sweeps, which exempt them until the work settles (or the backend
  * max-age valve expires it). Viewers always tear down: their disconnect only
@@ -352,22 +352,31 @@ export function useConnectionLifecycle({
     backgroundOutstanding,
     asyncTasks,
     remoteControl,
-    delegatedChildren,
+    agentsAtWork,
+    agentsMail,
   } = conn
   const liveWorkRef = useRef({
     backgroundOutstanding,
     asyncTasks,
     remoteControl,
-    delegatedChildren,
+    agentsAtWork,
+    agentsMail,
   })
   useEffect(() => {
     liveWorkRef.current = {
       backgroundOutstanding,
       asyncTasks,
       remoteControl,
-      delegatedChildren,
+      agentsAtWork,
+      agentsMail,
     }
-  }, [backgroundOutstanding, asyncTasks, remoteControl, delegatedChildren])
+  }, [
+    backgroundOutstanding,
+    asyncTasks,
+    remoteControl,
+    agentsAtWork,
+    agentsMail,
+  ])
   const contextKeyRef = useRef(contextKey)
   useEffect(() => {
     contextKeyRef.current = contextKey
@@ -583,8 +592,8 @@ export function useConnectionLifecycle({
       // Owners keep a prompting agent alive in the background to finish the
       // turn (the idle sweep reclaims it once it returns to "connected"), and
       // likewise while background work is still live (async sub-agents /
-      // background shells / monitors, Remote Control, delegated codeg
-      // sub-agents) — disconnecting kills the agent CLI and that work with
+      // background shells / monitors, Remote Control, the agents it
+      // started) — disconnecting kills the agent CLI and that work with
       // it. Both sweeps already exempt such connections; once the work
       // settles (or the max-age valve expires it) the normal idle sweep
       // reclaims the connection.

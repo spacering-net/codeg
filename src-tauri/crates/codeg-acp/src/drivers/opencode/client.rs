@@ -1341,6 +1341,7 @@ mod tests {
             command: vec!["codeg-mcp".to_owned()],
             environment: BTreeMap::new(),
             codemode: false,
+            timeout: None,
         };
         let add = client.add_mcp_server(&at, "codeg mcp", &config);
         let (line, body) = asked(&stub, Value::Null, add).await;

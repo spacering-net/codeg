@@ -5,16 +5,15 @@ import {
   compactionOnlyPart,
   currentNavTurnIdAt,
   dedupeCompactionItems,
-  extractDelegationSources,
-  extractMessageDelegationSources,
-  groupDelegationSources,
+  extractMessageSubAgents,
+  extractSubAgentSources,
   hoistedCompaction,
   isEditableUserTurn,
   isForkPointUnnamed,
   markThreadTail,
   mergeConsecutiveAssistantTurns,
+  messagePhase,
   singletonSourceTurns,
-  threadDelegationStatusTasks,
   type MergedAssistantRunCache,
   type ReplyFoldState,
   type ResolvedMessageGroup,
@@ -24,7 +23,6 @@ import type {
   AdaptedContentPart,
   AdaptedToolCallPart,
 } from "@/lib/adapters/ai-elements-adapter"
-import { buildDelegationStatusIndex } from "@/lib/delegation-status-index"
 import type { MessageTurn } from "@/lib/types"
 
 function turn(id: string): MessageTurn {
@@ -584,7 +582,7 @@ describe("mergeConsecutiveAssistantTurns merged-run cache", () => {
   })
 })
 
-describe("extractDelegationSources", () => {
+describe("extractSubAgentSources", () => {
   function toolCall(
     toolCallId: string,
     toolName: string,
@@ -601,29 +599,31 @@ describe("extractDelegationSources", () => {
   }
 
   it("collects a delegate_to_agent call keyed by its own tool_use_id", () => {
-    const sources = extractDelegationSources([
-      toolCall(
-        "tu-1",
-        "mcp__codeg-mcp__delegate_to_agent",
-        '{"agent_type":"codex"}'
-      ),
-    ])
+    const sources = extractSubAgentSources(
+      [
+        toolCall(
+          "tu-1",
+          "mcp__codeg-mcp__delegate_to_agent",
+          '{"agent_type":"codex"}'
+        ),
+      ],
+      null
+    )
     expect(sources).toHaveLength(1)
     expect(sources[0]).toMatchObject({
       parentToolUseId: "tu-1",
       input: '{"agent_type":"codex"}',
     })
-    expect(sources[0].taskIdHint).toBeUndefined()
+    expect(sources[0]).not.toHaveProperty("taskIdHint")
   })
 
-  // The overlay lists the sub-agents of the LAST reply. A reply that RESUMED
-  // one contains no `delegate_to_agent` call at all (the original is in an
-  // earlier turn), so without this arm a resumed sub-agent would be missing
-  // from the overlay for its whole second run.
+  // A reply that RESUMED one contains no `delegate_to_agent` call at all: the
+  // original is in an earlier turn.
   it("collects a resume_delegation call keyed by the task id in its arguments", () => {
-    const sources = extractDelegationSources([
-      toolCall("tu-resume", "resume_delegation", '{"task_id":"task-abc"}'),
-    ])
+    const sources = extractSubAgentSources(
+      [toolCall("tu-resume", "resume_delegation", '{"task_id":"task-abc"}')],
+      null
+    )
     expect(sources).toHaveLength(1)
     expect(sources[0]).toMatchObject({
       parentToolUseId: "tu-resume",
@@ -633,48 +633,89 @@ describe("extractDelegationSources", () => {
     })
   })
 
-  it("skips a resume whose task id is unreadable, and de-dupes repeats", () => {
-    const sources = extractDelegationSources([
-      toolCall("tu-a", "resume_delegation", "{}"),
-      toolCall(
-        "tu-b",
-        "mcp__codeg-mcp__resume_delegation",
-        '{"task_id":"t-1"}'
+  it("collects the agents it started, bar those that were refused", () => {
+    const start = (id: string, over: Partial<AdaptedToolCallPart>) => ({
+      ...toolCall(
+        id,
+        "mcp__codeg-mcp__start_agent",
+        JSON.stringify({ name: id, agent_type: "codex", task: "Test it" })
       ),
-      toolCall("tu-c", "resume_delegation", '{"task_id":"t-1"}'),
+      ...over,
+    })
+    const sources = extractSubAgentSources(
+      [
+        start("tests", {
+          output: '{"name":"tests","status":"started","run_id":"r1"}',
+        }),
+        start("docs", { state: "input-available" }),
+        start("taken", {
+          state: "output-error",
+          errorText: "There is an agent `taken` already (running).",
+        }),
+      ],
+      42
+    )
+    expect(sources).toMatchObject([
+      {
+        parentToolUseId: "tests",
+        conversationId: 42,
+        started: { name: "tests", runId: "r1" },
+      },
+      { parentToolUseId: "docs", started: { name: "docs", runId: null } },
     ])
+  })
+
+  it("skips a resume whose task id is unreadable, and de-dupes repeats", () => {
+    const sources = extractSubAgentSources(
+      [
+        toolCall("tu-a", "resume_delegation", "{}"),
+        toolCall(
+          "tu-b",
+          "mcp__codeg-mcp__resume_delegation",
+          '{"task_id":"t-1"}'
+        ),
+        toolCall("tu-c", "resume_delegation", '{"task_id":"t-1"}'),
+      ],
+      null
+    )
     expect(sources).toHaveLength(1)
     expect(sources[0]).toMatchObject({ parentToolUseId: "tu-b" })
   })
 
   it("finds delegations nested inside goal runs", () => {
-    const sources = extractDelegationSources([
-      {
-        type: "goal-run",
-        start: toolCall("tu-goal", "create_goal", "{}"),
-        end: null,
-        isRunning: true,
-        items: [
-          toolCall("tu-resume", "resume_delegation", '{"task_id":"t-1"}'),
-        ],
-      },
-    ])
+    const sources = extractSubAgentSources(
+      [
+        {
+          type: "goal-run",
+          start: toolCall("tu-goal", "create_goal", "{}"),
+          end: null,
+          isRunning: true,
+          items: [
+            toolCall("tu-resume", "resume_delegation", '{"task_id":"t-1"}'),
+          ],
+        },
+      ],
+      null
+    )
     expect(sources).toHaveLength(1)
-    expect(sources[0].taskIdHint).toBe("t-1")
+    expect(sources[0]).toMatchObject({ taskIdHint: "t-1" })
   })
 
   it("ignores unrelated tool calls", () => {
     expect(
-      extractDelegationSources([
-        toolCall("tu-1", "bash", '{"command":"ls"}'),
-        toolCall("tu-2", "get_delegation_status", '{"task_ids":["t-1"]}'),
-      ])
+      extractSubAgentSources(
+        [
+          toolCall("tu-1", "bash", '{"command":"ls"}'),
+          toolCall("tu-2", "get_delegation_status", '{"task_ids":["t-1"]}'),
+        ],
+        null
+      )
     ).toEqual([])
   })
 
   // A refusal reports the task's REAL status plus its agent and child, so it
   // reads like a successful resume to everything but `error_code`. Listing it
-  // would put a sub-agent in the overlay that this reply never revived.
+  // would show a sub-agent that this reply never revived.
   it("skips a refused resume", () => {
     const refused: AdaptedContentPart = {
       type: "tool-call",
@@ -691,11 +732,11 @@ describe("extractDelegationSources", () => {
         message: "Not resumed: the task already completed.",
       }),
     }
-    expect(extractDelegationSources([refused])).toEqual([])
+    expect(extractSubAgentSources([refused], null)).toEqual([])
   })
 })
 
-describe("extractMessageDelegationSources", () => {
+describe("extractMessageSubAgents", () => {
   function delegate(
     toolCallId: string,
     fields: Partial<Extract<AdaptedContentPart, { type: "tool-call" }>> = {}
@@ -733,14 +774,17 @@ describe("extractMessageDelegationSources", () => {
     sources.map((source) => source.parentToolUseId)
 
   it("lists each message's sub-agents under it, in order", () => {
-    const { byUserTurnId, leading } = extractMessageDelegationSources([
-      message("u1"),
-      reply("a1", [delegate("tu-1"), { type: "text", text: "started" }]),
-      message("u2"),
-      reply("a2", [delegate("tu-2")]),
-      reply("a3", [delegate("tu-3")]),
-      message("u3"),
-    ])
+    const { byUserTurnId, leading } = extractMessageSubAgents(
+      [
+        message("u1"),
+        reply("a1", [delegate("tu-1"), { type: "text", text: "started" }]),
+        message("u2"),
+        reply("a2", [delegate("tu-2")]),
+        reply("a3", [delegate("tu-3")]),
+        message("u3"),
+      ],
+      null
+    )
     expect(ids(byUserTurnId.get("u1"))).toEqual(["tu-1"])
     expect(ids(byUserTurnId.get("u2"))).toEqual(["tu-2", "tu-3"])
     // A round that started none has no list.
@@ -750,16 +794,19 @@ describe("extractMessageDelegationSources", () => {
 
   // That round put the sub-agent back to work, wherever it was started.
   it("lists a resume under the message whose round issued it", () => {
-    const { byUserTurnId } = extractMessageDelegationSources([
-      message("u1"),
-      reply("a1", [
-        delegate("tu-1", {
-          output: JSON.stringify({ task_id: "task-1", status: "running" }),
-        }),
-      ]),
-      message("u2"),
-      reply("a2", [resume("tu-resume", "task-1")]),
-    ])
+    const { byUserTurnId } = extractMessageSubAgents(
+      [
+        message("u1"),
+        reply("a1", [
+          delegate("tu-1", {
+            output: JSON.stringify({ task_id: "task-1", status: "running" }),
+          }),
+        ]),
+        message("u2"),
+        reply("a2", [resume("tu-resume", "task-1")]),
+      ],
+      null
+    )
     expect(ids(byUserTurnId.get("u1"))).toEqual(["tu-1"])
     expect(byUserTurnId.get("u2")?.[0]).toMatchObject({
       parentToolUseId: "tu-resume",
@@ -770,46 +817,58 @@ describe("extractMessageDelegationSources", () => {
   // The resume re-binds the child to the ORIGINAL call, whose row then tracks
   // the resumed run — a second row would list one sub-agent twice.
   it("drops a resume of a task its own round already lists", () => {
-    const { byUserTurnId } = extractMessageDelegationSources([
-      message("u1"),
-      reply("a1", [
-        delegate("tu-1", {
-          output: JSON.stringify({ task_id: "task-1", status: "running" }),
-        }),
-      ]),
-      reply("a2", [resume("tu-resume", "task-1")]),
-    ])
+    const { byUserTurnId } = extractMessageSubAgents(
+      [
+        message("u1"),
+        reply("a1", [
+          delegate("tu-1", {
+            output: JSON.stringify({ task_id: "task-1", status: "running" }),
+          }),
+        ]),
+        reply("a2", [resume("tu-resume", "task-1")]),
+      ],
+      null
+    )
     expect(ids(byUserTurnId.get("u1"))).toEqual(["tu-1"])
   })
 
   it("lists a task resumed twice in one round once", () => {
-    const { byUserTurnId } = extractMessageDelegationSources([
-      message("u1"),
-      reply("a1", [resume("tu-r1", "task-2")]),
-      reply("a2", [resume("tu-r2", "task-2")]),
-    ])
+    const { byUserTurnId } = extractMessageSubAgents(
+      [
+        message("u1"),
+        reply("a1", [resume("tu-r1", "task-2")]),
+        reply("a2", [resume("tu-r2", "task-2")]),
+      ],
+      null
+    )
     expect(ids(byUserTurnId.get("u1"))).toEqual(["tu-r1"])
   })
 
   // The loaded window can start in the middle of a round: its prompt, and the
   // message the navigator lists these under, are above it.
   it("keeps the replies ahead of the first loaded message apart", () => {
-    const { byUserTurnId, leading } = extractMessageDelegationSources([
-      reply("a0", [resume("tu-resume", "task-9")]),
-      message("u1"),
-      reply("a1", [delegate("tu-1")]),
-    ])
+    const { byUserTurnId, leading } = extractMessageSubAgents(
+      [
+        reply("a0", [resume("tu-resume", "task-9")]),
+        message("u1"),
+        reply("a1", [delegate("tu-1")]),
+      ],
+      null
+    )
     expect(ids(leading)).toEqual(["tu-resume"])
     expect(ids(byUserTurnId.get("u1"))).toEqual(["tu-1"])
   })
 
   it("lists a call seen twice once, in its first place, with its latest fields", () => {
-    const { byUserTurnId } = extractMessageDelegationSources([
-      message("u1"),
-      reply("a1", [delegate("tu-1", { state: "input-available" })]),
-      reply("a2", [delegate("tu-2")]),
-      reply("a3", [delegate("tu-1", { output: '{"task_id":"task-1"}' })]),
-    ])
+    const { byUserTurnId } = extractMessageSubAgents(
+      [
+        message("u1"),
+        reply("a1", [delegate("tu-1", { state: "input-available" })]),
+        reply("a2", [delegate("tu-2")]),
+        reply("a3", [delegate("tu-1", { output: '{"task_id":"task-1"}' })]),
+      ],
+      null
+    )
     const sources = byUserTurnId.get("u1") ?? []
     expect(ids(sources)).toEqual(["tu-1", "tu-2"])
     expect(sources[0]).toMatchObject({
@@ -825,26 +884,30 @@ describe("extractMessageDelegationSources", () => {
       task_id: "task-9",
       status: "running",
     })
-    const { byUserTurnId } = extractMessageDelegationSources([
-      message("u1"),
-      reply("a1", [resume("tu-resume", "task-9")]),
-      reply("a2", [
-        {
-          ...resume("tu-resume", "task-9"),
-          output: acknowledged,
-        } as AdaptedContentPart,
-      ]),
-    ])
+    const { byUserTurnId } = extractMessageSubAgents(
+      [
+        message("u1"),
+        reply("a1", [resume("tu-resume", "task-9")]),
+        reply("a2", [
+          {
+            ...resume("tu-resume", "task-9"),
+            output: acknowledged,
+          } as AdaptedContentPart,
+        ]),
+      ],
+      null
+    )
     const sources = byUserTurnId.get("u1") ?? []
     expect(ids(sources)).toEqual(["tu-resume"])
-    expect(sources[0].output).toBe(acknowledged)
+    expect(sources[0]).toMatchObject({ output: acknowledged })
   })
 
   it("hands back one shared empty list while nothing leads the first message", () => {
-    const first = extractMessageDelegationSources([message("u1")])
-    const second = extractMessageDelegationSources([
-      reply("a1", [{ type: "text", text: "no sub-agents" }]),
-    ])
+    const first = extractMessageSubAgents([message("u1")], null)
+    const second = extractMessageSubAgents(
+      [reply("a1", [{ type: "text", text: "no sub-agents" }])],
+      null
+    )
     expect(first.leading).toEqual([])
     expect(second.leading).toBe(first.leading)
   })
@@ -852,70 +915,39 @@ describe("extractMessageDelegationSources", () => {
   // What keeps a streaming batch from re-scanning (and re-keying) every
   // settled reply: a group that keeps its identity keeps its sources.
   it("scans a group once and hands back the same sources after", () => {
-    const item = reply("a1", [delegate("tu-1")])
-    if (item.kind !== "turn") throw new Error("expected a turn item")
-    const first = groupDelegationSources(item.group)
-    expect(groupDelegationSources(item.group)).toBe(first)
-    expect(
-      extractMessageDelegationSources([message("u1"), item]).byUserTurnId.get(
-        "u1"
-      )?.[0]
-    ).toBe(first[0])
+    const items = [message("u1"), reply("a1", [delegate("tu-1")])]
+    const first = extractMessageSubAgents(items, 1).byUserTurnId.get("u1")
+    const second = extractMessageSubAgents(items, 1).byUserTurnId.get("u1")
+    expect(second?.[0]).toBe(first?.[0])
   })
 })
 
-describe("threadDelegationStatusTasks", () => {
-  function statusPoll(
-    id: string,
-    taskId: string
-  ): Extract<AdaptedContentPart, { type: "tool-call" }> {
-    const report = { task_id: taskId, status: "running", message: "Running." }
-    return {
-      type: "tool-call",
-      toolCallId: id,
-      toolName: "mcp__codeg-mcp__get_delegation_status",
-      input: JSON.stringify({ task_ids: [taskId] }),
-      state: "output-available",
-      output: JSON.stringify({
-        content: [{ type: "text", text: "Running." }],
-        isError: false,
-        structuredContent: { tasks: [report] },
-      }),
+describe("messagePhase", () => {
+  // The agent takes a report up like a message: until it says something, the
+  // thread waits for its reply.
+  it("counts what other agents sent as sent, not as the reply being written", () => {
+    const view = {
+      key: "t1",
+      turn: { turn_id: "t1", attempt: 1 },
+      items: [],
+      live: true,
     }
-  }
-
-  it("reads the status rows of every turn, so a task's newest row is the thread's last", () => {
-    const first = assistantItem("a1", {
-      parts: [
-        {
-          type: "delegation-status-group",
-          polls: [statusPoll("p1", "t1")],
-        },
-        { type: "text", text: "Still waiting." },
-        statusPoll("p2", "t1"),
-      ],
+    const message = (content: AdaptedContentPart[]) => ({
+      id: "m1",
+      role: "system" as const,
+      content,
+      timestamp: "",
     })
-    const compaction: ThreadItem = {
-      key: "compaction-c1",
-      kind: "compaction",
-      meta: null,
-    }
-    const second = assistantItem("a2", {
-      parts: [
-        {
-          type: "delegation-status-group",
-          polls: [statusPoll("p3", "t1")],
-        },
-      ],
-    })
-    const tasks = threadDelegationStatusTasks([first, compaction, second])
-    expect(tasks.map((refs) => refs.map((r) => r.latestPollId))).toEqual([
-      ["p1", "p2"],
-      ["p3"],
+    const report = message([
+      {
+        type: "agent-messages",
+        deliveryId: "cd-1",
+        messages: [{ kind: "answer", again: false, body: "8080." }],
+      },
     ])
-    expect(buildDelegationStatusIndex(tasks).get("t1")?.latestPollId).toBe("p3")
-    // A group that keeps its identity is read once.
-    expect(threadDelegationStatusTasks([first])[0]).toBe(tasks[0])
+    expect(messagePhase(view, report)).toBe("persisted")
+    const notice = message([{ type: "turn-error", message: "x" }])
+    expect(messagePhase(view, notice)).toBe("streaming")
   })
 })
 

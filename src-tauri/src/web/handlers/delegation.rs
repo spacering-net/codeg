@@ -2,7 +2,7 @@
 //! Tauri commands in `commands::delegation`.
 //!
 //! Both endpoints share the same core helpers (`load_delegation_settings`,
-//! `set_delegation_settings_core`) so the clamp + persist + broker
+//! `set_delegation_settings_core`) so the clamp + persist +
 //! re-apply behavior stays identical across transports.
 
 use std::sync::Arc;
@@ -34,7 +34,7 @@ pub async fn set_delegation_settings(
     let saved =
         set_delegation_settings_core(
         &state.db.conn,
-        &state.delegation_broker,
+        &state.collab,
         &state.emitter,
         params.settings,
     )

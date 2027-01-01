@@ -31,7 +31,7 @@ use crate::acp::scratch_dir::{probe_pid, PidState};
 use crate::agents::resolver::{is_credential_var, CLAUDE_ROUTED_VARS};
 use crate::driver::process::LaunchSpec;
 use crate::driver::McpServer;
-use crate::drivers::{CODEG_MCP_AUTO_ALLOWED, CODEG_MCP_SERVER};
+use crate::drivers::{CODEG_MCP_AUTO_ALLOWED, CODEG_MCP_CALL_LIMIT, CODEG_MCP_SERVER};
 use crate::usage_limits::model::UsageSource;
 use crate::usage_limits::ownership::{self, DiskFacts, EffectiveEnv, Ownership};
 use crate::usage_limits::sources::{self, claude::ClaudeLocation};
@@ -910,6 +910,9 @@ fn mcp_config_file(servers: &[McpServer]) -> String {
                 if !env.is_empty() {
                     config["env"] = json!(env);
                 }
+                if name == CODEG_MCP_SERVER {
+                    config["timeout"] = json!(CODEG_MCP_CALL_LIMIT.as_millis() as u64);
+                }
                 by_name.insert(name.clone(), config);
             }
             McpServer::Http { name, url, headers } => {
@@ -1508,6 +1511,7 @@ mod tests {
                         "command": "/opt/codeg/codeg-mcp",
                         "args": ["--stdio"],
                         "env": { "CODEG_TOKEN": "secret" },
+                        "timeout": 86_400_000,
                     }
                 }
             })

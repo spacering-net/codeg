@@ -31,7 +31,7 @@ use tokio::time::Instant;
 use crate::acp::connection::session_host;
 use crate::acp::error::AcpError;
 use crate::acp::feedback::FeedbackSubmitOutcome;
-use crate::acp::manager::{is_reserved_turn_id, ConnectionManager};
+use crate::acp::manager::{may_go_by, ConnectionManager};
 use crate::acp::pa_bridge;
 use crate::acp::prompt_admission::PromptSource;
 use crate::acp::prompt_receipt::{PromptReceipt, PromptReceiptSink, ReceiptVia};
@@ -91,7 +91,7 @@ impl ClientPrompt {
     /// The id it can be asked about by.
     fn id(&self) -> Option<&str> {
         let id = self.client_message_id.as_deref()?;
-        (!id.trim().is_empty() && !is_reserved_turn_id(id)).then_some(id)
+        (!id.trim().is_empty() && may_go_by(id, &PromptSource::user())).then_some(id)
     }
 }
 
@@ -509,7 +509,6 @@ impl ConnectionManager {
                     blocks,
                     folder_id,
                     conversation_id,
-                    None,
                     client_message_id,
                     PromptSource::user().by_client(),
                 )

@@ -5,16 +5,19 @@
 //! `set_question_settings_core`) so the persist + runtime-config re-apply
 //! behavior stays identical across transports. (Answering a pending question is
 //! an ACP operation and lives in `web::handlers::acp::acp_answer_question`.)
+//! And the questions of a conversation that still wait.
 
 use std::sync::Arc;
 
 use axum::{extract::Extension, Json};
+use codeg_protocol::agent::Request;
 use serde::Deserialize;
 
 use crate::app_error::AppCommandError;
 use crate::app_state::AppState;
 use crate::commands::question::{
-    load_question_settings, set_question_settings_core, QuestionSettings,
+    list_pending_questions_core, load_question_settings, set_question_settings_core,
+    QuestionSettings,
 };
 
 pub async fn get_question_settings(
@@ -40,4 +43,19 @@ pub async fn set_question_settings(
     )
     .await?;
     Ok(Json(saved))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingQuestionsParams {
+    pub conversation_id: i32,
+}
+
+pub async fn list_pending_questions(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<PendingQuestionsParams>,
+) -> Result<Json<Vec<Request>>, AppCommandError> {
+    list_pending_questions_core(&state.db.conn, params.conversation_id)
+        .await
+        .map(Json)
 }

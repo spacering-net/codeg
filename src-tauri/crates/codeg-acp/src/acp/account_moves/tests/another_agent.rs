@@ -18,7 +18,7 @@ use crate::acp::error::AcpError;
 use crate::acp::prompt_admission::PromptAdmission;
 use crate::acp::rewind::RewindTarget;
 use crate::agents::catalog::PermissionLevel;
-use crate::acp::types::{EventEnvelope, PromptSendOutcome};
+use crate::acp::types::{AgentAtWork, EventEnvelope, PromptSendOutcome};
 use crate::app_error::AppCommandError;
 use crate::commands::conversation_source::{
     agent_switch_options_core, agent_switch_settle_core, conversation_source_get_core,
@@ -449,7 +449,6 @@ async fn a_conversation_whose_agent_is_gone_goes_on_with_another() {
                 text(MESSAGE),
                 Some(rig.folder),
                 Some(id),
-                None,
                 Some("message-1".to_owned()),
                 PromptSource::user(),
             )
@@ -858,51 +857,45 @@ async fn a_conversation_that_waits_at_another_agent_goes_back_with_a_message() {
 /// The way back is asked about like the way there, while nothing has ended yet.
 #[tokio::test]
 async fn going_back_ends_nothing_unasked() {
-    for runs in ["a subagent", "a question"] {
-        let rig = Rig::new().await;
-        let codex = rig.another(AgentType::Codex).await;
-        let (there, id) = waiting_at(&rig, &codex).await;
-        left_in_full_access(&rig, id).await;
-        let here = rig.here();
-        let asks = SwitchStart {
-            mode: Some("default".to_owned()),
-            ..SwitchStart::default()
-        };
-        // Before any of it began.
-        pick_with(&rig, id, &here, false, asks.clone()).await.unwrap();
-        let theirs = rig.factory.driver(2).await;
-        let name = match runs {
-            "a subagent" => delegates(&rig, &there).await,
-            _ => asks_beside(&there, Arc::clone(&theirs)).await,
-        };
-        let busy = (json!("source_busy"), json!({ "tasks": [name] }));
-        let sent = send(&rig, &there.connection_id, MESSAGE).await;
-        assert_eq!(said_no(sent), busy, "{runs}");
-        let again = pick_with(&rig, id, &codex, false, in_any_mode()).await;
-        assert_eq!(again.unwrap().instance, codex, "{runs}: it is there still");
-        let again = pick_with(&rig, id, &here, false, asks.clone()).await;
-        assert_eq!(refused(again), busy, "{runs}");
-        assert!(!is_closed(&theirs), "{runs}");
-        let hosted = hosted::of(&there.connection_id);
-        let is_asked = hosted.is_some_and(|hosted| hosted.waits_on_answer());
-        assert_eq!(is_asked, runs == "a question");
-        assert_eq!(rig.moved(id).await, [MoveStatus::Pending], "{runs}");
+    let rig = Rig::new().await;
+    let codex = rig.another(AgentType::Codex).await;
+    let (there, id) = waiting_at(&rig, &codex).await;
+    left_in_full_access(&rig, id).await;
+    let here = rig.here();
+    let asks = SwitchStart {
+        mode: Some("default".to_owned()),
+        ..SwitchStart::default()
+    };
+    // Before any of it began.
+    pick_with(&rig, id, &here, false, asks.clone()).await.unwrap();
+    let theirs = rig.factory.driver(2).await;
+    let name = asks_beside(&there, Arc::clone(&theirs)).await;
+    let busy = (json!("source_busy"), json!({ "tasks": [name] }));
+    let sent = send(&rig, &there.connection_id, MESSAGE).await;
+    assert_eq!(said_no(sent), busy);
+    let again = pick_with(&rig, id, &codex, false, in_any_mode()).await;
+    assert_eq!(again.unwrap().instance, codex, "it is there still");
+    let again = pick_with(&rig, id, &here, false, asks.clone()).await;
+    assert_eq!(refused(again), busy);
+    assert!(!is_closed(&theirs));
+    let hosted = hosted::of(&there.connection_id);
+    assert!(hosted.is_some_and(|hosted| hosted.waits_on_answer()));
+    assert_eq!(rig.moved(id).await, [MoveStatus::Pending]);
 
-        // Agreed to, it goes on in what was picked for that.
-        pick_with(&rig, id, &here, true, asks).await.unwrap();
-        let next = rig.factory.created();
-        rig.factory
-            .prepare_next(|driver| driver.set_options(vec![model_config(), in_mode("default")]));
-        let sent = send(&rig, &there.connection_id, MESSAGE).await;
-        assert_eq!(sent.unwrap(), PromptSendOutcome::admitted(Some(id)), "{runs}");
-        rig.agrees(&now_at(&rig, id).await, id, &here, SESSION).await;
-        let back = rig.factory.driver(next).await;
-        assert_eq!(prompted(&back).await.input, text(MESSAGE));
-        let (_, options) = resumed(&back).expect("resumed");
-        assert!(options.contains(&("mode".to_owned(), value("default"))), "{options:?}");
-        assert_eq!(rig.moved(id).await, [MoveStatus::RolledBack], "{runs}");
-        assert_eq!(picked(&rig, id).await, None, "{runs}");
-    }
+    // Agreed to, it goes on in what was picked for that.
+    pick_with(&rig, id, &here, true, asks).await.unwrap();
+    let next = rig.factory.created();
+    rig.factory
+        .prepare_next(|driver| driver.set_options(vec![model_config(), in_mode("default")]));
+    let sent = send(&rig, &there.connection_id, MESSAGE).await;
+    assert_eq!(sent.unwrap(), PromptSendOutcome::admitted(Some(id)));
+    rig.agrees(&now_at(&rig, id).await, id, &here, SESSION).await;
+    let back = rig.factory.driver(next).await;
+    assert_eq!(prompted(&back).await.input, text(MESSAGE));
+    let (_, options) = resumed(&back).expect("resumed");
+    assert!(options.contains(&("mode".to_owned(), value("default"))), "{options:?}");
+    assert_eq!(rig.moved(id).await, [MoveStatus::RolledBack]);
+    assert_eq!(picked(&rig, id).await, None);
 }
 
 /// It was left in a mode that asks less than the agent it waits at.
@@ -987,11 +980,11 @@ async fn opening_a_conversation_never_takes_it_to_another_agent() {
     assert_eq!(rig.factory.created(), 0);
 }
 
-/// Neither its own background work, nor a subagent Codeg runs for it, nor a
-/// phone that has the session, nor a question that outlives its turn.
+/// Neither its own background work, nor a phone that has the session, nor a
+/// question that outlives its turn.
 #[tokio::test]
 async fn nothing_ends_with_the_agent_unasked() {
-    for runs in ["background work", "a subagent", "remote control", "a question"] {
+    for runs in ["background work", "remote control", "a question"] {
         let rig = Rig::new().await;
         let codex = rig.another(AgentType::Codex).await;
         let (live, id) = rig.open(SESSION).await;
@@ -1000,7 +993,6 @@ async fn nothing_ends_with_the_agent_unasked() {
         let first = rig.factory.driver(0).await;
         let name = match runs {
             "background work" => works_beside(&rig, &live).await,
-            "a subagent" => delegates(&rig, &live).await,
             "remote control" => is_handed_over(&rig, &live).await,
             _ => asks_beside(&live, first.clone()).await,
         };
@@ -1031,10 +1023,10 @@ async fn work_that_began_after_the_pick_is_asked_about_again() {
     let (live, id) = talking(&rig).await;
     let server = works_beside(&rig, &live).await;
     pick_with(&rig, id, &codex, true, in_any_mode()).await.unwrap();
-    let subagent = delegates(&rig, &live).await;
+    let phone = is_handed_over(&rig, &live).await;
 
     let sent = send(&rig, &live.connection_id, MESSAGE).await;
-    let busy = (json!("source_busy"), json!({ "tasks": [server, subagent] }));
+    let busy = (json!("source_busy"), json!({ "tasks": [server, phone] }));
     assert_eq!(said_no(sent), busy);
     assert!(!is_closed(&*rig.factory.driver(0).await));
     assert!(rig.moved(id).await.is_empty());
@@ -1045,18 +1037,23 @@ async fn work_that_began_after_the_pick_is_asked_about_again() {
     rig.agrees(&now_at(&rig, id).await, id, &codex, THEIRS).await;
 }
 
-/// A subagent works for the conversation. Returns its name.
-async fn delegates(rig: &Rig, live: &Live) -> String {
-    let title = "Read the docs";
-    let id = rig.saved(&rig.here(), OTHER_SESSION).await;
-    let mut row = rig.row(id).await.into_active_model();
-    row.title = Set(Some(title.to_owned()));
-    row.update(&rig.db.conn).await.unwrap();
-    let child = rig.connect(&rig.here(), Some(OTHER_SESSION), Some(id)).await;
-    let parent = rig.manager.live_connection(&live.connection_id).await.unwrap();
-    let mut state = parent.state.write().await;
-    state.delegated_children.insert(child.connection_id);
-    title.to_owned()
+/// The agents it started are conversations of their own: they go on, and
+/// nobody is asked about them.
+#[tokio::test]
+async fn the_agents_it_started_do_not_end_with_its_agent() {
+    let rig = Rig::new().await;
+    let codex = rig.another(AgentType::Codex).await;
+    let (live, id) = talking(&rig).await;
+    let state = rig.manager.get_state(&live.connection_id).await.unwrap();
+    state.write().await.agents_at_work = vec![AgentAtWork {
+        conversation_id: 99,
+        name: "docs".to_owned(),
+    }];
+    pick(&rig, id, &codex).await.unwrap();
+    let next = rig.moves.next(id).await.expect("it is picked");
+    assert!(next.stops_work.is_empty(), "{:?}", next.stops_work);
+    send(&rig, &live.connection_id, MESSAGE).await.unwrap();
+    rig.agrees(&now_at(&rig, id).await, id, &codex, THEIRS).await;
 }
 
 /// The user has the session on a phone. Returns what that is called.

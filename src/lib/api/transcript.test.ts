@@ -20,6 +20,7 @@ import {
   getTranscriptPage,
   getTranscriptSnapshot,
   isStaleTranscriptCursor,
+  listPendingQuestions,
   respondToRequest,
   subscribeAgentEvents,
 } from "./transcript"
@@ -139,6 +140,23 @@ describe("transcript api", () => {
       connectionId: "conn-1",
       requestId: "req-1",
       answer,
+    })
+  })
+
+  it("lists the questions a conversation still asks", async () => {
+    const question = {
+      request_id: "cq-1",
+      response_route: "message",
+      outlives_turn: true,
+      type: "question",
+      questions: [],
+    }
+    mocks.call.mockResolvedValue([question, null])
+    expect(await listPendingQuestions(7)).toMatchObject([
+      { request_id: "cq-1", type: "question" },
+    ])
+    expect(mocks.call).toHaveBeenCalledWith("list_pending_questions", {
+      conversationId: 7,
     })
   })
 

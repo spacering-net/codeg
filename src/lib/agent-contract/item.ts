@@ -80,17 +80,24 @@ export interface UserMessageBody {
   type: "user_message"
   source: UserMessageSource
   content: UserBlock[]
-  /** The dispatch that delivered it, for prompts and steers Codeg sent. */
+  /** The dispatch that delivered it, for prompts and steers Codeg sent. Of a
+   *  `"collab"` message it is there in history as well, and names the
+   *  delivery. */
   op_id?: string
 }
 
-/** Where a user message came from. Open: unknown reads as `"unknown"`. */
+/**
+ * Where a user message came from. `"collab"`: a message between agents,
+ * Codeg's word to one, or the user's answer to its question; the text tags
+ * what each part is and who sent it. Open: unknown reads as `"unknown"`.
+ */
 export const USER_MESSAGE_SOURCES = [
   "prompt",
   "steer",
   "rewritten",
   "agent",
   "peer",
+  "collab",
   "unknown",
 ] as const
 export type UserMessageSource = (typeof USER_MESSAGE_SOURCES)[number]

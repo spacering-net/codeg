@@ -142,8 +142,8 @@ export function StaticConnectionStoreProvider({
 }
 
 /** The store, or `null` outside `AcpConnectionsProvider` — for a card that
- *  renders fine without live state and only enriches itself when it has some
- *  (the `get_delegation_status` row). */
+ *  renders fine without live state and only enriches itself when it has
+ *  some. */
 export function useOptionalConnectionStore(): ConnectionStoreApi | null {
   return useContext(ConnectionStoreContext)
 }

@@ -4,6 +4,7 @@ import { useCallback, useMemo, useRef, useSyncExternalStore } from "react"
 import type { AgentInstanceId } from "@/lib/agent-contract"
 import type { PromptRewindTarget, PromptSendWatch } from "@/lib/api"
 import type { PickTaken } from "@/contexts/acp/actions-context"
+import { EMPTY_AGENTS_AT_WORK } from "@/contexts/acp/background"
 import { sourceArgument } from "@/contexts/acp/connection"
 import {
   useAcpActions,
@@ -14,6 +15,7 @@ import {
   type PendingUserMessage,
 } from "@/contexts/acp-connections-context"
 import type {
+  AgentAtWork,
   AgentType,
   AvailableCommandInfo,
   ConfigStaleKind,
@@ -45,7 +47,6 @@ const EMPTY_STEERED_MESSAGE_IDS: string[] = []
 // Stable empty reference: a new [] on every render would break the memo below
 // for every connection that has no async tasks — i.e. almost all of them.
 const EMPTY_ASYNC_TASKS: AsyncTaskRecord[] = []
-const EMPTY_DELEGATED_CHILDREN: string[] = []
 const EMPTY_BACKGROUND_TASKS: readonly BackgroundOutstandingTask[] = []
 
 export interface UseConnectionReturn {
@@ -134,8 +135,9 @@ export interface UseConnectionReturn {
   configStaleKind: ConfigStaleKind | null
   /** Client-local: the user dismissed the stale banner for the current drift. */
   configStaleDismissed: boolean
-  /** True for a delegation-spawned child connection (broker-owned). The stale
-   *  banner hides for these — the user can't restart a broker-owned process. */
+  /** True for a connection only shown here: the backend owns it (an agent
+   *  another one started, a work task's). The stale banner hides for these —
+   *  the user can't restart one. */
   isDelegationChild: boolean
   /** Launched-but-unresolved background tasks on this connection (async
    *  sub-agents / background shells, accounted from the transcript by the
@@ -147,11 +149,11 @@ export interface UseConnectionReturn {
    *  running list shows after their turn ended. See
    *  `ConnectionState.backgroundTasks`. */
   backgroundTasks: readonly BackgroundOutstandingTask[]
-  /** The codeg delegations this connection still has running (their child
-   *  connection ids). Never rendered from here either — a busy signal, because
-   *  ending the parent cancels them. See
-   *  `ConnectionState.delegatedChildren`. */
-  delegatedChildren: string[]
+  /** The agents it started that have work left, and whether something from one
+   *  of them is on its way to it. Never rendered from here (the lists read
+   *  `useCollabTree`): a busy signal, because a disconnect stops them. */
+  agentsAtWork: AgentAtWork[]
+  agentsMail: boolean
   connect: (
     agentType: AgentType,
     workingDir?: string,
@@ -163,7 +165,7 @@ export interface UseConnectionReturn {
   disconnect: (onlyIfIdle?: boolean) => Promise<void>
   /** Restart the session (disconnect + resume same sessionId) so it picks up
    *  current agent/model settings. Returns `true` if it actually restarted,
-   *  `false` on a no-op (viewer / delegation child / no connection). */
+   *  `false` on a no-op (viewer / only shown here / no connection). */
   reapplyConfig: () => Promise<boolean>
   /** Dismiss the stale banner for the current drift without restarting. */
   dismissConfigStale: () => void
@@ -362,8 +364,8 @@ export function useConnection(contextKey: string): UseConnectionReturn {
   const isDelegationChild = connection?.isDelegationChild ?? false
   const backgroundOutstanding = connection?.backgroundOutstanding ?? 0
   const backgroundTasks = connection?.backgroundTasks ?? EMPTY_BACKGROUND_TASKS
-  const delegatedChildren =
-    connection?.delegatedChildren ?? EMPTY_DELEGATED_CHILDREN
+  const agentsAtWork = connection?.agentsAtWork ?? EMPTY_AGENTS_AT_WORK
+  const agentsMail = connection?.agentsMail ?? false
 
   const connect = useCallback(
     (
@@ -496,7 +498,8 @@ export function useConnection(contextKey: string): UseConnectionReturn {
       isDelegationChild,
       backgroundOutstanding,
       backgroundTasks,
-      delegatedChildren,
+      agentsAtWork,
+      agentsMail,
       connect,
       disconnect,
       reapplyConfig,
@@ -547,7 +550,8 @@ export function useConnection(contextKey: string): UseConnectionReturn {
       isDelegationChild,
       backgroundOutstanding,
       backgroundTasks,
-      delegatedChildren,
+      agentsAtWork,
+      agentsMail,
       connect,
       disconnect,
       reapplyConfig,

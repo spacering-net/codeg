@@ -22,11 +22,11 @@
 //! park a card on the user, and the loop that opens and ends the turns grok
 //! runs on its own from what [`turns`] reads and [`AgentTurns`] remembers.
 
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 
 use super::{
-    run_in_view, AcpDialect, AgentTurns, AsyncTaskDelta, BoxFuture, ConnectionFrame, DialectHost,
-    DialectState, FrameFlag, HandshakeFlag, InitInfo, Launch, LaunchChannel,
+    run_in_view, AcpDialect, AgentTurns, AsyncTaskDelta, BoxFuture, CallLimit, ConnectionFrame,
+    DialectHost, DialectState, FrameFlag, HandshakeFlag, InitInfo, Launch, LaunchChannel,
     PromptCapabilitiesInfo, PromptInputBlock, RawFrame, SelectorFlag, SelectorSource,
     SessionCapability, SessionEvents, SessionFork, SetterOutcome, SharedState, Spawn, ToolEdit,
     ToolFrame, TurnFrame,
@@ -38,6 +38,7 @@ use crate::acp::provider_binding::LaunchProvider;
 use crate::acp::rewind::RewindOutcome;
 use crate::acp::session_state::SessionState;
 use crate::acp::types::{AcpEvent, SessionConfigOptionInfo};
+use crate::drivers::{CODEG_MCP_CALL_LIMIT, CODEG_MCP_SERVER};
 use crate::models::agent::AgentType;
 use crate::models::message::MessageTurn;
 
@@ -168,6 +169,17 @@ impl AcpDialect for Grok {
         _init: Option<&InitInfo<'_>>,
     ) -> bool {
         flag == HandshakeFlag::ReadsOwnMcpConfig
+    }
+
+    /// Grok takes it by the server's name in `_meta.mcpConfig` of
+    /// `session/new`, `session/load` and `session/resume`; without it a call
+    /// ends after 6000 seconds.
+    fn codeg_mcp_call_limit(&self) -> Option<CallLimit> {
+        let limit = CODEG_MCP_CALL_LIMIT.as_millis() as u64;
+        Some(CallLimit::Request(Map::from_iter([(
+            "mcpConfig".to_owned(),
+            json!({ CODEG_MCP_SERVER: { "toolTimeoutMs": limit } }),
+        )])))
     }
 
     // -- sessions and selectors --------------------------------------------

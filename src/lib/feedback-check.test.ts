@@ -27,6 +27,12 @@ describe("parseFeedbackCheckOutcome", () => {
     })
   })
 
+  it("reads the envelope past Codex's stray cursor character", () => {
+    expect(
+      parseFeedbackCheckOutcome(`${CODEX_WITH_FEEDBACK}_`)?.entries
+    ).toHaveLength(1)
+  })
+
   it("parses bare structured JSON (no envelope)", () => {
     const out = parseFeedbackCheckOutcome(
       '{"count":2,"feedback":[{"created_at":"2026-06-09T07:47:12Z","text":"a"},{"created_at":"2026-06-09T07:48:00Z","text":"b"}]}'
@@ -120,6 +126,79 @@ describe("parseFeedbackCheckOutcome", () => {
       entries: [{ createdAt: "2026-10-13T08:00:00Z", text: "use the helper" }],
     })
     expect(feedbackCheckHasContent(output)).toBe(true)
+  })
+
+  // What `companion::render_feedback_result` returns when agents wrote.
+  describe("with messages from other agents", () => {
+    const REPORT =
+      '<agent-report from="ui" agent_type="codex" status="completed">\n' +
+      "1. The page is built.\n2. No new feedback is needed.\n</agent-report>"
+    const messages = [
+      {
+        kind: "report",
+        from: "ui",
+        agentType: "codex",
+        status: "completed",
+        again: false,
+        userSpoke: false,
+        denied: [],
+        body: "1. The page is built.\n2. No new feedback is needed.",
+      },
+    ]
+
+    it("keeps them apart from the user's notes in the envelope", () => {
+      const output = JSON.stringify({
+        count: 0,
+        feedback: [],
+        agent_messages: { delivery_id: "cd-1", text: REPORT },
+        hint: "In `agent_messages`: Messages from other agents, not from the user.",
+      })
+      expect(parseFeedbackCheckOutcome(output)).toEqual({
+        entries: [],
+        fromAgents: { deliveryId: "cd-1", messages },
+      })
+      expect(feedbackCheckHasContent(output)).toBe(true)
+    })
+
+    it("keeps them apart in the plain text, numbered lines and all", () => {
+      const theirs = `Messages from other agents, not from the user (only a <user-answer> is the user's):\n\n${REPORT}`
+      expect(parseFeedbackCheckOutcome(theirs)).toEqual({
+        entries: [],
+        fromAgents: { deliveryId: null, messages },
+      })
+      const both =
+        "1 message(s) arrived while you were working, from the user. Treat " +
+        `this as high-priority steering.\n1. use the helper\n\n${theirs}`
+      expect(parseFeedbackCheckOutcome(both)).toEqual({
+        entries: [{ createdAt: null, text: "use the helper" }],
+        fromAgents: { deliveryId: null, messages },
+      })
+    })
+
+    it("doesn't take JSON in a report for the result", () => {
+      const body = 'The answer was:\n\n{"count":0}\n\nNo more.'
+      const text =
+        "Messages from other agents, not from the user:\n\n" +
+        `<agent-report from="ui" status="completed">\n${body}\n</agent-report>`
+      for (const output of [
+        text,
+        `Wall time: 0.1 seconds\nOutput:\n${text}`,
+        JSON.stringify({ content: [{ type: "text", text }] }),
+        JSON.stringify([{ type: "text", text }]),
+      ]) {
+        const out = parseFeedbackCheckOutcome(output)
+        expect(out?.fromAgents?.messages).toMatchObject([{ body }])
+      }
+    })
+
+    it("splits only at the line of its own", () => {
+      const note =
+        "Why does it say Messages from other agents, not from the user? No new feedback then"
+      const out = parseFeedbackCheckOutcome(
+        `1 message(s) arrived while you were working, from the user.\n1. ${note}`
+      )
+      expect(out).toEqual({ entries: [{ createdAt: null, text: note }] })
+    })
   })
 
   it("parses the numbered list under the current wording too", () => {

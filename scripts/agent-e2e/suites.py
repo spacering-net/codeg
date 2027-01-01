@@ -171,11 +171,12 @@ def goes_on_in(r, conv, session, what):
     r.check(there, what, [session, r.session_of(conv)])
 
 
-def turns_of(r):
-    """The messages of each request the model had, by the request's number."""
+def turns_of(r, what="turns"):
+    """The messages of each request the model had, by the request's number; or
+    the `results` of the tools in it (Anthropic's format alone)."""
     with open(r.root / "logs/llm.jsonl.turns", encoding="utf-8") as log:
         # The last one may be half written.
-        return {x["n"]: x["turns"] for x in (json.loads(line) for line in log if line.endswith("\n"))}
+        return {x["n"]: x.get(what, []) for x in (json.loads(line) for line in log if line.endswith("\n"))}
 
 
 def holds(r, word, own, missed=()):
@@ -285,7 +286,7 @@ def accounts(r):
     if codex:
         goes_on_in(r, conv, session, "in the same session")
     else:
-        r.check(r.session_of(conv) != session, "in a session of its own", session)
+        r.check(until(lambda: r.session_of(conv) != session, 5), "in a session of its own", session)
     n = len(r.snap(c)["turns"])
     r.check(n >= 2, f"with its earlier turns shown ({n})")
 
@@ -548,7 +549,6 @@ def trouble(r):
             agents_agent_asks,
             agent_comes_back,
             command_comes_back,
-            hands_over,
             deleted,
             refused_resume,
             refused_folder,
@@ -563,7 +563,6 @@ def trouble(r):
             agent_comes_back,
             agent_stopped,
             command_comes_back,
-            hands_over,
             deleted,
             limit_resets,
             refused_resume,
@@ -580,7 +579,6 @@ def trouble(r):
             command_comes_back,
             agents_command,
             agent_waits,
-            hands_over,
             deleted,
             limit_resets,
             refused_resume,
@@ -602,7 +600,6 @@ def trouble(r):
             command_comes_back,
             said_meanwhile,
             refused_resume,
-            hands_over,
             deleted,
             rewound,
             forked,
@@ -956,37 +953,6 @@ def agent_stopped(r):
     over = len(turns) == told and all(t.get("stop_reason") for t in turns)
     r.check(over, "which starts no work", turns)
     r.turn(c, conv, "SAY goes on", "and the conversation goes on")
-    r.must("acp_disconnect", {"connectionId": c})
-
-
-def hands_over(r):
-    """Work given to another agent with Codeg's own tool: its call says where
-    it is done and until when, and Codex asks nothing in Full Access."""
-    r.must("set_delegation_settings", {"settings": {"enabled": True, "depth_limit": 2}})
-    conv = r.new()
-    c, _ = r.connect(conv)
-    asks = r.agent != "codex"
-    if not asks:
-        r.must("acp_set_config_option", {"connectionId": c, "configId": "mode", "valueId": "full-access"})
-    r.turn(c, conv, "HELP SLOW 20", "a turn gives another agent work", 40, answering=asks)
-    told = lambda: (r.items(c, "delegation") or [{}])[-1]
-    row = until(lambda: told().get("child_connection_id") and told(), 20) or {}
-    if not r.check(row.get("status") == "in_progress", "its call leads there", [brief(i) for i in r.snap(c)["items"]]):
-        return
-    behind = lambda: [(w["kind"], w["name"]) for w in r.row(conv).get("background_work") or []]
-    r.check(until(lambda: behind() == [("agent", "SLOW 20")], 3), "its conversation waits for it", r.row(conv))
-    child = row["child_connection_id"]
-    words = until(lambda: "w3 " in json.dumps(r.items(child, "assistant_text")), 20)
-    r.check(words, "where the work can be followed", [brief(i) for i in r.snap(child)["items"]])
-    asked = [b.get("text") for i in r.items(child, "user_message") for b in i["content"]]
-    r.check(asked == ["SLOW 20"], "what it was asked shows as it was written", asked)
-    ended = until(lambda: told().get("status") == "completed", 30)
-    r.check(ended, "the call ends with the work", told())
-    # A little later: an agent may go on by itself then.
-    r.check(until(lambda: not behind(), 15), "and nothing is waited for", r.row(conv))
-    saved = r.must("conversation_history_transcript", {"conversationId": conv})
-    rows = lambda items: [(item_id(i), i["status"]) for i in items if i["type"] == "delegation"]
-    r.check(rows(saved["items"]) == rows([told()]), "history shows the same", rows(saved["items"]))
     r.must("acp_disconnect", {"connectionId": c})
 
 

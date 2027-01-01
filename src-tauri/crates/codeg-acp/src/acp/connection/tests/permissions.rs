@@ -2039,7 +2039,7 @@ fn codeg_auto_allow_options_read_claudes_readable_mcp_titles() {
     );
     for foreign in [
         "other-server: ask_user_question",
-        "codeg-mcp: delegate_to_agent",
+        "codeg-mcp: start_agent",
         "codeg-mcp: ask_user_question_twice",
     ] {
         let req = claude_mcp_permission_request(foreign, claude_permission_options());
@@ -2056,7 +2056,7 @@ fn codeg_ask_auto_allow_option_leaves_every_other_approval_on_the_card() {
     // codeg's, even though the tool half of the name matches.
     for foreign in [
         "mcp__other-server__ask_user_question",
-        "mcp__codeg-mcp__delegate_to_agent",
+        "mcp__codeg-mcp__start_agent",
         "Bash",
     ] {
         let req = claude_mcp_permission_request(foreign, claude_permission_options());
@@ -2124,16 +2124,16 @@ fn codeg_submit_auto_allow_option_picks_allow_once_where_codeg_gave_the_tool() {
     assert!(codeg_submit_auto_allow_option(&always_only, true).is_none());
 }
 
-/// codeg-mcp's read-only tools are let through as `submit_result` is —
-/// by name, allow-once, on a connection codeg gave codeg-mcp — and
-/// nothing that writes, sends, waits or looks at the screen is.
+/// codeg-mcp's tools that need no card are let through as `submit_result` is —
+/// by name, allow-once, on a connection codeg gave codeg-mcp — and nothing that
+/// starts an agent, writes, waits or looks at the screen is.
 #[test]
-fn codeg_read_auto_allow_option_lets_only_codegs_own_reads_through() {
+fn codeg_unasked_allow_option_lets_only_codegs_own_tools_through() {
     let pick = |agent: AgentType, name: &str, given: bool| {
-        codeg_read_auto_allow_option(
+        codeg_unasked_allow_option(
             &claude_mcp_permission_request(name, claude_permission_options()),
             agent,
-            given,
+            |_| given,
         )
     };
     for (agent, read) in [
@@ -2144,6 +2144,9 @@ fn codeg_read_auto_allow_option_lets_only_codegs_own_reads_through() {
         (AgentType::Antigravity, "codeg-mcp_bot_list"),
         (AgentType::Antigravity, "Run mcp_codeg-mcp_get_session_info"),
         (AgentType::Antigravity, "mcp_codeg-mcp_overview"),
+        (AgentType::ClaudeCode, "codeg-mcp: tell_agent"),
+        (AgentType::OpenCode, "codeg-mcp_list_agents"),
+        (AgentType::Antigravity, "Run mcp_codeg-mcp_stop_agent"),
     ] {
         assert_eq!(pick(agent, read, true).as_deref(), Some("allow-once"), "{read}");
         assert!(pick(agent, read, false).is_none(), "{read}: no codeg-mcp given, not ours");
@@ -2154,8 +2157,11 @@ fn codeg_read_auto_allow_option_lets_only_codegs_own_reads_through() {
         (AgentType::ClaudeCode, "mcp__codeg-mcp__item_update"),
         (AgentType::ClaudeCode, "mcp__codeg-mcp__pr_status"),
         (AgentType::ClaudeCode, "mcp__codeg-mcp__dispatch_wait"),
-        (AgentType::ClaudeCode, "mcp__codeg-mcp__get_delegation_status"),
-        (AgentType::ClaudeCode, "mcp__codeg-mcp__delegate_to_agent"),
+        (AgentType::ClaudeCode, "mcp__codeg-mcp__start_agent"),
+        // Names other CLIs and servers use for tools of their own.
+        (AgentType::ClaudeCode, "list_agents"),
+        (AgentType::ClaudeCode, "stop_agent"),
+        (AgentType::ClaudeCode, "mcp__other-server__tell_agent"),
         (AgentType::ClaudeCode, "mcp__codeg-mcp__check_user_feedback"),
         (AgentType::ClaudeCode, "mcp__codeg-mcp__browser_snapshot"),
         (AgentType::ClaudeCode, "mcp__codeg-mcp__computer_screenshot"),
@@ -2199,7 +2205,7 @@ fn codeg_read_auto_allow_option_lets_only_codegs_own_reads_through() {
         let mut req =
             claude_mcp_permission_request("codeg-mcp/overview", claude_permission_options());
         req.tool_call.fields.kind = Some(kind);
-        assert!(codeg_read_auto_allow_option(&req, AgentType::ClaudeCode, true).is_none());
+        assert!(codeg_unasked_allow_option(&req, AgentType::ClaudeCode, |_| true).is_none());
         assert!(codeg_ask_auto_allow_option(&{
             let mut ask = req.clone();
             ask.tool_call.fields.title = Some("codeg-mcp/ask_user_question".into());
@@ -2214,8 +2220,144 @@ fn codeg_read_auto_allow_option_lets_only_codegs_own_reads_through() {
         .iter()
         .filter_map(|t| t["name"].as_str().map(str::to_string))
         .collect();
-    for tool in CODEG_READ_ONLY_TOOLS {
+    for tool in CODEG_UNASKED_TOOLS {
         assert!(served.iter().any(|s| s == tool), "{tool} is not a codeg-mcp tool");
+    }
+}
+
+/// What a launch is said to give of the tools that need no card is what its
+/// companion offers.
+#[test]
+fn a_launch_gives_the_unasked_tools_its_companion_offers() {
+    use crate::acp::delegation::companion::CompanionFeatures;
+
+    let none = CompanionFeatureFlags::default();
+    for flags in [
+        CompanionFeatureFlags { delegation: true, agents: true, ..none },
+        CompanionFeatureFlags { agents: true, ..none },
+        CompanionFeatureFlags { ask: true, ..none },
+        CompanionFeatureFlags { sessions: true, ..none },
+        CompanionFeatureFlags { result: true, ..none },
+        CompanionFeatureFlags { personal_agent: true, ..none },
+        CompanionFeatureFlags { tasks: true, feedback: true, ..none },
+    ] {
+        let offered = CompanionFeatures::parse(companion_features_arg(flags).as_deref());
+        for tool in CODEG_UNASKED_TOOLS.iter().chain(&["ask_user_question", "submit_result"]) {
+            assert_eq!(flags.gives(tool), offered.allows_tool(tool), "{tool}: {flags:?}");
+        }
+    }
+}
+
+/// Whether a request titled `title` is answered without the user, by any of the
+/// three ways there are, on a connection given `tools`.
+async fn answered_unasked(title: &'static str, tools: Option<CompanionFeatureFlags>) -> bool {
+    use agent_client_protocol::schema::v1::{ToolCallUpdate, ToolCallUpdateFields};
+    use agent_client_protocol::Channel;
+
+    let mut state = SessionState::new(
+        "conn-test".to_string(),
+        AgentType::ClaudeCode,
+        None,
+        "win".to_string(),
+        None,
+    );
+    // It has codeg-mcp in any case.
+    state.delegation_token = Some("token".to_string());
+    state.result_tool_available = true;
+    state.codeg_tools = tools;
+    state.apply_event(&AcpEvent::ToolCall {
+        tool_call_id: "call-1".to_string(),
+        title: title.to_string(),
+        kind: "other".to_string(),
+        status: "pending".to_string(),
+        content: None,
+        raw_input: None,
+        raw_output: None,
+        locations: None,
+        meta: None,
+        images: None,
+    });
+    let state = Arc::new(RwLock::new(state));
+    let switch = crate::acp::question::QuestionRuntimeConfig::new();
+    switch.set(crate::acp::question::QuestionConfig { enabled: true }).await;
+    let questions: Arc<dyn crate::acp::question::SessionQuestionAccess> =
+        Arc::new(TestNoQuestions);
+    let access = Some((questions, switch));
+    let (client_end, agent_end) = Channel::duplex();
+    let client = tokio::spawn(
+        Client
+            .builder()
+            .on_receive_request(
+                async move |req: RequestPermissionRequest,
+                            responder: Responder<RequestPermissionResponse>,
+                            _cx: ConnectionTo<Agent>| {
+                    let left = try_auto_allow_codeg_ask(&state, &access, &req, responder);
+                    let Err(responder) = left.await else {
+                        return Ok(());
+                    };
+                    let left = try_auto_allow_codeg_submit(&state, &req, responder);
+                    let Err(responder) = left.await else {
+                        return Ok(());
+                    };
+                    let agent = AgentType::ClaudeCode;
+                    let left = try_auto_allow_codeg_unasked(&state, agent, &req, responder);
+                    if let Err(responder) = left.await {
+                        let asked = RequestPermissionOutcome::Cancelled;
+                        responder.respond(RequestPermissionResponse::new(asked))?;
+                    }
+                    Ok(())
+                },
+                on_receive_request!(),
+            )
+            .connect_with(client_end, async |_cx: ConnectionTo<Agent>| {
+                std::future::pending::<Result<(), agent_client_protocol::Error>>().await
+            }),
+    );
+    let agent = Agent.builder().connect_with(
+        agent_end,
+        async |cx: ConnectionTo<Client>| {
+            let call = ToolCallUpdate::new("call-1", ToolCallUpdateFields::new().title(title));
+            let request = RequestPermissionRequest::new(
+                SessionId::new("s1"),
+                call,
+                claude_permission_options(),
+            );
+            cx.send_request_to(Client, request).block_task().await
+        },
+    );
+    let response = agent.await.expect("an answer");
+    client.abort();
+    matches!(response.outcome, RequestPermissionOutcome::Selected(_))
+}
+
+/// A request that names codeg-mcp's tool may be about another server's where the
+/// agent runs one by that name (no `codeg_tools` then), and is where this
+/// connection wasn't given the tool: the user is asked.
+#[tokio::test]
+async fn codegs_tools_are_let_through_only_where_they_were_given() {
+    let none = CompanionFeatureFlags::default();
+    for (title, given) in [
+        (
+            "mcp__codeg-mcp__ask_user_question",
+            CompanionFeatureFlags { ask: true, ..none },
+        ),
+        (
+            "mcp__codeg-mcp__submit_result",
+            CompanionFeatureFlags { result: true, ..none },
+        ),
+        (
+            "mcp__codeg-mcp__tell_agent",
+            CompanionFeatureFlags { agents: true, ..none },
+        ),
+        (
+            "mcp__codeg-mcp__overview",
+            CompanionFeatureFlags { personal_agent: true, ..none },
+        ),
+    ] {
+        assert!(answered_unasked(title, Some(given)).await, "{title}");
+        assert!(!answered_unasked(title, None).await, "{title}: another's name too");
+        let others = CompanionFeatureFlags { sessions: true, ..none };
+        assert!(!answered_unasked(title, Some(others)).await, "{title}: not given");
     }
 }
 

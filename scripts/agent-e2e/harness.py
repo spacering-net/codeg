@@ -102,6 +102,7 @@ class Run:
         self.source = agent  # what conversations run on; the agent's own settings
         self.keys = {}  # source -> the key its requests carry
         self.seen = {}  # every process that ever ran under the server
+        self.also = []  # models its providers have besides the one it starts with
         self.others = {}  # agent -> program, of those the suite needs beside this one
         self.announcements = []  # what `webhook` heard
 
@@ -304,6 +305,10 @@ class Run:
             if x.get("api") and x.get("kind") not in aside and x.get("arg") not in aside
         ]
 
+    def open_gate(self, file):
+        """The model goes on with every `GATE <file> …`."""
+        (self.root / "logs" / file).touch()
+
     # --- setting up ---------------------------------------------------------
 
     def setup(self):
@@ -390,13 +395,15 @@ class Run:
             "name": name,
             "apiKey": key,
             "endpoints": [endpoint],
-            "models": [{"id": model, "name": model.replace("fake-", "Fake ")}],
+            "models": [{"id": id, "name": id.replace("fake-", "Fake ")} for id in (model, *self.also)],
         }
         made = self.must("create_model_provider", {"input": provider})
+        if claude:
+            model = json.dumps({"main": model, **({"pickerModels": self.also} if self.also else {})})
         target = {
             "kind": self.agent,
             "protocol": protocol,
-            "model": json.dumps({"main": model}) if claude else model,
+            "model": model,
         }
         id = self.must("source_add_provider", {"input": {"providerId": made["id"], "targets": [target]}})[0]["id"]
         self.keys[id] = key

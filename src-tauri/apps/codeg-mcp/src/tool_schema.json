@@ -1,14 +1,19 @@
 [
   {
-    "name": "delegate_to_agent",
-    "description": "Assign a self-contained task to a local agent in its own session. It cannot see this chat. @AgentName or [@AgentName](codeg://agent/<agent_type>) requests delegation once per named agent. Independent tasks can run in parallel. Returns task_id immediately. Children keep running after your turn ends or is interrupted. Check existing IDs with get_delegation_status. Resume interrupted tasks with resume_delegation instead of delegating again. Stop with cancel_delegation. When available, steer_delegation corrects running tasks without cancellation.",
+    "name": "start_agent",
+    "description": "Start a coding agent on a task, as an agent of its own that lasts. It cannot see this chat. Its report comes back to you as a new message.",
     "inputSchema": {
       "type": "object",
-      "required": [
-        "agent_type",
-        "task"
-      ],
+      "required": ["name", "title", "agent_type", "task"],
       "properties": {
+        "name": {
+          "type": "string",
+          "description": "What to call it, e.g. 'api-review'. Must be new."
+        },
+        "title": {
+          "type": "string",
+          "description": "What it is for, in a few words and the user's language. The user sees it."
+        },
         "agent_type": {
           "type": "string",
           "enum": [
@@ -34,102 +39,69 @@
             "minimax_code",
             "copilot"
           ],
-          "description": "Agent to run it. For a `codeg://agent/<agent_type>` mention, use that slug."
+          "description": "Agent to run it. For a `codeg://agent/<agent_type>` mention, use that value."
         },
         "task": {
           "type": "string",
           "description": "Complete prompt: goal, background, absolute paths, constraints, and what to return."
         },
+        "options": {
+          "type": "string",
+          "description": "Settings the user asked for, e.g. `model=gpt-6&effort=high`. Copy a mention's options as they are. Omit it when the user named none."
+        },
         "working_dir": {
           "type": "string",
-          "description": "Absolute path to run in. Defaults to this session's directory."
-        }
-      }
-    }
-  },
-  {
-    "name": "get_delegation_status",
-    "description": "Returns tasks[] with task_id and status per ID: running, completed (with text), failed, canceled or unknown. Prefer waiting to repeated polls. Stay silent between calls unless input is needed. A wait returns when any task finishes or reports blocked_on. It also returns once a task has replied while something it started still runs; that reply is in its message. Tell the user about pending permissions, questions or plans, then wait again. Resume interrupted or canceled tasks with resume_delegation.",
-    "inputSchema": {
-      "type": "object",
-      "required": [
-        "task_ids"
-      ],
-      "properties": {
-        "task_ids": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "minItems": 1,
-          "description": "task_ids from delegate_to_agent."
+          "description": "Absolute path. Defaults to this session's."
         },
-        "wait_ms": {
-          "type": "integer",
-          "minimum": 0,
-          "description": "Omit for a snapshot. Positive values cap the wait in ms (max 60000). 0 waits without a timeout."
-        }
-      }
-    }
-  },
-  {
-    "name": "cancel_delegation",
-    "description": "Stop a delegated task and its sub-agent. Only when you no longer want the result — long runs are normal, so prefer waiting. A finished task returns its result instead.",
-    "inputSchema": {
-      "type": "object",
-      "required": [
-        "task_id"
-      ],
-      "properties": {
-        "task_id": {
-          "type": "string"
-        }
-      }
-    }
-  },
-  {
-    "name": "resume_delegation",
-    "description": "Resume canceled work or work interrupted by a crash or restart. Keeps the session, work, context and task_id. Takes no new instructions. Use delegate_to_agent for new work after completion or failure.",
-    "inputSchema": {
-      "type": "object",
-      "required": [
-        "task_id"
-      ],
-      "properties": {
-        "task_id": {
+        "isolation": {
           "type": "string",
-          "description": "The interrupted task's id."
-        },
-        "reason": {
-          "type": "string",
-          "description": "Optional: how it was interrupted. Context only, not new instructions."
+          "enum": ["worktree"],
+          "description": "`worktree`: work on a copy of the repository, on a branch of its own."
         }
       }
     }
   },
   {
-    "name": "steer_delegation",
-    "description": "Send a one-way correction or update without restarting the child. Only running tasks accept it. The receipt says whether it reached the turn or was queued for the next check.",
+    "name": "tell_agent",
+    "description": "Send a message to an agent by name: a follow-up, a correction, a question or an answer. It keeps its context, whether it is running or has finished.",
     "inputSchema": {
       "type": "object",
-      "required": [
-        "task_id",
-        "message"
-      ],
+      "required": ["name", "message"],
       "properties": {
-        "task_id": {
-          "type": "string"
+        "name": {
+          "type": "string",
+          "description": "As `list_agents` shows it; `parent` is the one that started you."
         },
         "message": {
-          "type": "string",
-          "description": "Self-contained: the sub-agent cannot see this conversation."
+          "type": "string"
+        }
+      }
+    }
+  },
+  {
+    "name": "list_agents",
+    "description": "List the agents you can message, and how each one stands.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {}
+    }
+  },
+  {
+    "name": "stop_agent",
+    "description": "Stop the current work of an agent you started. A message sets it going again.",
+    "inputSchema": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": {
+          "type": "string"
         }
       }
     }
   },
   {
     "name": "check_user_feedback",
-    "description": "Check for user or parent messages before implementing, before major decisions and after subtasks. This returns immediately. Prioritize corrections and new requirements. If empty, continue working and do not call again until the next checkpoint.",
+    "description": "Check for messages from the user or other agents before implementing, before major decisions and after subtasks. This returns immediately. Prioritize corrections and new requirements. If empty, continue working and do not call again until the next checkpoint.",
     "inputSchema": {
       "type": "object",
       "properties": {}

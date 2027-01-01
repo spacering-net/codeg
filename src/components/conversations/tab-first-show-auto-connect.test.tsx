@@ -61,7 +61,8 @@ const stubs = vi.hoisted(() => {
       backgroundTasks: [],
       asyncTasks: [],
       remoteControl: null,
-      delegatedChildren: [],
+      agentsAtWork: [],
+      agentsMail: false,
       sessionId: null,
     },
     acp: {

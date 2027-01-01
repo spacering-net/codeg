@@ -389,7 +389,10 @@ impl Pass {
                 &item.body,
                 ItemBody::UserMessage { source, .. } if !matches!(
                     source,
-                    UserMessageSource::Steer | UserMessageSource::Agent | UserMessageSource::Peer
+                    UserMessageSource::Steer
+                        | UserMessageSource::Agent
+                        | UserMessageSource::Peer
+                        | UserMessageSource::Collab
                 )
             )
         });

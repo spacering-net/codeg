@@ -162,6 +162,7 @@ import {
 } from "./sidebar-conversation-grouping"
 import { useRemoteWorkspaceConnections } from "@/hooks/use-remote-workspace-connections"
 import { useSubsessionSync } from "@/hooks/use-subsession-sync"
+import { useKeptWorktreesNotice } from "@/hooks/use-kept-worktrees-notice"
 import { useConversationAttentionIndex } from "@/hooks/use-conversation-attention"
 import { SidebarSectionHeader } from "./sidebar-section-header"
 import {
@@ -2485,14 +2486,15 @@ export function SidebarConversationList({
     [refreshConversations]
   )
 
+  const tellKeptWorktrees = useKeptWorktreesNotice()
   const handleDelete = useCallback(
     async (id: number) => {
-      await deleteConversation(id)
+      tellKeptWorktrees([await deleteConversation(id)])
       // No-op if no matching tab is open (the context guards on its tab ref).
       closeConversationTab(id)
       refreshConversations()
     },
-    [closeConversationTab, refreshConversations]
+    [closeConversationTab, refreshConversations, tellKeptWorktrees]
   )
 
   const handleStatusChange = useCallback(

@@ -10,9 +10,7 @@ use crate::acp::types::{
     SessionFailureRecord, SessionModeStateInfo, ToolApprovalInfo,
 };
 
-use super::{
-    ActiveDelegationState, PendingUserMessage, SessionLastError, SessionState, UsageInfo,
-};
+use super::{PendingUserMessage, SessionLastError, SessionState, UsageInfo};
 
 impl SessionState {
     /// 拷贝出对外可见的 wire-friendly snapshot。Phase 2 snapshot 端点直接调用此方法。
@@ -30,8 +28,9 @@ impl SessionState {
             external_id: self.external_id.clone(),
             ask_delegate: self.ask_delegate,
             pending_user_message: self.pending_user_message.clone(),
-            active_delegations: self.active_delegations.values().cloned().collect(),
-            delegated_children: self.delegated_children.iter().cloned().collect(),
+            agents_at_work: self.agents_at_work.clone(),
+            agents_mail: self.agents_mail,
+            agents_asks: self.agents_asks,
             feedback: self.feedback.clone(),
             tool_approvals: self.tool_approvals.clone(),
             background_outstanding: self.background_outstanding,
@@ -84,19 +83,14 @@ pub struct LiveSessionSnapshot {
     /// keeps the wire shape byte-identical.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_user_message: Option<PendingUserMessage>,
-    /// Running sub-agent delegations recoverable from the snapshot (see
-    /// `SessionState.active_delegations`). `#[serde(default)]` so older server
-    /// payloads without this field still deserialize; `skip_serializing_if` so
-    /// the common no-delegation case keeps the wire shape byte-identical and
-    /// doesn't bloat every snapshot with an empty array.
+    /// See `SessionState.agents_at_work`: a client that attaches meanwhile
+    /// keeps the connection like one that saw them start.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub active_delegations: Vec<ActiveDelegationState>,
-    /// Every running delegation's child connection id (see
-    /// `SessionState.delegated_children`), so a client attaching mid-delegation
-    /// keeps the parent alive like one that saw it start. Absent when empty and
-    /// on older servers, like `active_delegations`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub delegated_children: Vec<String>,
+    pub agents_at_work: Vec<crate::acp::types::AgentAtWork>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agents_mail: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agents_asks: bool,
     /// Live user-feedback notes for the current turn (see `SessionState.feedback`).
     /// `#[serde(default)]` so older server payloads without this field still
     /// deserialize; `skip_serializing_if` keeps the common empty case off the

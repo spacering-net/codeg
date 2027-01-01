@@ -32,6 +32,7 @@ sys.dont_write_bytecode = True
 
 import host_os  # noqa: E402
 from harness import PROGRAM, Run  # noqa: E402
+import suites_agents  # noqa: E402
 import suites_commands  # noqa: E402
 import suites_delivery  # noqa: E402
 import suites_keep_all  # noqa: E402
@@ -48,6 +49,7 @@ from suites import SUITES  # noqa: E402
 # suites leave room for them.
 BESIDE = (
     suites_switch,
+    suites_agents,
     suites_commands,
     suites_restart_goes_on,
     suites_delivery,

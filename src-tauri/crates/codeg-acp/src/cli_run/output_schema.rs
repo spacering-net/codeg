@@ -202,7 +202,12 @@ impl OutputSchema {
         SubmitOutcome::refused(message, errors)
     }
 
-    /// The run's turn is over: take nothing more, and say how the result came
+    /// Whether the agent handed in a result that matches.
+    pub fn is_handed_in(&self) -> bool {
+        self.handed.lock().expect("handed").accepted.is_some()
+    }
+
+    /// The run is over: take nothing more, and say how the result came
     /// out. `reply` is the agent's final reply; `tool_offered`, whether it had
     /// `submit_result`.
     pub fn settle(&self, reply: Option<&str>, tool_offered: bool) -> Settlement {

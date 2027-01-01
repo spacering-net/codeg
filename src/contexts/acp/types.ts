@@ -4,6 +4,7 @@
 
 import type {
   AgentType,
+  AgentAtWork,
   AskDelegate,
   AsyncTaskRecord,
   BackgroundOutstandingTask,
@@ -204,28 +205,18 @@ export interface ConnectionState {
    */
   lastAppliedSeq: number
   /**
-   * True when this entry was synthesized for a backend connection that
-   * was spawned by the delegation broker (not via a user-driven
-   * `connect()`). Such entries piggy-back on the same reducer pipeline
-   * as real connections so the child's status and transcript reach the
-   * UI, but they MUST be hidden from any
-   * user-facing connection list / picker, and they MUST NOT be reaped
-   * by the idle sweep — their lifetime is governed by the parent's
-   * delegation_started / delegation_completed events.
+   * True when this entry was synthesized for a backend connection shown
+   * without being driven from here: an agent the conversation started, or the
+   * connection of a work task. Such entries piggy-back on the same reducer
+   * pipeline as real connections so their status and transcript reach the UI,
+   * but they MUST be hidden from any user-facing connection list / picker, and
+   * they MUST NOT be reaped by the idle sweep: whoever attached one detaches
+   * it, and the backend owns its life.
    */
   isDelegationChild: boolean
   /**
-   * For delegation-child entries: the parent's `tool_use_id` that owns
-   * this child. The delegation row uses this to resolve the child
-   * connection state from its parent-side identifier. Null
-   * for non-delegation connections.
-   */
-  parentToolUseId: string | null
-  /**
-   * For delegation-child entries: the parent connection that spawned
-   * this child. Carried for diagnostic / cascade-cancel purposes; not
-   * required for the rendering path. Null for non-delegation
-   * connections.
+   * For those entries: the connection whose conversation answers for them (a
+   * viewer of a single connection names that one itself). Null otherwise.
    */
   parentConnectionId: string | null
   /**
@@ -275,17 +266,17 @@ export interface ConnectionState {
    */
   backgroundTasks: readonly BackgroundOutstandingTask[]
   /**
-   * Child connection ids of the codeg delegations (`delegate_to_agent`) this
-   * connection still has running, mirrored from the backend's
-   * `delegated_children`: added and dropped by `delegation_child_running`,
-   * recovered from the snapshot by a client that attaches mid-delegation.
-   * Every delegation, including one with no card (its parent tool call could
-   * not be identified, so `delegation_started` never names it). A busy signal
-   * like `backgroundOutstanding`: an async delegation outlives the turn that
-   * started it, and the backend cancels every sub-agent a parent has in flight
-   * when the parent goes.
+   * The agents this connection's conversation started that have work left, or
+   * a word for it on the way, mirrored whole from `agents_at_work` and the
+   * snapshot. A busy signal like `backgroundOutstanding`: they outlive the
+   * turn that started them.
    */
-  delegatedChildren: string[]
+  agentsAtWork: AgentAtWork[]
+  /** A message from one of them, or about one, is on its way here. */
+  agentsMail: boolean
+  /** The user hasn't answered a question asked here, and the answer goes out
+   *  as a message. */
+  agentsAsks: boolean
   /**
    * Whether a turn has run on this connection: it has been `prompting` at
    * least once, or the snapshot it was hydrated from says one has (it is

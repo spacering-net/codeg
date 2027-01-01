@@ -288,7 +288,7 @@ export function ConversationShell({
           while the messages scroll under it. The dock below is for things that
           come and go with the turn or the connection
           (`ComposerStatusStrips`). Work running past a turn — background
-          tasks, sub-agents, delegations — is the transcript's live activity
+          tasks, sub-agents, agents it started — is the transcript's live activity
           row's "N running" (`MessageListView`'s `liveRuns`). */}
       {remoteControl && (
         <RemoteControlStrip

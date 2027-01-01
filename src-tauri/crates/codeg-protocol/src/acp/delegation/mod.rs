@@ -1,8 +1,8 @@
-//! The delegation wire shared by the codeg-mcp companion and the app's
-//! broker: the frames and messages ([`transport`]), the request and outcome
-//! types ([`types`]), the roster lines ([`assistants`]), and how a host's
-//! name for one of codeg-mcp's tools is recognized ([`is_codeg_mcp_tool`]).
-//! The broker, listener and spawner are the app's `acp::delegation`.
+//! The wire shared by the codeg-mcp companion and the app: the frames and
+//! messages ([`transport`]), what an agent may name to be started ([`types`]),
+//! the roster lines ([`assistants`]), and how a host's name for one of
+//! codeg-mcp's tools is recognized ([`is_codeg_mcp_tool`]). The app's end is
+//! `acp::delegation::listener`.
 
 pub mod assistants;
 pub mod transport;

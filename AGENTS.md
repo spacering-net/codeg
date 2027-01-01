@@ -71,7 +71,7 @@ INSTA_UPDATE=auto cargo test --features test-utils                     # 根包�
 - **底层库**（`crates/`）：`codeg-base`（paths、process、logging）、`codeg-protocol`（跨进程消息类型）、`codeg-db-schema`（entities、migration）、`codeg-history`（parsers、消息与会话模型）、`codeg-macros`、`codeg-extension`（扩展的契约：清单与校验、宿主 API 方法表、进程协议、钩子与运行时的 trait、撤销闸门；`test-utils` 下的替身 `codeg_extension::testing`）。不依赖其它层和 tauri/wry/axum；sea-orm 仅限 `codeg-db-schema`、`codeg-history`。
 - **中间层**（`crates/`）：`codeg-core` → `codeg-acp` → `codeg-work` / `codeg-harness`（互不依赖）→ `codeg-personal-agent`。
 - **根包 `codeg`**（lib 名 `codeg_lib`）：桌面二进制 `codeg`（默认 feature）；服务器二进制 `codeg-server`（`--no-default-features --features server-bin`，不含 tauri）。
-- **`apps/`**：`codeg-mcp`（注入 agent 的 MCP 服务，提供子智能体委托）、`codeg-cli`、`codeg-computer-helper`。不依赖根包，由 `pnpm tauri:prepare-sidecars` 构建为 sidecar。`codeg-speech`（本机语音识别引擎，只依赖 `codeg-protocol`）默认构建是测试用的假引擎；真引擎用 `pnpm tauri:prepare-sidecars --speech` 编译（需要 cmake），发布由 `.github/workflows/speech.yml` 产出。
+- **`apps/`**：`codeg-mcp`（注入 agent 的 MCP 服务，提供智能体协作、向用户提问等工具）、`codeg-cli`、`codeg-computer-helper`。不依赖根包，由 `pnpm tauri:prepare-sidecars` 构建为 sidecar。`codeg-speech`（本机语音识别引擎，只依赖 `codeg-protocol`）默认构建是测试用的假引擎；真引擎用 `pnpm tauri:prepare-sidecars --speech` 编译（需要 cmake），发布由 `.github/workflows/speech.yml` 产出。
 - **移动端 App**：`apps/codeg-mobile`（Tauri 2，iOS / Android，单独版本号）只是一层壳，界面是各台电脑自己的 `/mobile` 页，经本机回环代理打开；代理、电脑列表、直连与中继配对在 `crates/codeg-mobile-core`，中继协议的设备端（隧道）在 `crates/codeg-relay-client`（都不依赖 tauri，进 CI 的 crates 格）。启动器页从 `relay-shell/src/native/` 构建到 `apps/codeg-mobile/launcher/`（入库，`pnpm relay:shell` 生成）。在 iOS / Android 上跑：`pnpm mobile:ios:dev`、`pnpm mobile:android:dev`。
 
 约定：
@@ -100,7 +100,7 @@ INSTA_UPDATE=auto cargo test --features test-utils                     # 根包�
 - **`commands/`** — 业务逻辑，`_core` 函数供两种模式共用，`#[tauri::command]` 函数仅桌面模式
 - **`web/`** — Axum HTTP API + WebSocket + 静态文件服务 + 认证中间件
 - **`driver/`、`drivers/`** — 智能体连接的公共运行时，以及 Claude Code、Codex、Pi、OpenCode、ZCode 的原生驱动（见下文「智能体连接」）
-- **`acp/`** — 走 Agent Client Protocol 的其他智能体（含自定义智能体），以及所有智能体共用的连接管理（`acp/manager.rs`）、委派、会话状态
+- **`acp/`** — 走 Agent Client Protocol 的其他智能体（含自定义智能体），以及所有智能体共用的连接管理（`acp/manager.rs`）、智能体之间的协作（`acp/collab/`，见下文）、会话状态
 - **`db/`** — SeaORM + SQLite（entities 与 migration 在 `crates/codeg-db-schema`）
 - **会话搜索**（⌘K、⌘F、手机搜索页、助手的历史搜索）— 正文存在 `conversation_search_doc`，所有写入只在 `codeg-core` 的 `conversation_search_service.rs`；读会话和定位在 `codeg-acp/src/conversation_search/`。CLI 会清理自己的会话文件，**这份正文可能是唯一副本**：不能先清空再重建，拿不准就留着。取正文的规则变了就升 `READER_VERSION`；把底层会话交给另一行会话时要调 `move_text`；取法与界面折叠后看得见的一致，两边共用 `codeg-protocol/tests/fixtures/conversation-search` 的样例
 
@@ -114,6 +114,14 @@ INSTA_UPDATE=auto cargo test --features test-utils                     # 根包�
 - **CLI 协议里没有的斜杠命令由驱动应答**（`drivers/{codex,pi,opencode}/commands.rs`，Claude Code 的 `drivers/claude/{mcp,plugin,status}_command.rs`）：回复是本回合的一条消息，派发结果为 `Handled`；其余 `/词` 原样交给 CLI。
 - **消息送没送到有记录**：客户端发出的每条消息和引导都带自己的 id，都经 `acp/send_requests.rs`；交给智能体之前先在 `sent_prompt` 记一行，回执和回合的结果来确认它，或在确实没送到时撤掉。同一个 id 再问，得到的是它的下落，不会再发一次。
 - **测试进程不注册原生驱动**：默认全部走 ACP 路径，要测驱动时显式传入（`driver::fake`，录制的协议帧在 `codeg-acp/tests/recordings`）。
+
+**智能体之间的协作（`acp/collab/`，模块分工和必须成立的几条见 `mod.rs` 顶部）。** 智能体用 codeg-mcp 的 `start_agent`、`tell_agent`、`list_agents`、`stop_agent` 派出别的智能体、和它们说话。派出的是一条有名字的普通会话，做完不销毁；它最后的回复是报告，作为一条新消息送回，没有轮询。旧的五个委派工具只在历史解析和旧卡片里还认得：
+
+- **以数据库为准，四张表**：`collab_session`（会话在哪棵树、叫什么）、`collab_run`（一轮：从交代到报告）、`collab_message`（智能体之间的每条消息）、`pending_question`（没答的提问，工具调用返回后还在）。只由 `codeg-core` 的 `collab_service.rs`、`pending_question_service.rs` 写；先写库，再动连接。
+- **一棵树一个进程负责**：桌面和服务器可能共用一个数据库，谁负责由 `codeg-core/src/runtimes.rs` 的文件锁判断；别的进程只写库，负责的那个每 2 秒看一次。
+- **投递**：每次送出有编号（`cd-…`），先领取再送，编号写在正文后的操作帧里，历史靠它认出这不是用户说的话。说不准送没送到时，派活和消息不重发，报告、通知和用户的回答再送一次。
+- **还有没有事没完**：`AcpEvent::AgentsAtWork` 是状态不是增量，已接进连接的 `background_work()` 和释放判断；看板、自动化、`codeg-cli run` 这类要结算的地方问 `Collab::is_through`。
+- **断开不等于停工**：`ConnectionManager::disconnect` 连下级一起停，`let_go` 只放开连接，`cancel` 只停这个回合，`stop_work` 停整项工作。
 
 **智能体的固定资料**（协议、最低与推荐版本、主目录变量、账号方式、登录方式、能力、设置分区）在 `codeg-core/src/agents/catalog/data/*.json`，读这里，不要新写按 `AgentType` 的 `match`。
 

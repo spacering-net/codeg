@@ -17,12 +17,20 @@ import type { DelegationCardSource } from "@/hooks/use-delegation-card-model"
 import type { AgentInstanceId } from "@/lib/agent-contract"
 import type { AgentType } from "@/lib/types"
 
-/** A sub-agent delegated with `delegate_to_agent`, viewed through its child
- *  conversation. Carries the card's raw SOURCE rather than the resolved ids —
+/** A sub-agent delegated with `delegate_to_agent` (conversations from before
+ *  `start_agent`), viewed through its child conversation. Carries the card's raw SOURCE rather than the resolved ids —
  *  see `DelegationViewer` in the provider module. */
 export interface DelegationRequest {
   kind: "delegation"
   source: DelegationCardSource
+}
+
+/** An agent another one started, viewed through its conversation. Who it is
+ *  and where it is open the viewer reads off the tree, which goes on changing
+ *  once the row that asked for it has scrolled away. */
+export interface CollabRequest {
+  kind: "collab"
+  conversationId: number
 }
 
 /** A sub-agent that ran as a standalone session of its own (grok
@@ -87,6 +95,7 @@ export interface BrowserRequest {
 }
 
 export type SessionViewerRequest =
+  | CollabRequest
   | DelegationRequest
   | AgentSessionRequest
   | FileRequest

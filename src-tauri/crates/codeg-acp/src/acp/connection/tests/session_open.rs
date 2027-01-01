@@ -252,7 +252,7 @@ async fn keeps_the_original_session(starting: serde_json::Value, says: &str) {
 fn openclaw_session_requests_carry_no_mcp_servers() {
     let cwd = std::path::PathBuf::from("/tmp/codeg");
 
-    let new_req = build_new_session_request(&cwd, Vec::new());
+    let new_req = build_new_session_request(AgentType::OpenClaw, &cwd, Vec::new());
     assert!(
         new_req.mcp_servers.is_empty(),
         "OpenClaw session/new must carry no MCP servers"
@@ -265,6 +265,7 @@ fn openclaw_session_requests_carry_no_mcp_servers() {
     );
 
     let load_req = build_load_session_request(
+        AgentType::OpenClaw,
         SessionId::new("openclaw-session".to_string()),
         &cwd,
         Vec::new(),
@@ -293,6 +294,7 @@ fn openclaw_session_requests_carry_no_mcp_servers() {
 fn openclaw_resume_request_carries_no_mcp_servers() {
     let cwd = std::path::PathBuf::from("/tmp/codeg");
     let req = build_resume_session_request(
+        AgentType::OpenClaw,
         SessionId::new("openclaw-session".to_string()),
         &cwd,
         Vec::new(),
@@ -322,7 +324,7 @@ fn openclaw_resume_request_carries_no_mcp_servers() {
 #[test]
 fn untyped_new_session_carries_the_typed_request_payload() {
     let cwd = std::path::PathBuf::from("/tmp/codeg");
-    let req = build_new_session_request(&cwd, Vec::new());
+    let req = build_new_session_request(AgentType::OpenClaw, &cwd, Vec::new());
     let expected = serde_json::to_value(&req).unwrap();
 
     let untyped = UntypedMessage::new(AGENT_METHOD_NAMES.session_new, req).expect("builds");

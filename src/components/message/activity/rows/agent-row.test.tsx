@@ -9,10 +9,6 @@ import {
 } from "@/contexts/acp-connections-context"
 import { EMPTY_ATTENTION_INDEX } from "@/lib/conversation-attention"
 import {
-  StaticDelegationProvider,
-  type DelegationContextValue,
-} from "@/contexts/delegation-context"
-import {
   adaptTimelineTurn,
   type AdaptedContentPart,
 } from "@/lib/adapters/ai-elements-adapter"
@@ -49,20 +45,12 @@ const STORE: ConnectionStoreApi = {
   getAttention: () => EMPTY_ATTENTION_INDEX,
   subscribeAttention: () => () => {},
 }
-const DELEGATION: DelegationContextValue = {
-  findByParentToolUseId: () => undefined,
-  findByChildConversationId: () => undefined,
-  findByTaskId: () => undefined,
-  bindingsForParent: () => [],
-}
 
 function renderRow(part: ToolCallPart) {
   return render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
       <StaticConnectionStoreProvider store={STORE}>
-        <StaticDelegationProvider value={DELEGATION}>
-          <ContentPartsRenderer parts={[part]} role="assistant" />
-        </StaticDelegationProvider>
+        <ContentPartsRenderer parts={[part]} role="assistant" />
       </StaticConnectionStoreProvider>
     </NextIntlClientProvider>
   )
@@ -101,15 +89,13 @@ function renderThread(
   return render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
       <StaticConnectionStoreProvider store={STORE}>
-        <StaticDelegationProvider value={DELEGATION}>
-          <TurnAgentProvider
-            value={{ agentType, conversationId: null, accountOf }}
-          >
-            <RunningBackgroundAgentsProvider value={running}>
-              <ContentPartsRenderer parts={[part]} role="assistant" />
-            </RunningBackgroundAgentsProvider>
-          </TurnAgentProvider>
-        </StaticDelegationProvider>
+        <TurnAgentProvider
+          value={{ agentType, conversationId: null, accountOf }}
+        >
+          <RunningBackgroundAgentsProvider value={running}>
+            <ContentPartsRenderer parts={[part]} role="assistant" />
+          </RunningBackgroundAgentsProvider>
+        </TurnAgentProvider>
       </StaticConnectionStoreProvider>
     </NextIntlClientProvider>
   )
@@ -832,21 +818,19 @@ describe("sub-agent row: its own steps", () => {
     view.rerender(
       <NextIntlClientProvider locale="en" messages={enMessages}>
         <StaticConnectionStoreProvider store={STORE}>
-          <StaticDelegationProvider value={DELEGATION}>
-            <ContentPartsRenderer
-              parts={[
-                agent(
-                  JSON.stringify({
-                    subagent_type: "Explore",
-                    description: "scan",
-                  }),
-                  "output-available",
-                  { agentTranscript: steps, output: "three matches" }
-                ),
-              ]}
-              role="assistant"
-            />
-          </StaticDelegationProvider>
+          <ContentPartsRenderer
+            parts={[
+              agent(
+                JSON.stringify({
+                  subagent_type: "Explore",
+                  description: "scan",
+                }),
+                "output-available",
+                { agentTranscript: steps, output: "three matches" }
+              ),
+            ]}
+            role="assistant"
+          />
         </StaticConnectionStoreProvider>
       </NextIntlClientProvider>
     )

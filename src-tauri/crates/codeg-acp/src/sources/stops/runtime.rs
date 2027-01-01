@@ -55,6 +55,10 @@ pub(crate) trait StopRuntime: Send + Sync {
     /// waited for.
     async fn is_here(&self, conversation_id: i32, connection_id: &str) -> bool;
 
+    /// Whether the conversation is this process's to go on with: not when
+    /// another one, sharing the database, runs its agents (`acp::collab`).
+    async fn takes_on(&self, conversation_id: i32) -> bool;
+
     /// The connection that hosts the conversation now.
     async fn live(&self, conversation_id: i32) -> Option<LiveConversation>;
 

@@ -33,6 +33,7 @@ pub use version::Version;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use codeg_protocol::agent::{
     AccountMode, ApprovalEnforcement, ContextUsageSupport, ForkSupport, KeyForm, LimitKind,
@@ -173,6 +174,15 @@ pub struct AgentRecord {
     pub login: Option<LoginCommand>,
     /// Upper bounds: effective = static ∩ negotiated, never below what a session can negotiate.
     pub static_caps: SessionCapabilities,
+    /// How long the agent waits for a call of one of codeg-mcp's tools, set up
+    /// as Codeg sets it up; `None`: nobody knows.
+    #[serde(default)]
+    pub tool_call_limit: Option<ToolCallLimit>,
+    /// In every mode it has a tool of its own to ask the user with, and Codeg
+    /// shows what it asks. An agent that asks only while it plans (Codex) has
+    /// none.
+    #[serde(default)]
+    pub own_question_tool: bool,
     /// The settings page's sections for this kind, in page order (§8.5).
     pub settings_sections: Vec<SettingsSection>,
     /// The row's place among the onboarding's featured agents (§8A).
@@ -233,6 +243,18 @@ pub struct AgentRecord {
     /// `limit_patterns`, compiled, in the same order.
     #[serde(skip)]
     limit_matchers: Vec<Regex>,
+}
+
+/// The longest one tool call may take.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolCallLimit {
+    /// In seconds, with the progress codeg-mcp reports while a call waits, for
+    /// an agent whose clock that sets back.
+    pub secs: u64,
+    /// The first version it holds for; `None`: all Codeg runs.
+    #[serde(default)]
+    pub since: Option<String>,
 }
 
 /// How Codeg talks to the agent.
@@ -593,6 +615,34 @@ pub fn own_key(agent_type: AgentType) -> Option<&'static KeyForm> {
 /// record.
 pub fn static_caps(agent_type: AgentType) -> SessionCapabilities {
     record(agent_type).map_or(GENERIC_ACP_CAPS, |record| record.static_caps)
+}
+
+/// The limit of an agent nobody knows the limit of: the shortest there is.
+const UNKNOWN_CALL_LIMIT: Duration = Duration::from_secs(30);
+
+/// What is left of a call's limit for its answer to arrive in.
+const CALL_LIMIT_MARGIN: Duration = Duration::from_secs(5);
+
+/// How long a tool of codeg-mcp may keep `agent_type` waiting: its limit, less
+/// the time the answer takes. `version`: what the running agent says it is, if
+/// it does.
+pub fn tool_call_wait(agent_type: AgentType, version: Option<&str>) -> Duration {
+    let limit = record(agent_type).and_then(|record| record.tool_call_limit.as_ref());
+    let limit = limit.filter(|limit| match &limit.since {
+        None => true,
+        Some(since) => {
+            let version = version.and_then(Version::parse);
+            version.is_some_and(|version| Some(version) >= Version::parse(since))
+        }
+    });
+    let limit = limit.map_or(UNKNOWN_CALL_LIMIT, |limit| Duration::from_secs(limit.secs));
+    limit.saturating_sub(CALL_LIMIT_MARGIN)
+}
+
+/// Whether `agent_type` asks the user with a tool of its own
+/// ([`AgentRecord::own_question_tool`]).
+pub fn asks_by_itself(agent_type: AgentType) -> bool {
+    record(agent_type).is_some_and(|record| record.own_question_tool)
 }
 
 /// The onboarding's featured agents, in their fixed order (§8A).

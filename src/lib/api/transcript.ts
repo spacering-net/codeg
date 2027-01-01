@@ -3,6 +3,7 @@
 // calls go here, not in `@/lib/api`; contract types come from
 // `@/lib/agent-contract`.
 import {
+  type AgentRequest,
   type EventEnvelope,
   type ItemId,
   type OlderCursor,
@@ -14,6 +15,7 @@ import {
   type TranscriptPage,
   type TranscriptSnapshot,
   parseEventEnvelope,
+  parseRequest,
   parseTranscriptItems,
   parseTranscriptPage,
   parseTranscriptSnapshot,
@@ -119,7 +121,8 @@ export async function getTranscriptItems(
 
 /**
  * Answer the open request `requestId` as the user. `already_resolved`:
- * another answer won; `gone`: the request went away first.
+ * another answer won; `gone`: the request went away first. A question the
+ * backend keeps (`isKeptQuestion`) goes by its id alone.
  */
 export async function respondToRequest(
   connectionId: string,
@@ -131,6 +134,22 @@ export async function respondToRequest(
     requestId,
     answer,
   })
+}
+
+/**
+ * The questions `conversationId` asked with Codeg's own tool that the user
+ * hasn't answered, the oldest first: also while it has no connection.
+ */
+export async function listPendingQuestions(
+  conversationId: number
+): Promise<AgentRequest[]> {
+  const value = await getTransport().call<unknown>("list_pending_questions", {
+    conversationId,
+  })
+  if (!Array.isArray(value)) return []
+  return value
+    .map(parseRequest)
+    .filter((request): request is AgentRequest => request !== null)
 }
 
 /**

@@ -63,10 +63,7 @@ export function usePersonalAgentAttachment(
     attachDelegationChild({
       connectionId,
       parentConnectionId: connectionId,
-      parentToolUseId: `personal-agent-${connectionId}`,
       agentType,
-      // The page opens onto whatever the session is doing now.
-      hydrate: true,
     })
     return () => detachDelegationChild(connectionId)
   }, [connectionId, agentType, attachDelegationChild, detachDelegationChild])

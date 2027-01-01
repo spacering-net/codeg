@@ -78,7 +78,6 @@ async fn send_prompt_linked_preserves_history_when_the_session_was_re_minted() {
         }],
         Some(folder_id),
         Some(existing.id),
-        None,
     )
     .await
     .expect("the prompt itself must still go through");
@@ -156,7 +155,6 @@ async fn send_prompt_linked_drops_the_row_it_minted_when_the_bind_is_refused() {
             vec![PromptInputBlock::Text { text: "hi".into() }],
             Some(folder_id),
             // No conversation_id — Branch B.
-            None,
             None,
         )
         .await

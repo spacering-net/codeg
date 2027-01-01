@@ -1,0 +1,8 @@
+{
+  "seq": 13,
+  "connection_id": "conn-1",
+  "type": "request.resolved",
+  "request_id": "jsonrpc:42",
+  "answer": { "type": "decline" },
+  "origin": { "type": "unattended" }
+}

@@ -15,6 +15,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
 import type { Item } from "@/lib/agent-contract"
+import type { CollabTree } from "@/lib/collab"
+import {
+  collabAgentFixture,
+  collabTreeFixture,
+} from "@/lib/collab-test-fixtures"
 import type { AsyncTaskRecord } from "@/lib/types"
 import { resetConversationRuntimeStore } from "@/stores/conversation-runtime-store"
 import {
@@ -29,6 +34,14 @@ import {
 import type { ThreadRenderItem } from "./message-list-view"
 import type { TurnAgent } from "./turn-agent-context"
 
+const collab = vi.hoisted(() => ({ tree: null as CollabTree | null }))
+vi.mock("@/hooks/use-collab-tree", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/use-collab-tree")>()),
+  useCollabSelect: <T,>(
+    _conversationId: number | null,
+    select: (tree: CollabTree | null) => T
+  ): T => select(collab.tree),
+}))
 const { rendered } = vi.hoisted(() => ({
   rendered: {
     rows: [] as { key: string; item: ThreadRenderItem }[],
@@ -148,10 +161,8 @@ function seed(opts: { empty?: boolean; reply?: Item[] } = {}): void {
 }
 
 const NO_RUNS: LiveRunsSource = {
-  connectionId: "conn-1",
   asyncTasks: [],
   backgroundTasks: [],
-  delegatedChildren: [],
 }
 
 const SHELL: AsyncTaskRecord = {
@@ -194,6 +205,7 @@ beforeEach(() => {
   resetConversationRuntimeStore()
   rendered.rows = []
   rendered.thread = null
+  collab.tree = null
 })
 
 afterEach(() => {
@@ -266,14 +278,19 @@ describe("MessageListView: the live activity row", () => {
     expect(document.querySelector(".slide-slot")).toBeNull()
   })
 
-  it("comes up for work running past any turn — a delegation, say — with no turn at all", () => {
+  it("comes up for work running past any turn — an agent it started, say — with no turn at all", () => {
+    collab.tree = collabTreeFixture([
+      collabAgentFixture({ parent_id: CID }),
+      // Another agent's, and one that is done.
+      collabAgentFixture({ conversation_id: 8, parent_id: 7 }),
+      collabAgentFixture({
+        conversation_id: 9,
+        parent_id: CID,
+        status: "completed",
+      }),
+    ])
     seed()
-    render(
-      view({
-        connStatus: "connected",
-        liveRuns: { ...NO_RUNS, delegatedChildren: ["child-1"] },
-      })
-    )
+    render(view({ connStatus: "connected", liveRuns: NO_RUNS }))
     expect(chip(1)).not.toBeNull()
     expect(timer()).toBeNull()
   })

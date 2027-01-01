@@ -50,7 +50,9 @@ use tokio::task::JoinHandle;
 use crate::acp::connection::{
     json_value_to_text, serialize_tool_call_content, synthesize_edit_input_from_diffs,
 };
+use crate::acp::feedback::FeedbackItem;
 use crate::acp::items::ItemMapper;
+use crate::acp::kept_questions::open_request;
 use crate::acp::manager::session_capabilities;
 use crate::acp::plan_approval::{PlanApprovalAnswer, PlanApprovalDecision};
 use crate::acp::question::QuestionOutcome;
@@ -59,6 +61,7 @@ use crate::acp::types::{
     AcpEvent, AnswerResolution, ConnectionStatus, EventEnvelope, PermissionOptionInfo,
     PlanPermission, TurnCompletionOrigin, UserMessageBlock,
 };
+use crate::db::service::pending_question_service;
 use crate::driver::broker::{AnswerRoute, Delivery};
 use crate::driver::shell::{
     contract_origin, contract_permission_origin, HistoryArrival, HistoryAt, HistorySource,
@@ -410,6 +413,18 @@ impl Mirror {
         }
     }
 
+    /// `text`, a message of `acp::collab`'s, went into the running turn as
+    /// `delivery_id`. No event tells of it: it is no note of the user's.
+    pub(crate) fn delivered(&self, delivery_id: &str, text: String) {
+        self.publish();
+        let mut script = lock(&self.script);
+        let turn = self.publisher.turns.current();
+        let now = Utc::now();
+        let item = FeedbackItem::new_native(delivery_id.to_owned(), text, now, None, true);
+        let said = AcpEvent::FeedbackSubmitted { item };
+        self.map(&mut script, &said, turn.as_ref().map(|turn| &turn.turn_id), now);
+    }
+
     /// Whether anything came of the running, or last, attempt's prompt.
     pub(crate) fn worked(&self) -> bool {
         self.publish();
@@ -496,6 +511,13 @@ impl Mirror {
         payload: RequestPayload,
     ) {
         self.note_work(script);
+        if let (true, RequestPayload::Question { questions }) =
+            (pending_question_service::is_kept(id), &payload)
+        {
+            let request = open_request(id, questions.clone());
+            self.publisher.requests.open(self.publisher.fence, request);
+            return;
+        }
         let request = Request {
             request_id: RequestId::new(id),
             turn_id: turn_id.cloned(),
@@ -749,7 +771,7 @@ fn origin_of(resolution: Option<&AnswerResolution>) -> Option<AnswerOrigin> {
 /// `outcome` as the answers to `questions`: the record names a question by
 /// its words, in the order they were asked, and leaves out one that wasn't
 /// answered.
-fn replies(questions: &[QuestionSpec], outcome: QuestionOutcome) -> RequestAnswer {
+pub(crate) fn replies(questions: &[QuestionSpec], outcome: QuestionOutcome) -> RequestAnswer {
     if outcome.declined {
         return RequestAnswer::Decline { feedback: None };
     }

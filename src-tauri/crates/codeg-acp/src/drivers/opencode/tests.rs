@@ -1964,6 +1964,24 @@ async fn an_answer_to_a_request_nobody_waits_for_is_refused() {
     assert!(matches!(late, Err(DriverError::Closed)));
 }
 
+/// Nobody answered in time. Without a word the rejection would end the turn.
+#[tokio::test(start_paused = true)]
+async fn a_permission_refused_once_is_rejected_with_a_note() {
+    let play = Play::opened().await;
+    let asked = json!({
+        "id": "per_1", "sessionID": "ses_a", "action": "bash", "resources": ["make"],
+    });
+    play.says("permission.asked", asked);
+    play.read().await;
+    let id = RequestId::new("per_1");
+    let refused = play.driver.refuse_once(FENCE, &id, "Nobody was there.").await;
+    refused.unwrap();
+    let replies = play.api().calls_of("reply_permission");
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0]["reply"], "reject");
+    assert_eq!(replies[0]["message"], "Nobody was there.");
+}
+
 /// OpenCode runs an automation of any session in one of its servers.
 #[tokio::test(start_paused = true)]
 async fn what_another_conversation_asks_here_is_declined_and_told_of_once() {

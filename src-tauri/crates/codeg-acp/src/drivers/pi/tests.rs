@@ -2578,6 +2578,15 @@ async fn each_extension_dialog_is_a_request_answered_in_pi_s_frame() {
     // One answer per dialog.
     let again = answer_dialog(&rig, "sel", reply("red")).await;
     assert!(matches!(again, Err(DriverError::UnknownRequest(_))), "{again:?}");
+
+    // Nobody answers this one in time.
+    pi.send(&dialog("cn2", "confirm", json!({"title": "Go on?"})));
+    rig.host.until_opened("cn2").await;
+    let id = RequestId::new("cn2");
+    let refused = rig.driver.refuse_once(FENCE, &id, "Nobody was there.").await;
+    refused.unwrap();
+    let refusal = json!({"type": "extension_ui_response", "id": "cn2", "cancelled": true});
+    until_written(&pi, &refusal).await;
     rig.close().await;
 }
 

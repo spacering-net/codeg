@@ -58,6 +58,7 @@ use crate::acp::connection::{
     turn_failure_error_event, CONTEXT_COMPACTION_TITLE, PARENT_TOOL_CALL_META_KEY,
 };
 use crate::acp::emit::{emit_with_state, emit_with_state_built};
+use crate::acp::ext_permission::answered_label;
 use crate::acp::feedback::NativeSteering;
 use crate::acp::question::redacted_outcome;
 use crate::acp::session_state::{SessionState, Transcript};
@@ -67,6 +68,7 @@ use crate::acp::types::{
     PlanEntryInfo, RemoteControlInfo, SessionFailureRecord, SessionNotice, ToolApprovalInfo,
     ToolCallImageInfo, TurnCompletionOrigin,
 };
+use crate::db::service::pending_question_service;
 use crate::models::agent::AgentType;
 use crate::web::event_bridge::EventEmitter;
 
@@ -89,6 +91,9 @@ enum Fed {
     /// Until when the agent's process has to stay for a job the session
     /// scheduled.
     WaitsUntil(Option<DateTime<Utc>>),
+    /// The approval that opens next under this id is answered already: nobody
+    /// was asked.
+    Unasked(RequestId),
     /// The agent went by itself: the turn that ends now never got its end.
     Exited,
     /// Everything before it is told.
@@ -111,6 +116,9 @@ impl Feed {
                     Fed::Event(event) => teller.on_event(&event).await,
                     Fed::Goal(runs) => teller.state.write().await.goal_active = runs,
                     Fed::WaitsUntil(until) => teller.state.write().await.waits_until = until,
+                    Fed::Unasked(request_id) => {
+                        teller.unasked.insert(request_id);
+                    }
                     Fed::Exited => teller.exited = true,
                     Fed::Settled(done) => {
                         let _ = done.send(());
@@ -134,6 +142,11 @@ impl Feed {
     /// See [`Fed::WaitsUntil`].
     pub(super) fn waits_until(&self, until: Option<DateTime<Utc>>) {
         let _ = self.tx.send(Fed::WaitsUntil(until));
+    }
+
+    /// See [`Fed::Unasked`].
+    pub(super) fn unasked(&self, request_id: RequestId) {
+        let _ = self.tx.send(Fed::Unasked(request_id));
     }
 
     /// See [`Fed::Exited`].
@@ -217,6 +230,10 @@ struct Teller {
     errors: Vec<Failure>,
     /// The approvals waiting for an answer; the first one is showing.
     approvals: VecDeque<Request>,
+    /// The approvals that were answered before anyone was asked
+    /// ([`Fed::Unasked`]): nobody is told that they wait.
+    unasked: HashSet<RequestId>,
+    answered: Vec<Request>,
     /// The questions waiting for an answer; the last one is showing.
     questions: Vec<Request>,
     /// The agent's name for the session, until the conversation can take it.
@@ -240,6 +257,8 @@ impl Teller {
             last: None,
             errors: Vec::new(),
             approvals: VecDeque::new(),
+            unasked: HashSet::new(),
+            answered: Vec::new(),
             questions: Vec::new(),
             title: None,
             exited: false,
@@ -717,7 +736,7 @@ impl Teller {
                 }
                 vec![notice("error", failure.message.clone(), None)]
             }
-            // The user's own words; a delegation, which its broker tells; and
+            // The user's own words; a delegation of older history; and
             // what no reader inside Codeg has a use for.
             _ => Vec::new(),
         }
@@ -852,7 +871,9 @@ impl Teller {
     // ── Requests ────────────────────────────────────────────────────────
 
     async fn on_request(&mut self, request: &Request) {
-        if matches!(request.payload, RequestPayload::Approval { .. }) {
+        if self.unasked.remove(&request.request_id) {
+            self.answered.push(request.clone());
+        } else if matches!(request.payload, RequestPayload::Approval { .. }) {
             self.approvals.push_back(request.clone());
             let event = match self.approvals.len() {
                 1 => self.approval_event(),
@@ -878,14 +899,39 @@ impl Teller {
                 Some((answer, origin)) => question_resolution(&request, answer, origin),
                 None => AnswerResolution::withdrawn(),
             };
-            self.tell(AcpEvent::QuestionResolved {
+            let resolved = AcpEvent::QuestionResolved {
                 question_id: request_id.to_string(),
                 resolution: Some(resolution),
-            })
-            .await;
+            };
+            // One Codeg keeps outlives its card, which went with the session:
+            // `acp::kept_questions` tells when it is settled itself.
+            if answered.is_none() && pending_question_service::is_kept(request_id.as_str()) {
+                self.state.write().await.apply_event(&resolved);
+            } else {
+                self.tell(resolved).await;
+            }
             // The one before it shows again. It was told when it opened.
             if let Some(event) = self.question_event() {
                 self.state.write().await.apply_event(&event);
+            }
+            return;
+        }
+        let picked = answered.and_then(|(answer, _)| match answer {
+            RequestAnswer::Option { option_id, .. } => Some(option_id.clone()),
+            _ => None,
+        });
+        let origin = answered.and_then(|(_, origin)| permission_origin(origin));
+        if let Some(at) = position(&self.answered, request_id) {
+            let request = self.answered.remove(at);
+            // As on ACP, for whoever heard that it was being decided.
+            self.tell(AcpEvent::PermissionResolved {
+                request_id: request_id.to_string(),
+                option_id: picked,
+                origin,
+            })
+            .await;
+            if let Some(approval) = self.tool_approval(&request, answered) {
+                self.tell(AcpEvent::ToolApproval { approval }).await;
             }
             return;
         }
@@ -903,20 +949,15 @@ impl Teller {
             let next = self.approval_event();
             self.tell_all(next.into_iter().collect()).await;
         }
-        let picked = answered.and_then(|(answer, _)| match answer {
-            RequestAnswer::Option { option_id, .. } => Some(option_id.clone()),
-            _ => None,
-        });
-        let origin = answered.and_then(|(_, origin)| permission_origin(origin));
         if at == 0 {
             self.tell(AcpEvent::PermissionResolved {
                 request_id: request_id.to_string(),
-                option_id: picked.clone(),
-                origin: origin.clone(),
+                option_id: picked,
+                origin,
             })
             .await;
         }
-        if let Some(approval) = self.tool_approval(&request, picked, origin.as_ref()) {
+        if let Some(approval) = self.tool_approval(&request, answered) {
             self.tell(AcpEvent::ToolApproval { approval }).await;
         }
     }
@@ -962,20 +1003,37 @@ impl Teller {
     fn tool_approval(
         &mut self,
         request: &Request,
-        picked: Option<String>,
-        origin: Option<&PermissionAnswerOrigin>,
+        answered: Option<(&RequestAnswer, Option<&AnswerOrigin>)>,
     ) -> Option<ToolApprovalInfo> {
         let RequestPayload::Approval { options, .. } = &request.payload else {
             return None;
         };
-        let picked = picked?;
-        let option = options.iter().find(|option| option.option_id == picked)?;
+        let (answer, origin) = answered?;
+        let origin = permission_origin(origin)?;
+        let picked = match answer {
+            RequestAnswer::Option { option_id, .. } => {
+                Some(options.iter().find(|option| option.option_id == *option_id)?)
+            }
+            _ if origin == PermissionAnswerOrigin::Unattended => None,
+            _ => return None,
+        };
+        let tool_call_id = call_id(&self.items, &mut self.calls, request.item_id.as_ref()?);
+        let Some(option) = picked else {
+            return Some(ToolApprovalInfo::unattended(tool_call_id));
+        };
         let shown = permission_option(option);
+        let option_name = match (&origin, answer) {
+            (
+                PermissionAnswerOrigin::Extension { instance },
+                RequestAnswer::Option { feedback, .. },
+            ) => answered_label(&shown.name, instance, feedback.as_deref()),
+            _ => shown.name,
+        };
         Some(ToolApprovalInfo {
-            tool_call_id: call_id(&self.items, &mut self.calls, request.item_id.as_ref()?),
+            tool_call_id,
             option_kind: shown.kind,
-            option_name: shown.name,
-            origin: origin?.kind().to_owned(),
+            option_name,
+            origin: origin.kind().to_owned(),
             decided_at: Utc::now(),
         })
     }
@@ -1384,6 +1442,17 @@ fn failure_record(turn_id: &TurnId, failure: &Failure, agent: AgentType) -> Sess
         echoed_in_reply: true,
         echoed_text: None,
     }
+}
+
+/// The call `request` is about, which is `item`, as [`approval_call`] says it.
+pub(super) fn asked_call(request: &Request, item: Option<&Item>) -> Value {
+    let native = item.and_then(|item| match &item.body {
+        ItemBody::ToolCall(call) => native_call_id(call),
+        _ => None,
+    });
+    let named = native.or(request.item_id.as_ref().map(ItemId::as_str));
+    let id = named.unwrap_or(request.request_id.as_str());
+    approval_call(&request.payload, item, id.to_owned())
 }
 
 /// The call an approval is about, as an ACP permission request names it.

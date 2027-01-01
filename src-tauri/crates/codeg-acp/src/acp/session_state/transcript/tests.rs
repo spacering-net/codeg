@@ -2165,6 +2165,41 @@ fn the_outline_covers_every_turn_before_the_cursor() {
     assert_eq!(transcript.outline(&older), Err(StaleCursor { before: 6 }));
 }
 
+/// Which agent a round started is read off the answer, `run_id` and all.
+#[test]
+fn the_outline_keeps_the_calls_that_started_agents() {
+    let call = |id: &str, name: &str| {
+        upsert(item(json!({
+            "id": id,
+            "status": "completed",
+            "type": "tool_call",
+            "name": name,
+            "canonical": "codeg",
+            "title": "codeg",
+            "input": { "name": "ui" },
+            "output": "{\"name\":\"ui\",\"run_id\":\"r1\",\"status\":\"started\"}",
+        })))
+    };
+    let transcript = run(&[
+        started("t1"),
+        upsert(user("u1", None)),
+        call("c1", "mcp__codeg-mcp__start_agent"),
+        call("c2", "mcp__codeg-mcp__list_agents"),
+        call("c3", "mcp__codeg-mcp__restart_agent"),
+        completed("t1", StopReason::EndTurn),
+        started("t2"),
+    ]);
+    let cursor = transcript.snapshot_with_tail(1).older.expect("older turns");
+    let outline = transcript.outline(&cursor).expect("a fresh cursor");
+    assert_eq!(ids_of(&outline.items), ["u1", "c1"]);
+    let ItemBody::ToolCall(kept) = &outline.items[1].body else {
+        panic!("{:?}", outline.items[1]);
+    };
+    assert_eq!(kept.input, Some(json!({ "name": "ui" })));
+    assert!(kept.output.as_deref().is_some_and(|output| output.contains("r1")));
+    assert_eq!(kept.title, None);
+}
+
 /// An item that names no turn counts with the one it arrived in, which the
 /// outline names.
 #[test]

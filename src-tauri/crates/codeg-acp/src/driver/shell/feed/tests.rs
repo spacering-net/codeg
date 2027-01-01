@@ -1053,6 +1053,31 @@ async fn approvals_show_one_at_a_time() {
 }
 
 #[tokio::test]
+async fn a_call_an_extension_answered_for_says_which_and_why() {
+    let (mut fed, turn) = Fed::in_turn().await;
+    fed.hears(vec![runs_ls("call", &turn)]).await;
+    let mut card = approval("req", Some(turn));
+    card.item_id = Some(ItemId::new("call"));
+    let resolved = AgentEvent::RequestResolved {
+        request_id: RequestId::new("req"),
+        answer: RequestAnswer::Option {
+            option_id: "allow".to_owned(),
+            feedback: Some("on the list".to_owned()),
+        },
+        origin: Some(AnswerOrigin::Extension {
+            instance: "acme.guard".to_owned(),
+        }),
+    };
+    let told = fed.hears(vec![opens(card), resolved]).await;
+    let kept = told.last().expect("an approval");
+    assert_eq!(kept["type"], "tool_approval");
+    assert_eq!(kept["approval"]["tool_call_id"], "toolu_1");
+    assert_eq!(kept["approval"]["origin"], "extension");
+    let name = kept["approval"]["option_name"].as_str().unwrap();
+    assert!(name.ends_with(" · acme.guard: on the list"), "{name}");
+}
+
+#[tokio::test]
 async fn a_request_that_outlives_its_turn_still_shows() {
     let (mut fed, turn) = Fed::in_turn().await;
     let mut card = approval("req", Some(turn.clone()));

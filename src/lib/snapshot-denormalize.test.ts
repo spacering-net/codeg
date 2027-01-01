@@ -25,40 +25,26 @@ function baseSnapshot(
   }
 }
 
-describe("denormalizeSnapshot — active_delegations", () => {
-  it("carries active_delegations through to the patch", () => {
-    const patch = denormalizeSnapshot(
-      baseSnapshot({
-        active_delegations: [
-          {
-            parent_tool_use_id: "pt-1",
-            child_connection_id: "c1",
-            child_conversation_id: 9,
-            agent_type: "codex",
-          },
-        ],
-      })
-    )
-    expect(patch.activeDelegations).toHaveLength(1)
-    expect(patch.activeDelegations[0].parent_tool_use_id).toBe("pt-1")
-    expect(patch.activeDelegations[0].child_conversation_id).toBe(9)
-  })
-
-  it("defaults activeDelegations to [] when the field is absent (older server payload)", () => {
-    const snap = baseSnapshot()
-    // Older server payloads omit the field entirely.
-    delete (snap as { active_delegations?: unknown }).active_delegations
-    const patch = denormalizeSnapshot(snap)
-    expect(patch.activeDelegations).toEqual([])
-  })
-
-  // Every running delegation, card or not: the parent's busy signal.
-  it("carries delegated_children, defaulting to [] when absent", () => {
+describe("denormalizeSnapshot — agents at work", () => {
+  it("carries who works, and what else is still to come", () => {
+    const agents = [{ conversation_id: 9, name: "tests" }]
     expect(
-      denormalizeSnapshot(baseSnapshot({ delegated_children: ["c1", "c2"] }))
-        .delegatedChildren
-    ).toEqual(["c1", "c2"])
-    expect(denormalizeSnapshot(baseSnapshot()).delegatedChildren).toEqual([])
+      denormalizeSnapshot(
+        baseSnapshot({ agents_at_work: agents, agents_asks: true })
+      )
+    ).toMatchObject({
+      agentsAtWork: agents,
+      agentsMail: false,
+      agentsAsks: true,
+    })
+  })
+
+  it("reads their absence as nobody and nothing", () => {
+    expect(denormalizeSnapshot(baseSnapshot())).toMatchObject({
+      agentsAtWork: [],
+      agentsMail: false,
+      agentsAsks: false,
+    })
   })
 })
 

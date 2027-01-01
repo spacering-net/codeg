@@ -28,6 +28,7 @@ import {
   type ItemStatus,
   type ToolCanonical,
 } from "@/lib/agent-contract"
+import { CODE_MODE_CALLS_META_KEY } from "@/lib/activity/code-mode"
 import type { ReplyStats } from "@/lib/api/reply-stats"
 import type { PageHandoffBlock } from "@/lib/browser/page-handoff-block"
 import {
@@ -2963,6 +2964,109 @@ describe("what stays in sight is what the search keeps", () => {
     expect(inSight).toEqual(
       kept.map(({ from_user, body }) => ({ from_user, body }))
     )
+  })
+})
+
+describe("adaptTimelineTurn: what agents say to one another", () => {
+  const REPORT =
+    '<agent-report from="ui" agent_type="codex" status="completed">\nBuilt.\n</agent-report>'
+  const delivered = (over: Partial<Extract<Item, { type: "user_message" }>>) =>
+    ({
+      ...user("u1", REPORT),
+      source: "collab",
+      op_id: "cd-1",
+      ...over,
+    }) as Item
+
+  it("draws a delivery as theirs, not as the user's message", () => {
+    const [message, reply] = adaptTimelineTurn(
+      view([delivered({}), say("a1", "Thanks.")]),
+      CTX
+    )
+    expect(message.role).toBe("system")
+    expect(message.content).toMatchObject([
+      {
+        type: "agent-messages",
+        deliveryId: "cd-1",
+        messages: [{ kind: "report", from: "ui", body: "Built." }],
+      },
+    ])
+    expect(reply.role).toBe("assistant")
+  })
+
+  it("takes the same words from the user for plain text", () => {
+    const [message] = adaptTimelineTurn(
+      view([delivered({ source: "prompt" })]),
+      CTX
+    )
+    expect(message.role).toBe("user")
+    expect(message.content).toMatchObject([{ type: "text" }])
+  })
+
+  it("draws the calls of a script that only sees to agents, not the script", () => {
+    const start = (id: string, name: string) =>
+      call(id, "codeg-mcp.start_agent", "codeg", {
+        parent_id: "s1",
+        input: { name, agent_type: "codex", task: `Do ${name}` },
+      })
+    const script = (fields: Partial<Extract<Item, { type: "tool_call" }>>) =>
+      call("s1", "execute", "codeg", {
+        input: { code: "await Promise.all([…])" },
+        ...fields,
+      })
+    const drawn = (items: Item[]) =>
+      adaptTimelineTurn(view(items), CTX)
+        .flatMap((message) => toolParts(message.content))
+        .map((part) => part.toolName)
+    const started = [start("c1", "ui"), start("c2", "docs")]
+    expect(drawn([script({}), ...started])).toEqual([
+      "start_agent",
+      "start_agent",
+    ])
+  })
+
+  it("draws a script with other calls in it, or gone wrong, and the agents it started", () => {
+    const start = (
+      id: string,
+      status: "completed" | "failed" | "in_progress"
+    ) =>
+      call(id, "codeg-mcp.start_agent", "codeg", {
+        parent_id: "s1",
+        status,
+        input: { name: id, agent_type: "codex", task: `Do ${id}` },
+      })
+    const script = (status: "completed" | "failed") =>
+      call("s1", "execute", "codeg", { status, input: { code: "…" } })
+    const drawn = (items: Item[]) =>
+      adaptTimelineTurn(view(items), CTX).flatMap((message) =>
+        toolParts(message.content)
+      )
+    const listed = (items: Item[]) =>
+      (
+        drawn(items)[0]?.meta?.[CODE_MODE_CALLS_META_KEY] as
+          | { tool: string }[]
+          | undefined
+      )?.map(({ tool }) => tool)
+    const names = (items: Item[]) => drawn(items).map((part) => part.toolName)
+
+    const other = call("c3", "probe.echo", "mcp", { parent_id: "s1" })
+    const mixed = [script("completed"), start("c1", "completed"), other]
+    expect(names(mixed)).toEqual(["bash", "start_agent"])
+    // Each call shows once.
+    expect(listed(mixed)).toEqual(["probe.echo"])
+
+    // Of one gone wrong, only what went through.
+    const partly = [
+      script("failed"),
+      start("c1", "completed"),
+      start("c2", "failed"),
+      start("c4", "in_progress"),
+    ]
+    expect(names(partly)).toEqual(["bash", "start_agent"])
+    expect(listed(partly)).toEqual([
+      "codeg-mcp.start_agent",
+      "codeg-mcp.start_agent",
+    ])
   })
 })
 

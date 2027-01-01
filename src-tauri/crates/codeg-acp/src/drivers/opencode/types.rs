@@ -26,6 +26,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Number, Value};
 
 use crate::driver::McpServer;
+use crate::drivers::{CODEG_MCP_CALL_LIMIT, CODEG_MCP_SERVER};
 
 // ---------------------------------------------------------------------------
 // Reading
@@ -1210,6 +1211,8 @@ pub enum McpServerConfig {
         environment: BTreeMap<String, String>,
         /// Always `false` ([`Self::of`]).
         codemode: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        timeout: Option<McpTimeout>,
     },
     Remote {
         url: String,
@@ -1219,6 +1222,13 @@ pub enum McpServerConfig {
         /// Always `false` ([`Self::of`]).
         codemode: bool,
     },
+}
+
+/// How long a server may take over things, in milliseconds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct McpTimeout {
+    /// One call of a tool.
+    pub execution: u64,
 }
 
 impl McpServerConfig {
@@ -1238,6 +1248,9 @@ impl McpServerConfig {
                     command: std::iter::once(program).chain(args.iter().cloned()).collect(),
                     environment: env.clone(),
                     codemode: false,
+                    timeout: (name == CODEG_MCP_SERVER).then_some(McpTimeout {
+                        execution: CODEG_MCP_CALL_LIMIT.as_millis() as u64,
+                    }),
                 };
                 (name.as_str(), config)
             }
@@ -2593,10 +2606,19 @@ mod tests {
             json!({
                 "type": "local", "command": ["/opt/codeg-mcp", "--stdio"],
                 "environment": { "TOKEN": "secret-token" }, "codemode": false,
+                "timeout": { "execution": 86_400_000 },
             })
         );
         let printed = format!("{config:?}");
         assert!(printed.contains("TOKEN") && !printed.contains("secret-token"));
+        let users = McpServer::Stdio {
+            name: "files".to_owned(),
+            command: "/opt/files".into(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+        };
+        let users = serde_json::to_value(McpServerConfig::of(&users).1).unwrap();
+        assert!(users.get("timeout").is_none(), "{users}");
 
         let attachment = FileAttachment {
             uri: "data:image/png;base64,AAAA".to_owned(),

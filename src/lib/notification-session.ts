@@ -21,7 +21,7 @@ import { useTabStore } from "@/stores/tab-store"
  * busy keeps its connection (see `shouldDisconnectOnUnmount`), so the turn
  * that finishes in the background — exactly when a notification is the only
  * way to learn of it — arrives under a tab id that no longer exists. A
- * connection with no known conversation (a delegated sub-agent's own
+ * connection with no known conversation (a started agent's own
  * connection) keeps the old active-folder title.
  */
 function describeNotificationSession(

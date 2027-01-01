@@ -321,8 +321,9 @@ pub enum ToolCallError {
         /// What is wrong.
         message: String,
     },
-    /// No answer within [`TOOL_CALL_TIMEOUT`].
-    #[error("{tool} did not answer in time")]
+    /// No answer within [`TOOL_CALL_TIMEOUT`], or within what the agent gives
+    /// a call.
+    #[error("{tool} did not answer in time. It may have run all the same: don't just call it again")]
     Timeout {
         /// The tool name.
         tool: String,

@@ -1,6 +1,7 @@
 //! Permissions and questions: `PermissionQueue`, responders, elicitation, ask / plan bridges.
 
 use super::*;
+use crate::acp::collab::stand_in;
 
 /// The agent request a permission card answers. `Acp` is a real ACP
 /// `session/request_permission`; `CodexElicitation` is a codex approval-style
@@ -37,6 +38,8 @@ pub(super) struct PendingPermission {
     /// drained or withdrawn — and that drop is what ends the card's
     /// [`watch_permission_withdrawal`] task.
     pub(super) _settled: oneshot::Sender<()>,
+    /// Told once its card shows: from then on it waits for an answer.
+    pub(super) shown: Arc<tokio::sync::Notify>,
 }
 
 /// What [`PermissionQueue`] needs from a parked responder. Abstracted into a
@@ -55,6 +58,13 @@ pub(super) trait PermissionResponder {
     /// Whether the agent has already taken the request back, even if its
     /// [`watch_permission_withdrawal`] task has not retired it yet.
     fn is_withdrawn(&self) -> bool;
+    /// Its card goes up.
+    fn shown(&self) {}
+    /// Whether it is about a tool call, and not something an MCP server asks
+    /// for itself.
+    fn gates_a_tool(&self) -> bool {
+        true
+    }
 }
 
 impl PermissionResponder for PendingPermission {
@@ -104,6 +114,14 @@ impl PermissionResponder for PendingPermission {
 
     fn is_withdrawn(&self) -> bool {
         self.withdrawn.is_cancelled()
+    }
+
+    fn shown(&self) {
+        self.shown.notify_one();
+    }
+
+    fn gates_a_tool(&self) -> bool {
+        matches!(self.reply, PermissionReply::Acp(_))
     }
 }
 
@@ -284,11 +302,25 @@ impl<R: PermissionResponder> PermissionQueue<R> {
         );
         if self.showing.is_none() {
             self.showing = Some(card.request_id.clone());
+            self.shows(&card);
             Some(card)
         } else {
             self.waiting.push_back(card);
             None
         }
+    }
+
+    /// `card` is handed out to be published.
+    fn shows(&self, card: &QueuedPermission) {
+        if let Some(parked) = self.responders.get(&card.request_id) {
+            parked.responder.shown();
+        }
+    }
+
+    /// The card of `request_id`, which nobody was shown yet.
+    pub(super) fn unseen(&self, request_id: &str) -> Option<&QueuedPermission> {
+        let mut unseen = self.held.iter().chain(&self.waiting);
+        unseen.find(|card| card.request_id == request_id)
     }
 
     /// Register a blocked responder whose request an extension decides first
@@ -358,6 +390,7 @@ impl<R: PermissionResponder> PermissionQueue<R> {
         if parked.deciding || parked.responder.is_withdrawn() {
             return None;
         }
+        parked.responder.shown();
         self.held.take()
     }
 
@@ -505,7 +538,11 @@ impl<R: PermissionResponder> PermissionQueue<R> {
                 self.held = Some(card);
                 None
             }
-            other => other,
+            Some(card) => {
+                self.shows(&card);
+                Some(card)
+            }
+            None => None,
         }
     }
 
@@ -622,15 +659,26 @@ pub(super) async fn admit_permission(
     };
     let cancellation = reply.cancellation();
     let (settled_tx, settled_rx) = oneshot::channel();
+    let shown = Arc::new(tokio::sync::Notify::new());
     let request_id = card.request_id.clone();
     let responder = PendingPermission {
         reply,
         withdrawn: cancellation.clone(),
         _settled: settled_tx,
+        shown: Arc::clone(&shown),
     };
     let deciding = match hook {
         None => {
-            admit_card(perms, state, emitter, responder, card).await;
+            let allowed = match responder.gates_a_tool() {
+                true => stand_in::acp_allowance(state, &card.tool_call, &card.options).await,
+                false => None,
+            };
+            match allowed {
+                Some(option_id) => {
+                    allow_unseen(perms, state, emitter, responder, card, option_id).await;
+                }
+                None => admit_card(perms, state, emitter, responder, card).await,
+            }
             None
         }
         Some((chain, raw_input)) => {
@@ -671,10 +719,51 @@ pub(super) async fn admit_permission(
         state,
         emitter,
         request_id.clone(),
+        shown,
     );
     if let Some(decision) = deciding {
         spawn_permission_chain(cx, decision, perms, state, emitter, request_id);
     }
+}
+
+/// Answer the request with `option_id` in the user's place
+/// (`collab::stand_in`): in its turn like any other, and without its card.
+async fn allow_unseen(
+    perms: &PendingPermissions,
+    state: &Arc<RwLock<SessionState>>,
+    emitter: &EventEmitter,
+    responder: PendingPermission,
+    card: QueuedPermission,
+    option_id: String,
+) {
+    let request_id = card.request_id.clone();
+    let connection_id = state.read().await.connection_id.clone();
+    crate::acp::ext_permission::announce_deciding(
+        &connection_id,
+        &request_id,
+        &card.tool_call,
+        &card.options,
+    );
+    {
+        let mut queue = perms.lock().await;
+        admit_deciding_card(&mut queue, state, emitter, responder, card, None).await;
+    }
+    let answer = crate::acp::ext_permission::ChainOutcome::Answer {
+        option_id,
+        origin: PermissionAnswerOrigin::Parent,
+        reason: None,
+    };
+    settle_chain_outcome(
+        perms.as_ref(),
+        state,
+        emitter,
+        None,
+        &request_id,
+        answer,
+        None,
+        None,
+    )
+    .await;
 }
 
 /// Whether, and on what, a `permission.request` hook decides a request
@@ -849,11 +938,31 @@ pub(super) async fn run_permission_chain<R: PermissionResponder>(
     emitter: &EventEmitter,
     request_id: String,
 ) {
+    let cut = crate::acp::ext_permission::input_cannot_allow(&decision.input).is_some();
     let result = decision.chain.run(decision.input).await;
     let (outcome, cannot_allow) = crate::acp::ext_permission::chain_outcome(&result);
     let deps = result.deps.as_slice();
     let outcome = if deps.iter().all(|dep| bridge.gate.is_valid(dep)) {
-        outcome
+        let no_position = !cut
+            && cannot_allow.is_none()
+            && matches!(
+                outcome,
+                crate::acp::ext_permission::ChainOutcome::Ask {
+                    reason: codeg_extension::hooks::AskReason::NoDecision,
+                }
+            );
+        let allowed = match no_position {
+            true => allowed_after_chain(perms, state, &request_id).await,
+            false => None,
+        };
+        match allowed {
+            Some(option_id) => crate::acp::ext_permission::ChainOutcome::Answer {
+                option_id,
+                origin: PermissionAnswerOrigin::Parent,
+                reason: None,
+            },
+            None => outcome,
+        }
     } else {
         tracing::info!(target: "codeg_lib::acp::connection",
             "[ACP] the extension result for permission {request_id} is stale; the user decides"
@@ -873,6 +982,24 @@ pub(super) async fn run_permission_chain<R: PermissionResponder>(
         Some(deps),
     )
     .await;
+}
+
+/// The option that allows `request_id` in the user's place, now that the
+/// extensions leave it to them.
+async fn allowed_after_chain<R: PermissionResponder>(
+    perms: &tokio::sync::Mutex<PermissionQueue<R>>,
+    state: &Arc<RwLock<SessionState>>,
+    request_id: &str,
+) -> Option<String> {
+    let (tool_call, options) = {
+        let queue = perms.lock().await;
+        let card = queue.unseen(request_id)?;
+        if !queue.responders.get(request_id)?.responder.gates_a_tool() {
+            return None;
+        }
+        (card.tool_call.clone(), card.options.clone())
+    };
+    stand_in::acp_allowance(state, &tool_call, &options).await
 }
 
 /// Uses a chain's (committed) outcome on the queued request, in one critical
@@ -1517,6 +1644,10 @@ pub(super) async fn withdraw_permission(
 /// Runs as a connection task (`ConnectionTo::spawn`), so it never outlives the
 /// connection, and it ends the moment the card settles any other way: `settled`
 /// resolves when the sender parked with the responder is dropped.
+///
+/// A card of an agent another one started waits [`stand_in::ANSWER_WITHIN`] from
+/// when it is `shown`, and is then refused ([`refuse_unanswered`]).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn watch_permission_withdrawal(
     cx: &ConnectionTo<Agent>,
     cancellation: RequestCancellation,
@@ -1525,14 +1656,34 @@ pub(super) fn watch_permission_withdrawal(
     state: &Arc<RwLock<SessionState>>,
     emitter: &EventEmitter,
     request_id: String,
+    shown: Arc<tokio::sync::Notify>,
 ) {
     let perms = Arc::clone(perms);
     let state = Arc::clone(state);
     let emitter = emitter.clone();
     let log_id = request_id.clone();
     let watch = async move {
-        if withdrawn_while_parked(settled, cancellation.cancelled()).await {
-            withdraw_permission(&perms, &state, &emitter, request_id).await;
+        let stand_in = state.read().await.stand_in.clone();
+        let waited_in_vain = async {
+            match &stand_in {
+                Some(stand_in) => {
+                    shown.notified().await;
+                    tokio::time::sleep(stand_in::ANSWER_WITHIN).await;
+                    stand_in
+                }
+                None => std::future::pending().await,
+            }
+        };
+        tokio::select! {
+            biased;
+            withdrawn = withdrawn_while_parked(settled, cancellation.cancelled()) => {
+                if withdrawn {
+                    withdraw_permission(&perms, &state, &emitter, request_id).await;
+                }
+            }
+            stand_in = waited_in_vain => {
+                refuse_unanswered(perms.as_ref(), &state, &emitter, stand_in, request_id).await;
+            }
         }
         Ok(())
     };
@@ -1540,6 +1691,48 @@ pub(super) fn watch_permission_withdrawal(
         // Only when the connection is already going down, which drains the
         // card anyway.
         tracing::debug!(target: "codeg_lib::acp::connection", "[ACP] not watching permission {log_id} for withdrawal: {e}");
+    }
+}
+
+/// Nobody answered `request_id`: turn it down this once, by the option for that
+/// or, without one, as cancelled. In one critical section of the queue, so an
+/// answer that comes now finds it settled, and noted before the agent hears.
+pub(super) async fn refuse_unanswered<R: PermissionResponder>(
+    perms: &tokio::sync::Mutex<PermissionQueue<R>>,
+    state: &Arc<RwLock<SessionState>>,
+    emitter: &EventEmitter,
+    stand_in: &stand_in::StandIn,
+    request_id: String,
+) {
+    let mut queue = perms.lock().await;
+    let (refusal, tool_call_id) = {
+        let parked = queue.responders.get(&request_id);
+        let Some(parked) = parked.filter(|parked| !parked.responder.is_withdrawn()) else {
+            return;
+        };
+        let refusal = parked.options.iter().find(|option| option.kind == "reject_once");
+        (
+            refusal.map(|option| option.option_id.clone()),
+            parked.tool_call_id.clone(),
+        )
+    };
+    let card = state.read().await.pending_permission.clone();
+    let card = card.filter(|card| card.request_id == request_id);
+    let tool_call = card.map(|card| card.tool_call).unwrap_or_default();
+    stand_in.refused(stand_in::acp_in_words(&tool_call)).await;
+    let origin = PermissionAnswerOrigin::Unattended;
+    if let Some(option_id) = refusal {
+        resolve_permission_locked(
+            &mut queue, state, emitter, None, request_id, option_id, origin, None, None,
+        )
+        .await;
+        return;
+    }
+    let declined =
+        decline_permission_locked(&mut queue, state, emitter, request_id, origin).await;
+    if declined.is_settled() && !tool_call_id.is_empty() {
+        let approval = ToolApprovalInfo::unattended(tool_call_id);
+        emit_with_state(state, emitter, AcpEvent::ToolApproval { approval }).await;
     }
 }
 
@@ -1911,21 +2104,28 @@ pub(super) fn codeg_submit_auto_allow_option(req: &RequestPermissionRequest, giv
     codeg_tool_auto_allow_option(req, crate::cli_run::output_schema::is_codeg_submit_tool_name)
 }
 
-/// codeg-mcp's tools that only read codeg's own records — sessions, the
-/// assistants' matters, timelines, plans and routines, the board, usage,
-/// automations — and change nothing a reader would see. Asking "run
-/// overview?" before every look blocks an assistant on the owner for what
-/// it may read anyway. What they may still write is what codeg's own
+/// codeg-mcp's tools that run without a card. Most only read codeg's own
+/// records — sessions, the assistants' matters, timelines, plans and routines,
+/// the board, usage, automations — and change nothing a reader would see.
+/// Asking "run overview?" before every look blocks an assistant on the owner
+/// for what it may read anyway. What they may still write is what codeg's own
 /// passes write the same way: the search index catching up
 /// (`history_search`), a usage sync (`usage_summary`), a session's
 /// transcript id brought up to date as opening it does (`get_session_info`).
 ///
+/// `list_agents`, `tell_agent` and `stop_agent` reach only agents that were
+/// started already: a word to them gives nobody a right they lack, and an agent nobody
+/// watches would otherwise wait for an approval to say anything at all.
+/// `start_agent` asks: what it starts may be allowed more than who starts it.
+///
 /// Not here: `pr_status` (it starts and stops watches, and reads the forge
-/// as the owner), the waits (`dispatch_wait`, `get_delegation_status`: they
-/// settle what a turn is handed), and the built-in browser's and the
-/// computer's tools (they read the owner's screen, behind grants of their
-/// own).
-pub(super) const CODEG_READ_ONLY_TOOLS: &[&str] = &[
+/// as the owner), `dispatch_wait` (it settles what a turn is handed), and the
+/// built-in browser's and the computer's tools (they read the owner's screen,
+/// behind grants of their own).
+pub(super) const CODEG_UNASKED_TOOLS: &[&str] = &[
+    "list_agents",
+    "tell_agent",
+    "stop_agent",
     "get_session_info",
     "project_list",
     "item_list",
@@ -1943,7 +2143,7 @@ pub(super) const CODEG_READ_ONLY_TOOLS: &[&str] = &[
     "plan_read",
 ];
 
-/// Whether `name` is one of [`CODEG_READ_ONLY_TOOLS`] as `agent_type` names
+/// Which of [`CODEG_UNASKED_TOOLS`] `name` is, as `agent_type` names
 /// it: in any spelling [`crate::acp::delegation::is_codeg_mcp_tool`] takes,
 /// or in the one-underscore spelling of the hosts that join server and tool
 /// so — OpenCode and Antigravity's ACP server `codeg-mcp_<tool>`, agy
@@ -1951,14 +2151,14 @@ pub(super) const CODEG_READ_ONLY_TOOLS: &[&str] = &[
 /// [`crate::acp::dialect::AcpDialect::codeg_tool_spelling`]). Those are taken only
 /// from the host that writes them: from any other, `mcp_codeg-mcp_x` is as
 /// much a server `mcp` with a tool `codeg-mcp_x`.
-pub(super) fn is_codeg_read_only_tool_name(agent_type: AgentType, name: &str) -> bool {
+pub(super) fn codeg_unasked_tool(agent_type: AgentType, name: &str) -> Option<&'static str> {
     let spelling = crate::acp::dialect::dialect_for(agent_type).codeg_tool_spelling();
     let joined: &[&str] = spelling.map_or(&[], |spelling| spelling.joined_prefixes);
     let lower = name.trim().to_ascii_lowercase();
     // Only Codex spells codeg-mcp `codeg_mcp`, and it is not run over ACP with
     // tools; here a server of that name is someone else's.
     if lower.contains("codeg_mcp") {
-        return false;
+        return None;
     }
     let bare = match spelling {
         Some(spelling) => match spelling.title_prefix {
@@ -1967,7 +2167,7 @@ pub(super) fn is_codeg_read_only_tool_name(agent_type: AgentType, name: &str) ->
         },
         None => lower.as_str(),
     };
-    CODEG_READ_ONLY_TOOLS.iter().any(|tool| {
+    CODEG_UNASKED_TOOLS.iter().copied().find(|tool| {
         crate::acp::delegation::is_codeg_mcp_tool(name, tool)
             || joined
                 .iter()
@@ -1975,27 +2175,32 @@ pub(super) fn is_codeg_read_only_tool_name(agent_type: AgentType, name: &str) ->
     })
 }
 
-/// The option that allows a request gating one of [`CODEG_READ_ONLY_TOOLS`] —
-/// on a connection codeg `given` codeg-mcp; on any other, a server by that
-/// name is someone else's.
-pub(super) fn codeg_read_auto_allow_option(
+/// The option that allows a request gating one of [`CODEG_UNASKED_TOOLS`] —
+/// where the connection was given that tool (`given`); on any other, a server
+/// by that name is someone else's.
+pub(super) fn codeg_unasked_allow_option(
     req: &RequestPermissionRequest,
     agent_type: AgentType,
-    given: bool,
+    given: impl Fn(&str) -> bool,
 ) -> Option<String> {
-    if !given {
-        return None;
-    }
     codeg_tool_auto_allow_option(req, |name| {
-        is_codeg_read_only_tool_name(agent_type, name)
+        codeg_unasked_tool(agent_type, name).is_some_and(&given)
     })
 }
 
-/// How long a read's permission request waits for the call it gates to be
-/// on record ([`try_auto_allow_codeg_read`]).
-pub(super) const READ_GATED_CALL_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+/// Whether a request that names codeg-mcp's `tool` is about that: this
+/// connection was given it, and the name can't be another server's
+/// (`SessionState::codeg_tools`).
+async fn is_given(state: &RwLock<SessionState>, tool: &str) -> bool {
+    let tools = state.read().await.codeg_tools;
+    tools.is_some_and(|tools| tools.gives(tool))
+}
 
-/// Whether a read's permission request gates an MCP tool's call — a shell
+/// How long such a permission request waits for the call it gates to be
+/// on record ([`try_auto_allow_codeg_unasked`]).
+pub(crate) const GATED_CALL_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Whether a permission request gates an MCP tool's call — a shell
 /// command, a file read or edit, a search is not, whatever its title.
 /// `recorded`: the kind of the call it gates as on record. Agents state the
 /// kind on every frame: an MCP call is on record as `other` (what no kind is
@@ -2004,29 +2209,29 @@ pub(super) fn gates_an_mcp_call(recorded: Option<&crate::acp::session_state::Too
     matches!(recorded, Some(crate::acp::session_state::ToolKind::Other))
 }
 
-/// Answer a permission request that only gates one of codeg-mcp's read-only
-/// tools ([`CODEG_READ_ONLY_TOOLS`]), on a connection codeg gave codeg-mcp
-/// (it holds the companion's token). Chosen as the ask tool's is:
-/// `allow_once`, by name.
+/// Answer a permission request that only gates one of codeg-mcp's tools that
+/// need no card ([`CODEG_UNASKED_TOOLS`]), on a connection codeg gave that tool
+/// ([`is_given`]). Chosen as the ask tool's is: `allow_once`, by name.
 ///
 /// `Err(responder)` hands the request back for the ordinary permission path.
 // `result_large_err`: as on `try_auto_allow_codeg_ask`.
 #[allow(clippy::result_large_err)]
-pub(super) async fn try_auto_allow_codeg_read(
+pub(super) async fn try_auto_allow_codeg_unasked(
     state: &Arc<RwLock<SessionState>>,
     agent_type: AgentType,
     req: &RequestPermissionRequest,
     responder: Responder<RequestPermissionResponse>,
 ) -> Result<(), Responder<RequestPermissionResponse>> {
-    let given = state.read().await.delegation_token.is_some();
-    let Some(option_id) = codeg_read_auto_allow_option(req, agent_type, given) else {
+    let tools = state.read().await.codeg_tools;
+    let given = |tool: &str| tools.is_some_and(|tools| tools.gives(tool));
+    let Some(option_id) = codeg_unasked_allow_option(req, agent_type, given) else {
         return Err(responder);
     };
     // The request itself may carry no kind (and a shell command's title is its
     // command line), so the call it gates is read as the agent announced it,
     // which it does before asking. Not on record in time: the card, as before.
     let id = req.tool_call.tool_call_id.to_string();
-    let deadline = tokio::time::Instant::now() + READ_GATED_CALL_WAIT;
+    let deadline = tokio::time::Instant::now() + GATED_CALL_WAIT;
     let recorded = loop {
         if let Some(call) = state.read().await.active_tool_calls.get(&id) {
             break Some(call.kind.clone());
@@ -2040,8 +2245,8 @@ pub(super) async fn try_auto_allow_codeg_read(
         return Err(responder);
     }
     tracing::debug!(target: "codeg_lib::acp::connection", 
-        "[ACP] auto-allowing the permission request for a read-only codeg-mcp tool \
-         (option {option_id}); it changes nothing"
+        "[ACP] auto-allowing the permission request for a codeg-mcp tool that needs \
+         no card (option {option_id})"
     );
     let _ = responder.respond(RequestPermissionResponse::new(
         RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(option_id)),
@@ -2064,7 +2269,7 @@ pub(super) async fn try_auto_allow_codeg_submit(
     req: &RequestPermissionRequest,
     responder: Responder<RequestPermissionResponse>,
 ) -> Result<(), Responder<RequestPermissionResponse>> {
-    let given = state.read().await.result_tool_available;
+    let given = is_given(state, "submit_result").await;
     let Some(option_id) = codeg_submit_auto_allow_option(req, given) else {
         return Err(responder);
     };
@@ -2091,6 +2296,7 @@ pub(super) async fn try_auto_allow_codeg_submit(
 // add an allocation.
 #[allow(clippy::result_large_err)]
 pub(super) async fn try_auto_allow_codeg_ask(
+    state: &RwLock<SessionState>,
     access: &Option<(
         Arc<dyn crate::acp::question::SessionQuestionAccess>,
         crate::acp::question::QuestionRuntimeConfig,
@@ -2101,6 +2307,11 @@ pub(super) async fn try_auto_allow_codeg_ask(
     let Some(option_id) = codeg_ask_auto_allow_option(req) else {
         return Err(responder);
     };
+    // An agent another one started has no such tool of Codeg's, nor one that
+    // asks by itself.
+    if !is_given(state, "ask_user_question").await {
+        return Err(responder);
+    }
     // Same kill switch as the ask tool itself (and as `try_bridge_pi_select_ask`):
     // with the feature off codeg-mcp never exposed `ask_user_question`, so a
     // request naming it is not the tool this shortcut is allowed to speak for.
@@ -2603,6 +2814,7 @@ pub(super) async fn handle_cursor_ask_question(
     };
     let state = Arc::clone(state);
     let emitter = emitter.clone();
+    let questions = Arc::clone(questions);
     tokio::spawn(async move {
         match registered.answer_rx.await {
             Ok(outcome) => {
@@ -2630,9 +2842,15 @@ pub(super) async fn handle_cursor_ask_question(
                     )
                     .await;
                 }
-                let _ = responder.respond(crate::acp::cursor_ext::build_cursor_ask_response(
-                    &parsed, &outcome,
-                ));
+                let answer = match questions.went_unanswered(&registered.question_id).await {
+                    true => crate::acp::cursor_ext::cursor_ask_skip_response_with_reason(
+                        stand_in::REFUSED,
+                    ),
+                    false => {
+                        crate::acp::cursor_ext::build_cursor_ask_response(&parsed, &outcome)
+                    }
+                };
+                let _ = responder.respond(answer);
             }
             Err(_) => {
                 let _ = responder.respond(crate::acp::cursor_ext::cursor_ask_skip_response());
@@ -2886,8 +3104,15 @@ pub(super) async fn handle_elicitation_request(
                         crate::acp::question::elicitation_cancel_response()
                     }
                     Some(Ok(outcome)) => {
-                        let response =
-                            crate::acp::question::build_elicitation_response(&questions, &outcome);
+                        // A decline ends OpenCode's turn (see `unanswered`).
+                        let goes_on =
+                            is_opencode && withdraw_access.went_unanswered(&question_id).await;
+                        let response = match goes_on {
+                            true => crate::acp::question::elicitation_unanswered_response(),
+                            false => crate::acp::question::build_elicitation_response(
+                                &questions, &outcome,
+                            ),
+                        };
                         // Keep live and history cards consistent: when
                         // `build_elicitation_response` collapses an empty
                         // non-declined submission into `Decline`, record

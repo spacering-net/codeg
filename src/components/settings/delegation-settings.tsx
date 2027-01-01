@@ -4,18 +4,14 @@
  * Multi-agent delegation settings panel. Three top-level concerns split into
  * tabs:
  *
- *   * "General" — feature kill switch + chain depth limit. Persisted as
- *     `delegation.enabled` / `delegation.depth_limit` on the Rust side.
+ *   * "General" — the switch, how deep agents may start agents, and how many
+ *     may run at once in one conversation. Persisted as `delegation.enabled`
+ *     / `delegation.depth_limit` / `delegation.parallel_limit`.
  *   * "Agent defaults" — per-agent overrides (connection, mode and
- *     config_values) that codeg-mcp uses when spawning a subagent for a
- *     `delegate_to_agent` call. Persisted as `delegation.agent_defaults`
- *     (one JSON blob).
+ *     config_values) an agent started by another one runs with, where the call
+ *     names none. Persisted as `delegation.agent_defaults` (one JSON blob).
  *   * "Assistants" — the user's assistants. Each change is written at once,
  *     so the section's save bar does not apply to (and is hidden on) it.
- *
- * Cancellation is handled out-of-band via MCP `notifications/cancelled`
- * forwarded from the parent agent CLI; there is no broker-side timeout to
- * configure here.
  *
  * Mounted under `/settings/collaboration` above the in-conversation tools,
  * because delegation is a global feature — not per-agent — and doesn't belong
@@ -28,7 +24,7 @@ import {
   AlertTriangle,
   Bubbles,
   Gauge,
-  HardDrive,
+  Layers,
   Power,
   Users,
 } from "lucide-react"
@@ -59,93 +55,132 @@ import { DelegationAgentDefaultsPanel } from "./delegation-agent-defaults"
 
 type DelegationTab = "general" | "agentDefaults"
 
-/** Whether two sets of defaults say the same: an entry with neither options
- *  nor a source fixed is no entry. */
-function sameDefaults(
-  a: Partial<Record<AgentType, DelegationAgentDefaults>>,
-  b: Partial<Record<AgentType, DelegationAgentDefaults>>
+type AgentDefaults = Partial<Record<AgentType, DelegationAgentDefaults>>
+
+/** Whether two entries say the same: one with neither options nor a source
+ *  fixed is no entry. */
+function sameEntry(
+  a: DelegationAgentDefaults | undefined,
+  b: DelegationAgentDefaults | undefined
 ): boolean {
-  const keys = new Set([...Object.keys(a), ...Object.keys(b)]) as Set<AgentType>
-  for (const key of keys) {
-    const x = a[key]
-    const y = b[key]
-    if ((x?.agent_instance ?? null) !== (y?.agent_instance ?? null)) {
-      return false
-    }
-    if ((x?.mode_id ?? null) !== (y?.mode_id ?? null)) return false
-    const xv = x?.config_values ?? {}
-    const yv = y?.config_values ?? {}
-    const ids = new Set([...Object.keys(xv), ...Object.keys(yv)])
-    for (const id of ids) if (xv[id] !== yv[id]) return false
-  }
+  if ((a?.agent_instance ?? null) !== (b?.agent_instance ?? null)) return false
+  if ((a?.mode_id ?? null) !== (b?.mode_id ?? null)) return false
+  const av = a?.config_values ?? {}
+  const bv = b?.config_values ?? {}
+  const ids = new Set([...Object.keys(av), ...Object.keys(bv)])
+  for (const id of ids) if (av[id] !== bv[id]) return false
   return true
+}
+
+function agentsOf(...sets: AgentDefaults[]): AgentType[] {
+  return [...new Set(sets.flatMap((set) => Object.keys(set)))] as AgentType[]
+}
+
+function sameDefaults(a: AgentDefaults, b: AgentDefaults): boolean {
+  return agentsOf(a, b).every((kind) => sameEntry(a[kind], b[kind]))
+}
+
+/** `draft` with the agents the user didn't edit (they are as in `base`) as
+ *  `next` has them. */
+function followDefaults(
+  draft: AgentDefaults,
+  base: AgentDefaults,
+  next: AgentDefaults
+): AgentDefaults {
+  if (sameDefaults(draft, base)) return next
+  const out: AgentDefaults = {}
+  for (const kind of agentsOf(draft, next)) {
+    const from = sameEntry(draft[kind], base[kind]) ? next : draft
+    if (from[kind]) out[kind] = from[kind]
+  }
+  return out
+}
+
+function sameSettings(a: DelegationSettings, b: DelegationSettings): boolean {
+  return (
+    a.enabled === b.enabled &&
+    a.depth_limit === b.depth_limit &&
+    a.parallel_limit === b.parallel_limit &&
+    sameDefaults(a.agent_defaults ?? {}, b.agent_defaults ?? {})
+  )
 }
 
 const DEPTH_MIN = 1
 const DEPTH_MAX = 8
-const DEFAULT_CACHE_MB = 512
+const PARALLEL_MIN = 1
+const PARALLEL_MAX = 64
+const DEFAULT_PARALLEL = 8
+
+/** The form until the settings are read. */
+const UNREAD: DelegationSettings = {
+  enabled: false,
+  depth_limit: 1,
+  parallel_limit: DEFAULT_PARALLEL,
+}
 
 function clamp(n: number, lo: number, hi: number): number {
   if (!Number.isFinite(n)) return lo
   return Math.min(hi, Math.max(lo, Math.trunc(n)))
 }
 
-/** Cache budget in MB: floor at 0 (= unlimited), drop fractional MB, no upper
- * bound (it's a memory choice, not a safety rail). NaN (cleared/garbage input)
- * falls back to the product default rather than silently disabling the valve. */
-function clampCacheMb(n: number): number {
-  if (!Number.isFinite(n)) return DEFAULT_CACHE_MB
-  return Math.max(0, Math.trunc(n))
+/** A cleared field is the default, not the lowest allowed. */
+function clampParallel(n: number): number {
+  if (!Number.isFinite(n)) return DEFAULT_PARALLEL
+  return clamp(n, PARALLEL_MIN, PARALLEL_MAX)
 }
 
 export function DelegationSettingsSection() {
   const t = useTranslations("AcpAgentSettings.multiAgent")
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
-  const [enabled, setEnabled] = useState(false)
-  const [depth, setDepth] = useState<number>(1)
-  const [cacheMb, setCacheMb] = useState<number>(DEFAULT_CACHE_MB)
-  const [agentDefaults, setAgentDefaults] = useState<
-    Partial<Record<AgentType, DelegationAgentDefaults>>
-  >({})
+  const [enabled, setEnabled] = useState(UNREAD.enabled)
+  const [depth, setDepth] = useState(UNREAD.depth_limit)
+  const [parallel, setParallel] = useState(UNREAD.parallel_limit)
+  const [agentDefaults, setAgentDefaults] = useState<AgentDefaults>({})
   const [loadError, setLoadError] = useState<string | null>(null)
   // Enabled agents whose per-agent sandbox switch withholds the delegation
   // tools (see `withheldByHostTools`). Empty until the agent list loads, and
   // left empty if it fails — this is an explanatory note, never a gate.
   const [withheldAgents, setWithheldAgents] = useState<string[]>([])
-  /** Last value of the switch that came from the backend — a load, a save, or
-   * the broadcast below. `enabled !== baselineEnabledRef.current` is therefore
-   * "the user moved this and hasn't saved yet". */
-  const baselineEnabledRef = useRef(false)
-  /** Bumped by every broadcast, so a load or save reply can tell that a
-   * broadcast landed while it was out — and leave the switch and the saved
-   * record to it (see `persisted`). */
-  const remoteGenRef = useRef(0)
-  /** What the backend has saved, whole — from the load, a save, or a
-   * broadcast — as opposed to the form's draft. Drives the unsaved-changes
-   * dots and the assistants tab's "multi-agent is off" notice. A reply only
-   * replaces it while no broadcast has arrived since its request went out.
-   * Broadcasts arrive in commit order, so once one has, the last one received
-   * is the saved state, or is about to be followed by it — whereas a reply can
-   * land after a newer broadcast (the load read "off", another window switched
-   * it on and broadcast, then the late reply would switch it back). */
+  /** What the backend has saved, whole, as opposed to the form's draft. Drives
+   * the unsaved-changes dots; `null` until it is known. */
   const [persisted, setPersisted] = useState<DelegationSettings | null>(null)
+  /** What the draft was last level with: a field that differs from it is an
+   * edit of the user's. */
+  const baseRef = useRef(UNREAD)
+  /** Whether a broadcast arrived: it is newer than the first read's answer. */
+  const heardRef = useRef(false)
+  /** The broadcasts that arrived while a save is out; `null` when none is. */
+  const heldRef = useRef<DelegationSettings[] | null>(null)
   const [tab, setTab] = useState<DelegationTab>("general")
+
+  /** Take over what the backend has saved. What the user has edited keeps their
+   * draft, so it still wins on save; every other field follows, or the next
+   * save, which submits the whole record, would write its old value back. */
+  const follow = useCallback((next: DelegationSettings) => {
+    const base = baseRef.current
+    baseRef.current = next
+    setPersisted(next)
+    setEnabled((draft) => (draft === base.enabled ? next.enabled : draft))
+    setDepth((draft) => (draft === base.depth_limit ? next.depth_limit : draft))
+    setParallel((draft) =>
+      draft === base.parallel_limit ? next.parallel_limit : draft
+    )
+    setAgentDefaults((draft) =>
+      followDefaults(
+        draft,
+        base.agent_defaults ?? {},
+        next.agent_defaults ?? {}
+      )
+    )
+  }, [])
 
   useEffect(() => {
     let cancelled = false
-    const gen = remoteGenRef.current
     void getDelegationSettings()
       .then((s) => {
         if (cancelled) return
-        if (remoteGenRef.current === gen) {
-          setEnabled(s.enabled)
-          baselineEnabledRef.current = s.enabled
-          setPersisted(s)
-        }
-        setDepth(s.depth_limit)
-        setCacheMb(s.completed_cache_max_mb)
-        setAgentDefaults(s.agent_defaults ?? {})
+        if (!heardRef.current) follow(s)
         setLoadError(null)
       })
       .catch((err: unknown) => {
@@ -159,10 +194,10 @@ export function DelegationSettingsSection() {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [follow])
 
   // The switch above is not the only thing that decides whether an agent gets
-  // `delegate_to_agent`: the per-agent "the agent handles files and commands
+  // the tools that start others: the per-agent "the agent handles files and commands
   // itself" switch withholds the delegation tool group too, because delegation
   // routes the same work back through codeg's process. That override is
   // invisible from here, which reads as "I turned multi-agent on and the tools
@@ -193,37 +228,18 @@ export function DelegationSettingsSection() {
     }
   }, [])
 
-  /**
-   * Converge on a delegation write that happened elsewhere.
-   *
-   * The status-bar codeg-mcp popover flips `enabled` on its own, while the save
-   * below submits the whole record. Without this, a form left open across such
-   * a toggle would send its stale `enabled` on the next save — changing only the
-   * depth limit would silently switch delegation back off.
-   *
-   * A switch the user has already moved keeps their pending value; only the
-   * baseline follows the remote, so their edit still wins on save.
-   */
+  // Writes made elsewhere: another window's or client's form, the status-bar
+  // popover's switch. Held while a save is out, whose answer says which of them
+  // came after it.
   useEffect(() => {
     let disposed = false
     let unsubscribe: (() => void) | undefined
     void subscribe<DelegationSettings>(
       DELEGATION_SETTINGS_CHANGED_EVENT,
       (remote) => {
-        remoteGenRef.current += 1
-        // Snapshot the old baseline before overwriting it, rather than reading
-        // the ref from inside the updater. React usually computes an updater
-        // eagerly, which would read it before the line below — but only while
-        // the fiber has no pending work; once it defers, the updater would see
-        // the NEW baseline, conclude an untouched switch had been edited, and
-        // refuse the broadcast, which is the one case this exists for. Reading
-        // it here is correct under both schedules.
-        const previousBaseline = baselineEnabledRef.current
-        baselineEnabledRef.current = remote.enabled
-        setEnabled((current) =>
-          current === previousBaseline ? remote.enabled : current
-        )
-        setPersisted(remote)
+        heardRef.current = true
+        if (heldRef.current) heldRef.current.push(remote)
+        else follow(remote)
       }
     )
       .then((fn) => {
@@ -237,50 +253,47 @@ export function DelegationSettingsSection() {
       disposed = true
       unsubscribe?.()
     }
-  }, [])
+  }, [follow])
 
   const save = useCallback(async () => {
     const payload: DelegationSettings = {
       enabled,
       depth_limit: clamp(depth, DEPTH_MIN, DEPTH_MAX),
-      completed_cache_max_mb: clampCacheMb(cacheMb),
+      parallel_limit: clampParallel(parallel),
       agent_defaults: agentDefaults,
     }
+    setDepth(payload.depth_limit)
+    setParallel(payload.parallel_limit)
     setSaving(true)
-    const gen = remoteGenRef.current
+    const held: DelegationSettings[] = []
+    heldRef.current = held
     try {
       const applied = await setDelegationSettings(payload)
-      // A broadcast that landed while the save was out owns the switch and the
-      // saved record from here: a generation cannot tell an older write (the
-      // status-bar popover's, committed just before this one) from a newer one,
-      // but every broadcast arrives in commit order, so the last one is right
-      // — the save's own included. Putting this reply's switch back instead
-      // would undo a popover flip that committed after it.
-      if (remoteGenRef.current === gen) {
-        setPersisted(applied)
-        setEnabled(applied.enabled)
-        baselineEnabledRef.current = applied.enabled
-      }
-      // Mirror any server-side clamps / filter passes back into the UI so the
-      // inputs reflect what was actually persisted.
-      setDepth(applied.depth_limit)
-      setCacheMb(applied.completed_cache_max_mb)
-      setAgentDefaults(applied.agent_defaults ?? {})
+      // Broadcasts arrive in commit order. With this save's own among them, the
+      // last one is what is saved now; without, they are all older, and its own
+      // is still to come.
+      const own = held.some((remote) => sameSettings(remote, applied))
+      // What was submitted is no edit any more: the form takes what the backend
+      // made of it.
+      baseRef.current = payload
+      follow(own ? held[held.length - 1] : applied)
       toast.success(t("saved"))
     } catch (err: unknown) {
+      if (held.length > 0) follow(held[held.length - 1])
       toast.error(t("saveFailed"), {
         description: toErrorMessage(err),
       })
     } finally {
+      heldRef.current = null
       setSaving(false)
     }
-  }, [enabled, depth, cacheMb, agentDefaults, t])
+  }, [enabled, depth, parallel, agentDefaults, follow, t])
 
   const generalDirty =
     persisted !== null &&
     (enabled !== persisted.enabled ||
       clamp(depth, DEPTH_MIN, DEPTH_MAX) !== persisted.depth_limit ||
-      clampCacheMb(cacheMb) !== persisted.completed_cache_max_mb)
+      clampParallel(parallel) !== persisted.parallel_limit)
   const defaultsDirty =
     persisted !== null &&
     !sameDefaults(agentDefaults, persisted.agent_defaults ?? {})
@@ -366,24 +379,23 @@ export function DelegationSettingsSection() {
               }
             />
             <SettingRow
-              icon={HardDrive}
-              title={t("completedCacheLabel")}
-              description={t("completedCacheHint")}
-              htmlFor="delegation-cache-mb"
+              icon={Layers}
+              title={t("parallelLimit")}
+              description={t("parallelHint", {
+                min: PARALLEL_MIN,
+                max: PARALLEL_MAX,
+              })}
+              htmlFor="delegation-parallel"
               control={
                 <Input
-                  id="delegation-cache-mb"
+                  id="delegation-parallel"
                   type="number"
-                  min={0}
-                  step={1}
-                  value={Number.isNaN(cacheMb) ? "" : cacheMb}
+                  min={PARALLEL_MIN}
+                  max={PARALLEL_MAX}
+                  value={Number.isNaN(parallel) ? "" : parallel}
                   onChange={(e) => {
                     const raw = e.target.value
-                    // Empty (cleared) → NaN so `clampCacheMb` restores the
-                    // default on save, instead of `Number("") === 0` silently
-                    // persisting 0 (= unlimited). Explicit "0" still means
-                    // unlimited.
-                    setCacheMb(raw === "" ? NaN : Number(raw))
+                    setParallel(raw === "" ? NaN : Number(raw))
                   }}
                   disabled={loading || !enabled}
                   className="h-8 w-24 bg-background text-xs"

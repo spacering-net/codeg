@@ -543,6 +543,16 @@ pub fn refusal(pending: &Pending) -> Refusal {
     }
 }
 
+/// What refuses the request this once and lets the turn go on. A command's
+/// `decline` works though the request may not list it (0.180.0), and the
+/// `cancel` it lists instead ends the turn.
+pub fn refusal_once(pending: &Pending) -> Refusal {
+    match pending.kind {
+        PendingKind::Command { .. } => Refusal::Respond(json!({ "decision": "decline" })),
+        _ => refusal(pending),
+    }
+}
+
 /// The refusal for a request that was never opened (a method Codeg doesn't
 /// show, a grant it can't show faithfully, one for a released thread),
 /// judged from the request's own `params`: its negative decision, else a
@@ -1949,6 +1959,9 @@ mod tests {
         let opened = open_line(&asked);
         // This ask offers `cancel` but no `decline`.
         assert_eq!(refusal(&opened.pending), Refusal::Respond(json!({"decision": "cancel"})));
+        // Which would end the turn.
+        let once = Refusal::Respond(json!({"decision": "decline"}));
+        assert_eq!(refusal_once(&opened.pending), once);
         assert_eq!(
             answer(&opened.pending, &RequestAnswer::Decline { feedback: None }).unwrap(),
             json!({"decision": "cancel"})
@@ -2032,6 +2045,7 @@ mod tests {
             json!({"decision": "acceptForSession"})
         );
         assert_eq!(refusal(&opened.pending), Refusal::Respond(json!({"decision": "decline"})));
+        assert_eq!(refusal_once(&opened.pending), refusal(&opened.pending));
         assert!(answer(&opened.pending, &option("decline")).is_err());
 
         let id = RpcId::Integer(3);
@@ -2057,6 +2071,7 @@ mod tests {
             refusal(&opened.pending),
             Refusal::Respond(json!({"permissions": {}, "scope": "turn"}))
         );
+        assert_eq!(refusal_once(&opened.pending), refusal(&opened.pending));
         assert_eq!(
             answer(&opened.pending, &option("decline")).unwrap(),
             json!({"permissions": {}, "scope": "turn"})

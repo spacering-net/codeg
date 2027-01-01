@@ -101,6 +101,12 @@ describe("toolStepKind", () => {
     ["AskUserQuestion", { questions: [] }, "question"],
     ["mcp__linear__get_issue", { id: "HVAC-1" }, "mcp"],
     // codeg's own MCP companions are never third-party MCP rows
+    ["mcp__codeg-mcp__start_agent", { name: "ui", task: "t" }, "start-agent"],
+    ["mcp__codeg-mcp__tell_agent", { name: "ui", message: "m" }, "tell-agent"],
+    ["mcp__codeg-mcp__list_agents", {}, "list-agents"],
+    ["mcp__codeg-mcp__stop_agent", { name: "ui" }, "stop-agent"],
+    // Another agent's own, of the same name.
+    ["list_agents", {}, "generic"],
     ["mcp__codeg-mcp__delegate_to_agent", { task: "t" }, "delegation"],
     // opencode 2.x code-mode: the delegation call rides inside the `execute`
     // tool's `code` source string, so only the input shape can classify it.

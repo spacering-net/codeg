@@ -1965,6 +1965,100 @@ pub fn agent_responding(lang: Lang, agent_label: &str) -> String {
     }
 }
 
+// ── The turns of a task started from the chat ──
+
+pub fn task_done_title(lang: Lang) -> &'static str {
+    match lang {
+        Lang::ZhCn => "任务完成",
+        Lang::ZhTw => "任務完成",
+        Lang::Ja => "タスク完了",
+        Lang::Ko => "작업 완료",
+        Lang::Es => "Tarea completada",
+        Lang::De => "Aufgabe abgeschlossen",
+        Lang::Fr => "Tâche terminée",
+        Lang::Pt => "Tarefa concluída",
+        Lang::Ar => "اكتملت المهمة",
+        Lang::En => "Turn Complete",
+    }
+}
+
+pub fn task_failed_title(lang: Lang) -> &'static str {
+    match lang {
+        Lang::ZhCn => "任务失败",
+        Lang::ZhTw => "任務失敗",
+        Lang::Ja => "タスク失敗",
+        Lang::Ko => "작업 실패",
+        Lang::Es => "La tarea falló",
+        Lang::De => "Aufgabe fehlgeschlagen",
+        Lang::Fr => "Échec de la tâche",
+        Lang::Pt => "A tarefa falhou",
+        Lang::Ar => "فشلت المهمة",
+        Lang::En => "Turn Failed",
+    }
+}
+
+/// Its turn is over, and the agents it started still work.
+pub fn task_goes_on_title(lang: Lang) -> &'static str {
+    match lang {
+        Lang::ZhCn => "进行中",
+        Lang::ZhTw => "進行中",
+        Lang::Ja => "進行中",
+        Lang::Ko => "진행 중",
+        Lang::Es => "En curso",
+        Lang::De => "In Arbeit",
+        Lang::Fr => "En cours",
+        Lang::Pt => "Em andamento",
+        Lang::Ar => "قيد التنفيذ",
+        Lang::En => "In Progress",
+    }
+}
+
+pub fn agents_at_work_label(lang: Lang) -> &'static str {
+    match lang {
+        Lang::ZhCn => "仍在运行",
+        Lang::ZhTw => "仍在執行",
+        Lang::Ja => "実行中",
+        Lang::Ko => "실행 중",
+        Lang::Es => "Siguen trabajando",
+        Lang::De => "Noch aktiv",
+        Lang::Fr => "Toujours actifs",
+        Lang::Pt => "Ainda em execução",
+        Lang::Ar => "ما زالت تعمل",
+        Lang::En => "Still working",
+    }
+}
+
+/// `names`: of the agents, one after the other.
+pub fn agents_started(lang: Lang, names: &str) -> String {
+    match lang {
+        Lang::ZhCn => format!("已派出智能体：{names}"),
+        Lang::ZhTw => format!("已派出智慧代理：{names}"),
+        Lang::Ja => format!("エージェントを開始しました：{names}"),
+        Lang::Ko => format!("에이전트를 시작했습니다: {names}"),
+        Lang::Es => format!("Agentes iniciados: {names}"),
+        Lang::De => format!("Agenten gestartet: {names}"),
+        Lang::Fr => format!("Agents lancés : {names}"),
+        Lang::Pt => format!("Agentes iniciados: {names}"),
+        Lang::Ar => format!("بدأ عمل الوكلاء: \u{2068}{names}\u{2069}"),
+        Lang::En => format!("Agents started: {names}"),
+    }
+}
+
+pub fn background_work_ended(lang: Lang) -> &'static str {
+    match lang {
+        Lang::ZhCn => "后台工作已全部结束。",
+        Lang::ZhTw => "背景工作已全部結束。",
+        Lang::Ja => "バックグラウンドの作業がすべて終わりました。",
+        Lang::Ko => "백그라운드 작업이 모두 끝났습니다.",
+        Lang::Es => "Todo el trabajo en segundo plano ha terminado.",
+        Lang::De => "Alle Hintergrundarbeiten sind beendet.",
+        Lang::Fr => "Tout le travail en arrière-plan est terminé.",
+        Lang::Pt => "Todo o trabalho em segundo plano terminou.",
+        Lang::Ar => "انتهى كل العمل في الخلفية.",
+        Lang::En => "All background work has ended.",
+    }
+}
+
 // ── A conversation that waits ──
 
 pub fn agent_paused_title(lang: Lang) -> &'static str {

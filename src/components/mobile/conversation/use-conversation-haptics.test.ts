@@ -61,6 +61,7 @@ import {
   useConversationHaptics,
 } from "./use-conversation-haptics"
 
+const NO_AGENTS = { agentsAtWork: [], agentsMail: false, agentsAsks: false }
 const common = { request_id: "r", response_route: "live" } as const
 
 /** One open request of every kind a card renders. */
@@ -100,14 +101,30 @@ afterEach(() => {
 })
 
 describe("hapticFor", () => {
-  const idle = { prompting: false, waiting: false }
-  const running = { prompting: true, waiting: false }
-  const asking = { prompting: true, waiting: true }
+  const idle = { prompting: false, working: false, waiting: false }
+  const running = { prompting: true, working: true, waiting: false }
+  const asking = { prompting: true, working: true, waiting: true }
 
   it("taps for a turn starting and ending", () => {
     expect(hapticFor(idle, running)).toBe("light")
     expect(hapticFor(running, idle)).toBe("success")
     expect(hapticFor(running, running)).toBeNull()
+  })
+
+  it("taps for the end once the agents it started are done too", () => {
+    const left = { prompting: false, working: true, waiting: false }
+    expect(hapticFor(running, left)).toBeNull()
+    expect(hapticFor(left, idle)).toBe("success")
+    const connection = { status: "connected" as const, ...NO_AGENTS }
+    const agent = { conversation_id: 7, name: "tests" }
+    expect(
+      hapticSnapshot({ ...connection, agentsAtWork: [agent] }, [])
+    ).toEqual(left)
+    // Asked in a turn that has ended: not done before it is answered.
+    expect(hapticSnapshot({ ...connection, agentsAsks: true }, [])).toEqual(
+      left
+    )
+    expect(hapticSnapshot(connection, [])).toEqual(idle)
   })
 
   it("warns when something starts waiting for the person, over the rest", () => {
@@ -122,6 +139,7 @@ describe("hapticFor", () => {
     }
     expect(hapticSnapshot(undefined, [])).toEqual({
       prompting: false,
+      working: false,
       waiting: false,
     })
   })
@@ -133,7 +151,7 @@ describe("useConversationHaptics", () => {
       { id: "t1", conversationId: 1 },
       { id: "t2", conversationId: 2 }
     )
-    h.conns.set("t1", { status: "prompting" })
+    h.conns.set("t1", { status: "prompting", ...NO_AGENTS })
     const { rerender, unmount } = renderHook(
       ({ id }: { id: string | null }) => useConversationHaptics(id),
       { initialProps: { id: "t1" as string | null } }
@@ -145,7 +163,7 @@ describe("useConversationHaptics", () => {
     h.change("t1", { status: "connected" })
     expect(h.haptic.mock.calls).toEqual([["warning"], ["success"]])
     // Another conversation's turn and requests tap nothing.
-    h.change("t2", { status: "prompting" })
+    h.change("t2", { status: "prompting", ...NO_AGENTS })
     h.setRequests(2, [EVERY_KIND[3]])
     expect(h.haptic).toHaveBeenCalledTimes(2)
     rerender({ id: null })
@@ -157,7 +175,7 @@ describe("useConversationHaptics", () => {
 
   it("taps once while requests stay open, again for a new one after", () => {
     h.tabs.push({ id: "t1", conversationId: 1 })
-    h.conns.set("t1", { status: "prompting" })
+    h.conns.set("t1", { status: "prompting", ...NO_AGENTS })
     renderHook(() => useConversationHaptics("t1"))
     h.setRequests(1, [EVERY_KIND[0]])
     // A second request queued behind the first: still waiting, no tap.

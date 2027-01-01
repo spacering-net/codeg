@@ -1,0 +1,15 @@
+{
+  "id": "s0:codex:x:u2",
+  "turn_id": "turn-2",
+  "status": "completed",
+  "at": "2026-12-31T18:00:00Z",
+  "type": "user_message",
+  "source": "collab",
+  "content": [
+    {
+      "type": "text",
+      "text": "<agent-report from=\"ui\" agent_type=\"claude_code\" status=\"failed\">\n(You may have received this before.)\nNo access.\n</agent-report>\n\n<agent-message from=\"api-review\" agent_type=\"codex\">\nWhich port?\n</agent-message>\n\n<user-answer>\nWhich port? 8080.\n</user-answer>"
+    }
+  ],
+  "op_id": "cd-0f8c2b5e4a7d4c1e9b3a6d5f7e8c9a0b"
+}

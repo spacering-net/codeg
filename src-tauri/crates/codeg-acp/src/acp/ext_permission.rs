@@ -26,7 +26,10 @@
 //!    started ([`crate::acp::ext_bridge::ExplicitPermissionPolicy`]). Under
 //!    one, no extension hook runs and extension answers are refused.
 //! 3. Extension hooks.
-//! 4. The user.
+//! 4. For an agent another one started, whose own may do everything: Codeg, in
+//!    the user's place ([`crate::acp::collab::stand_in`]). Only where no
+//!    extension took a position.
+//! 5. The user.
 //!
 //! # Locks
 //!

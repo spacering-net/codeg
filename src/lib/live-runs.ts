@@ -19,11 +19,10 @@
  *   launch card can't (a transcript can't tell a live task from one whose CLI
  *   died). Background shells there are left out: the task table lists them,
  *   with a stop.
- * - **Delegations** — codeg's `delegate_to_agent` children. WHICH still run is
- *   the parent's `delegatedChildren` (the backend's word, recovered by a
- *   snapshot); the `DelegationProvider` binding only supplies who and what.
- *   A child with a finished binding is on its way out and is not listed; one
- *   with none (its call never got a card) is listed bare.
+ * - **Agents** — the ones the conversation started through codeg
+ *   (`start_agent`) that have work left, whatever holds it up. They are
+ *   conversations of their own, so they are read from the tree of agents
+ *   (`useCollabTree`) and not from the connection.
  *
  * Kept dependency-free of React for unit testing.
  */
@@ -34,22 +33,11 @@ import type {
 } from "@/lib/adapters/ai-elements-adapter"
 import { toolStepKind } from "@/lib/activity/describe-tool-call"
 import { liveAsyncTasks } from "@/lib/async-tasks"
+import { collabAgentIsAtWork, type CollabAgent } from "@/lib/collab"
 import { isUnsettledToolCall } from "@/lib/tool-call-lifecycle"
 import type { BackgroundTaskKind } from "@/lib/agent-contract"
-import type {
-  AgentType,
-  AsyncTaskRecord,
-  BackgroundOutstandingTask,
-} from "@/lib/types"
+import type { AsyncTaskRecord, BackgroundOutstandingTask } from "@/lib/types"
 import type { TimelineTurnView } from "@/stores/conversation-runtime/shape"
-
-/** The parts of a `DelegationProvider` binding the list reads. */
-export interface LiveRunDelegationBinding {
-  parentToolUseId: string
-  childConnectionId: string
-  agentType: AgentType
-  status: "running" | "ok" | "err"
-}
 
 /** One of the agent's own sub-agents still running. */
 export interface LiveSubAgentRun {
@@ -66,28 +54,16 @@ export interface LiveSubAgentRun {
   startedAt: number | null
 }
 
-/** One codeg delegation still running. */
-export interface LiveDelegationRun<
-  B extends LiveRunDelegationBinding = LiveRunDelegationBinding,
-> {
-  childConnectionId: string
-  /** `null` when no card's binding names this child. */
-  binding: B | null
-}
-
-export interface LiveRuns<
-  B extends LiveRunDelegationBinding = LiveRunDelegationBinding,
-> {
+export interface LiveRuns {
   tasks: AsyncTaskRecord[]
   subagents: LiveSubAgentRun[]
-  delegations: LiveDelegationRun<B>[]
+  /** The agents it started that have work left. */
+  agents: CollabAgent[]
   /** Rows in all three — what the chip says. */
   count: number
 }
 
-export interface LiveRunsInput<
-  B extends LiveRunDelegationBinding = LiveRunDelegationBinding,
-> {
+export interface LiveRunsInput {
   asyncTasks: readonly AsyncTaskRecord[]
   /** The background work the live transcript says still runs
    *  (`transcriptBackgroundTasks`); a task `asyncTasks` or `backgroundTasks`
@@ -100,9 +76,9 @@ export interface LiveRunsInput<
   nativeShellTasks?: boolean
   /** A background sub-agent's launch card, by its tool call id. */
   findLaunchCard: (toolCallId: string) => AdaptedToolCallPart | null
-  delegatedChildren: readonly string[]
-  /** This connection's delegation bindings, finished ones included. */
-  delegationBindings: readonly B[]
+  /** The agents the conversation started (`collabAgentsOf`), those done
+   *  included. */
+  agents: readonly CollabAgent[]
 }
 
 /**
@@ -124,9 +100,7 @@ export function withTranscriptCalls(
   })
 }
 
-export function collectLiveRuns<B extends LiveRunDelegationBinding>(
-  input: LiveRunsInput<B>
-): LiveRuns<B> {
+export function collectLiveRuns(input: LiveRunsInput): LiveRuns {
   const tasks = liveAsyncTasks(input.asyncTasks as AsyncTaskRecord[])
   if (input.transcriptTasks && input.transcriptTasks.length > 0) {
     // Every record the connection has, settled ones too: a task it reports
@@ -197,31 +171,13 @@ export function collectLiveRuns<B extends LiveRunDelegationBinding>(
     })
   }
 
-  // A child can be bound more than once (a resume re-binds it); the running
-  // binding is the one that speaks for it.
-  const bindingByChild = new Map<string, B>()
-  for (const binding of input.delegationBindings) {
-    const current = bindingByChild.get(binding.childConnectionId)
-    if (!current || binding.status === "running") {
-      bindingByChild.set(binding.childConnectionId, binding)
-    }
-  }
-  const delegations: LiveDelegationRun<B>[] = []
-  const seenChildren = new Set<string>()
-  for (const child of input.delegatedChildren) {
-    if (seenChildren.has(child)) continue
-    seenChildren.add(child)
-    const binding = bindingByChild.get(child) ?? null
-    // Its completion is already in: it leaves with the backend's next word.
-    if (binding && binding.status !== "running") continue
-    delegations.push({ childConnectionId: child, binding })
-  }
+  const agents = input.agents.filter(collabAgentIsAtWork)
 
   return {
     tasks,
     subagents,
-    delegations,
-    count: tasks.length + subagents.length + delegations.length,
+    agents,
+    count: tasks.length + subagents.length + agents.length,
   }
 }
 

@@ -1,4 +1,4 @@
-//! `codeg-cli run`: one prompt, one turn.
+//! `codeg-cli run`: one prompt, until all it set going is done.
 //!
 //! reserve → start → long-poll events → result. The runtime owns the run, so
 //! this side only has to be careful about three things: a lost `start`

@@ -5305,6 +5305,43 @@ async fn a_message_sent_while_the_brain_waits_on_its_question_skips_it() {
     assert_eq!(second.status, Some(OwnerStatus::Queued), "it goes after the turn");
 }
 
+/// One asked with codeg-mcp's tool is kept: its call returns, so that the agent
+/// reads the message, and the owner may still answer.
+#[tokio::test]
+async fn a_message_sent_past_a_kept_question_leaves_it() {
+    use crate::db::service::pending_question_service::{self as kept, QuestionState};
+
+    let (engine, _tmp) = configured().await;
+    let (db, bot) = (&engine.db.conn, engine.bot().await);
+    engine.manager.install_selection_db(db.clone());
+    engine.manager.install_collab(crate::acp::collab::testing::idle(db));
+    let seg = open_segment(&engine).await;
+    let first = engine.send_owner_message("first".into(), Vec::new(), None).await.unwrap();
+    let batch = turn_with(&engine, seg, "pa-kept", &[first.id], &[]).await;
+    let (_rx, state) = live_connection(&engine, seg, "pa-kept").await;
+    let conversation = a_conversation(&engine).await;
+    {
+        let mut s = state.write().await;
+        s.turn_in_flight = true;
+        s.conversation_id = Some(conversation);
+    }
+    engine.begin_turn_for_test("pa-kept", seg, batch, BatchKind::Delivery, false, false).await;
+    engine.set_turn_owner_rows_for_test(vec![first.id]).await;
+    let spec = ask_spec("q1", "Scope", &["A", "B"]);
+    let asked = kept_question(&engine, conversation, spec.clone(), None).await;
+    emit(&engine, &state, "pa-kept", asks(&asked, spec), true).await;
+
+    let second = engine
+        .send_owner_message("only the parser, not the UI".into(), Vec::new(), None)
+        .await
+        .unwrap();
+    assert_eq!(second.status, Some(OwnerStatus::Queued), "it goes after the turn");
+    let question = kept::get(db, &asked).await.unwrap().unwrap();
+    assert_eq!(question.state, QuestionState::Detached, "its call returns");
+    let row = svc::row_by_ref(db, bot, TimelineKind::Question, &asked).await.unwrap().unwrap();
+    assert_eq!(data_of(&row)["state"], "pending");
+}
+
 /// With attachments, the blocks are the whole of what goes over the wire:
 /// the message's text leads them.
 #[tokio::test]
@@ -6398,6 +6435,31 @@ async fn a_question_asked_for_another_assistants_request_shows_where_it_began() 
     assert_eq!(data_of(&mirror)["state"], "resolved");
 }
 
+/// A conversation of `engine`'s, for its session.
+async fn a_conversation(engine: &PersonalAgentEngine) -> i32 {
+    use crate::db::test_helpers::{seed_conversation, seed_folder};
+    let folder = seed_folder(&engine.db, "/work/kept").await;
+    seed_conversation(&engine.db, folder, AgentType::ClaudeCode).await
+}
+
+/// One the agent asked with codeg-mcp's `ask_user_question`; its call waits.
+async fn kept_question(
+    engine: &PersonalAgentEngine,
+    conversation: i32,
+    spec: crate::acp::question::QuestionSpec,
+    for_input: Option<String>,
+) -> String {
+    use crate::db::service::pending_question_service as kept;
+    let id = kept::new_id();
+    let asked = json!([spec]).to_string();
+    kept::ask(&engine.db.conn, &id, conversation, asked, for_input).await.unwrap();
+    id
+}
+
+fn asks(id: &str, spec: crate::acp::question::QuestionSpec) -> AcpEvent {
+    AcpEvent::QuestionRequest { question_id: id.to_string(), questions: vec![spec] }
+}
+
 #[tokio::test]
 async fn a_question_of_a_turn_with_several_sources_lists_them_and_mirrors_nothing() {
     let (host, w1, _tmp) = hosted().await;
@@ -6412,22 +6474,21 @@ async fn a_question_of_a_turn_with_several_sources_lists_them_and_mirrors_nothin
     let ev: Vec<i32> = pending_message_events(&review, w2).await.iter().map(|e| e.id).collect();
     assert_eq!(ev.len(), 2);
     turn_with(&review, seg, "rv-1", &[], &ev).await;
-    review.note_ask_for("rv-1", None).await;
-    review
-        .feed_for_test("rv-1", 1, AcpEvent::QuestionRequest { question_id: "q2".into(), questions: vec![question("a")] })
-        .await;
-    let own = svc::row_by_ref(&review.db.conn, w2, TimelineKind::Question, "q2").await.unwrap().unwrap();
+    // Two are asked at the same time, one of them for an input it names: each
+    // goes by its own, whichever is told first.
+    let conversation = a_conversation(&review).await;
+    let unnamed = kept_question(&review, conversation, question("a"), None).await;
+    let named = kept_question(&review, conversation, question("b"), Some("m1".into())).await;
+    review.feed_for_test("rv-1", 1, asks(&named, question("b"))).await;
+    review.feed_for_test("rv-1", 2, asks(&unnamed, question("a"))).await;
+    let own = svc::row_by_ref(&review.db.conn, w2, TimelineKind::Question, &unnamed).await.unwrap().unwrap();
     assert_eq!(data_of(&own)["inputs"].as_array().unwrap().len(), 2);
     assert!(data_of(&own).get("mirrors").is_none());
     for bot in [primary.bot().await, w1] {
-        assert!(svc::row_by_ref(&review.db.conn, bot, TimelineKind::Question, "q2").await.unwrap().is_none());
+        assert!(svc::row_by_ref(&review.db.conn, bot, TimelineKind::Question, &unnamed).await.unwrap().is_none());
     }
     // Named: it shows where that one began.
-    review.note_ask_for("rv-1", Some(format!("m{}", 1))).await;
-    review
-        .feed_for_test("rv-1", 2, AcpEvent::QuestionRequest { question_id: "q3".into(), questions: vec![question("b")] })
-        .await;
-    assert!(svc::row_by_ref(&review.db.conn, primary.bot().await, TimelineKind::Question, "q3")
+    assert!(svc::row_by_ref(&review.db.conn, primary.bot().await, TimelineKind::Question, &named)
         .await
         .unwrap()
         .is_some());
@@ -9787,6 +9848,163 @@ async fn one_wait_is_one_card_and_a_dropped_one_is_found() {
     engine.manager.disconnect("c-2").await.ok();
     engine.ask_tick().await;
     assert_eq!(ask_cards(&engine).await[1].state, "withdrawn");
+}
+
+/// A kept question outlives the connection it was asked on, and so does its
+/// card, until it is settled.
+#[tokio::test]
+async fn a_kept_question_keeps_its_card_without_its_connection() {
+    use crate::db::service::pending_question_service as kept;
+
+    let (engine, tmp) = configured().await;
+    let db = &engine.db.conn;
+    let (id, _rx, _state, conversation) =
+        live_session_dispatch(&engine, &tmp, "c-kq", DispatchState::Running).await;
+    engine.open_round("c-kq", id).await;
+    let questions = vec![ask_spec("k", "Which", &["A", "B"])];
+    let question_id = kept::new_id();
+    let asked = json!(questions).to_string();
+    kept::ask(db, &question_id, conversation, asked, None).await.unwrap();
+    let request = AcpEvent::QuestionRequest {
+        question_id: question_id.clone(),
+        questions,
+    };
+    engine.feed_for_test("c-kq", 1, request).await;
+    // Nothing of it is on the connection, as on one that is gone.
+    engine.sweep_asks().await;
+    assert_eq!(ask_cards(&engine).await[0].state, "asking");
+    assert!(kept::close(db, &question_id).await.unwrap());
+    engine.sweep_asks().await;
+    assert_eq!(ask_cards(&engine).await[0].state, "withdrawn");
+}
+
+/// The assistant's own question waits through a restart. The owner answers it
+/// on the page with no session there, and what they said is in the assistant's
+/// next delivery, once.
+#[tokio::test]
+async fn the_owners_late_answer_comes_with_the_next_delivery() {
+    use crate::acp::question::{QuestionAnswer, QuestionAnswerItem};
+    use crate::acp::types::AnswerOutcome;
+    use crate::db::service::collab_service;
+    use crate::db::service::pending_question_service as kept;
+
+    let (engine, _tmp, conversation, question_id) = asked_and_gone().await;
+    let (db, bot) = (&engine.db.conn, engine.bot().await);
+    let row = svc::row_by_ref(db, bot, TimelineKind::Question, &question_id).await;
+    let row = row.unwrap().expect("its row").id;
+
+    engine.boot_for_test().await;
+    kept::detach(db, &question_id).await.unwrap();
+    let now = svc::get_row(db, row).await.unwrap().unwrap();
+    assert_eq!(data_of(&now)["state"], "pending");
+
+    let answer = |label: &str| QuestionAnswer {
+        answers: vec![QuestionAnswerItem {
+            question_id: "k".into(),
+            labels: vec![label.into()],
+        }],
+        declined: false,
+    };
+    let first = engine.answer_question(&question_id, answer("A")).await;
+    assert!(matches!(first, Ok(AnswerOutcome::Answered(_))), "{first:?}");
+    let second = engine.answer_question(&question_id, answer("B")).await;
+    assert!(matches!(second, Ok(AnswerOutcome::AlreadyAnswered(_))), "{second:?}");
+    let now = svc::get_row(db, row).await.unwrap().unwrap();
+    assert_eq!(data_of(&now)["state"], "answered");
+    let told = svc::pending_events(db, bot).await.unwrap();
+    let told: Vec<_> = told.iter().filter(|e| e.kind == "owner_answer").collect();
+    assert_eq!(told.len(), 1);
+    assert!(told[0].wake && told[0].summary.contains("Answer: A"), "{}", told[0].summary);
+    assert!(collab_service::inbox(db, conversation).await.unwrap().is_empty());
+}
+
+/// The owner's stop closes what the assistant still asks, though its session is
+/// gone; what the engine calls off by itself doesn't.
+#[tokio::test]
+async fn the_owners_stop_closes_what_the_assistant_asks() {
+    use crate::db::service::pending_question_service::{self as kept, QuestionState};
+
+    let (engine, _tmp, _conversation, question_id) = asked_and_gone().await;
+    let (db, bot) = (&engine.db.conn, engine.bot().await);
+    engine.cancel_turn().await.unwrap();
+    let question = kept::get(db, &question_id).await.unwrap().unwrap();
+    assert!(QuestionState::OPEN.contains(&question.state));
+
+    engine.stop().await.unwrap();
+    let question = kept::get(db, &question_id).await.unwrap().unwrap();
+    assert_eq!(question.state, QuestionState::Closed);
+    let row = svc::row_by_ref(db, bot, TimelineKind::Question, &question_id).await;
+    assert_eq!(data_of(&row.unwrap().unwrap())["state"], "withdrawn");
+}
+
+/// A question outlives the session it was asked in, also when the assistant goes
+/// on in another: its answer reaches it there, and its owner's stop closes it.
+#[tokio::test]
+async fn a_question_of_an_earlier_session_is_still_the_assistants() {
+    use crate::acp::question::{QuestionAnswer, QuestionAnswerItem};
+    use crate::acp::types::AnswerOutcome;
+    use crate::db::service::collab_service;
+    use crate::db::service::pending_question_service::{self as kept, QuestionState};
+
+    let (engine, _tmp, conversation, question_id) = asked_and_gone().await;
+    let (db, bot) = (&engine.db.conn, engine.bot().await);
+    let left = kept_question(&engine, conversation, ask_spec("l", "Left", &["A"]), None).await;
+    let earlier = svc::open_segment(db, bot).await.unwrap().unwrap().id;
+    let (_rx, state) = live_connection(&engine, earlier, "pa-kq2").await;
+    state.write().await.conversation_id = Some(conversation);
+    emit(&engine, &state, "pa-kq2", asks(&left, ask_spec("l", "Left", &["A"])), true).await;
+    engine.end_segment_for_test(earlier, SegmentReason::Manual).await;
+    for id in [&question_id, &left] {
+        kept::detach(db, id).await.unwrap();
+        let question = kept::get(db, id).await.unwrap().unwrap();
+        assert_eq!(question.state, QuestionState::Detached, "it isn't closed");
+        let row = svc::row_by_ref(db, bot, TimelineKind::Question, id).await.unwrap().unwrap();
+        assert_eq!(data_of(&row)["state"], "pending");
+    }
+    let now = open_segment(&engine).await;
+    let there = {
+        use crate::db::test_helpers::{seed_conversation, seed_folder};
+        let folder = seed_folder(&engine.db, "/work/next").await;
+        seed_conversation(&engine.db, folder, AgentType::ClaudeCode).await
+    };
+    svc::set_segment_session(db, now, Some(there), None).await.unwrap();
+
+    let answer = QuestionAnswer {
+        answers: vec![QuestionAnswerItem {
+            question_id: "k".into(),
+            labels: vec!["A".into()],
+        }],
+        declined: false,
+    };
+    let answered = engine.answer_question(&question_id, answer).await;
+    assert!(matches!(answered, Ok(AnswerOutcome::Answered(_))), "{answered:?}");
+    engine.look_at_kept_questions().await;
+    let told = svc::pending_events(db, bot).await.unwrap();
+    assert_eq!(told.iter().filter(|e| e.kind == "owner_answer").count(), 1);
+    assert!(collab_service::inbox(db, conversation).await.unwrap().is_empty());
+
+    engine.stop().await.unwrap();
+    let question = kept::get(db, &left).await.unwrap().unwrap();
+    assert_eq!(question.state, QuestionState::Closed);
+}
+
+/// An assistant that asked its owner something with codeg-mcp's tool, and whose
+/// session is gone: also its conversation, and the question.
+async fn asked_and_gone() -> (Arc<PersonalAgentEngine>, tempfile::TempDir, i32, String) {
+    let (engine, tmp) = configured().await;
+    let db = &engine.db.conn;
+    engine.manager.install_selection_db(db.clone());
+    engine.manager.install_collab(crate::acp::collab::testing::idle(db));
+    let segment = open_segment(&engine).await;
+    let conversation = a_conversation(&engine).await;
+    svc::set_segment_session(db, segment, Some(conversation), None).await.unwrap();
+    let (_rx, state) = live_connection(&engine, segment, "pa-kq").await;
+    let spec = ask_spec("k", "Which", &["A", "B"]);
+    let question_id = kept_question(&engine, conversation, spec.clone(), None).await;
+    emit(&engine, &state, "pa-kq", asks(&question_id, spec), true).await;
+    engine.manager.connections.lock().await.remove("pa-kq");
+    engine.state.lock().await.connection_id = None;
+    (engine, tmp, conversation, question_id)
 }
 
 /// 1.9 ⑨ ⑪ ⑫: the owner's setting, a secret, a taken-over session — the

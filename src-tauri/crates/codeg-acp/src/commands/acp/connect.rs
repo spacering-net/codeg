@@ -1094,7 +1094,7 @@ pub async fn acp_describe_agent_options_core(
     let instance =
         probed_instance(db, data_dir, agent_type, instance, folder_id, new_session).await?;
     // Build the same runtime env delegation/acp_connect would build so
-    // probe sees exactly what `delegate_to_agent` will see at runtime.
+    // probe sees exactly what `start_agent` will see at runtime.
     // Without this, the settings UI could show options that the agent
     // never advertises in production (settings override an API URL,
     // model_provider injects a different model list, etc.).
@@ -1159,7 +1159,7 @@ pub async fn acp_cancel(
     if stopped {
         return Ok(());
     }
-    manager.cancel(&db.conn, &connection_id).await
+    manager.user_cancels(&db.conn, &connection_id).await
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -1250,7 +1250,8 @@ pub async fn acp_disconnect(
             .await
             .map(Some);
     }
-    manager.disconnect(&connection_id).await.map(|()| None)
+    // A client's way to open the conversation anew: what it started goes on.
+    manager.let_go(&connection_id).await.map(|()| None)
 }
 
 #[cfg(feature = "tauri-runtime")]

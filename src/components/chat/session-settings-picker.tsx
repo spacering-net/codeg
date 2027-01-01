@@ -7,6 +7,8 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type ReactElement,
+  type ReactNode,
   type RefObject,
 } from "react"
 import {
@@ -61,6 +63,17 @@ import { cn } from "@/lib/utils"
 
 type OnChange = (target: SessionSettingTarget, value: string) => void
 
+/** For settings that are not the session's: the panel opens from a button of
+ *  the host's, whatever there is to set yet. */
+export interface SettingsOwnButton {
+  trigger: ReactElement
+  /** What the panel is headed with. */
+  title: string
+  /** Under the settings: what is awaited, or what went wrong. */
+  notice: ReactNode
+  onOpenChange: (open: boolean) => void
+}
+
 interface SessionSettingsPickerProps {
   agentType: AgentType | null
   /** Ordered by `buildSessionSettings`. Empty → the placeholder, or nothing. */
@@ -77,6 +90,8 @@ interface SessionSettingsPickerProps {
    *  chip is always there — an agent still loading, or that cannot run, is
    *  one to switch away from — and the popover stays open over a switch. */
   agentPicker?: ComposerAgentPicker | null
+  /** The panel only, without the chip. */
+  own?: SettingsOwnButton
   /**
    * Fit the chip to the room its slot has, dropping values by priority
    * (`fitSummaryParts`) instead of squeezing them all. The picker then
@@ -277,6 +292,7 @@ export function SessionSettingsPicker({
   onChange,
   onOpen,
   agentPicker = null,
+  own,
   fit = false,
   iconOnly = false,
   brief = false,
@@ -301,9 +317,9 @@ export function SessionSettingsPicker({
 
   // A popover left open over a session that lost its settings would reopen
   // the moment they come back.
-  if (open && settings.length === 0 && !agentPicker) setOpen(false)
+  if (open && settings.length === 0 && !agentPicker && !own) setOpen(false)
 
-  if (settings.length === 0 && !agentPicker) {
+  if (settings.length === 0 && !agentPicker && !own) {
     if (!loadingLabel) return null
     const placeholder = (
       <SettingsPlaceholder
@@ -363,6 +379,7 @@ export function SessionSettingsPicker({
       settings={settings}
       loadingLabel={loadingLabel}
       agentPicker={agentPicker}
+      own={own}
       parts={parts}
       textRef={textRef}
       label={label}
@@ -386,6 +403,7 @@ function SettingsChip({
   settings,
   loadingLabel,
   agentPicker,
+  own,
   parts,
   textRef,
   label,
@@ -405,6 +423,7 @@ function SettingsChip({
   settings: SessionSetting[]
   loadingLabel: string | null
   agentPicker: ComposerAgentPicker | null
+  own?: SettingsOwnButton
   parts: SessionSetting[]
   textRef?: RefObject<HTMLElement | null>
   label: string
@@ -506,6 +525,7 @@ function SettingsChip({
     setOpen(to)
     if (to) onOpen?.()
     next?.onOpenChange(to)
+    own?.onOpenChange(to)
   }
   // One that can't be used as it is takes the panel, not the chip.
   const shown = next?.shown ?? null
@@ -534,7 +554,7 @@ function SettingsChip({
     signIn?.()
   }
 
-  const button = (
+  const button = own?.trigger ?? (
     <Button
       ref={triggerRef}
       variant="ghost"
@@ -632,7 +652,12 @@ function SettingsChip({
   // Said once for them all, and only once there is one.
   const waiting = !shown && settings.some((setting) => setting.waiting)
   const heading =
-    agentPicker && panelAgent && !empty ? (
+    // The phone's sheet has it as its own title.
+    own && !phone ? (
+      <p className="truncate px-2 pt-1 pb-1.5 text-sm font-medium">
+        {own.title}
+      </p>
+    ) : agentPicker && panelAgent && !empty ? (
       <>
         <div className="flex items-center gap-2 px-2 pt-1 pb-1.5 text-sm font-medium">
           <div
@@ -709,7 +734,11 @@ function SettingsChip({
       {loading ? <SettingsLoading label={loading} /> : null}
       {signInInstead ? (
         <SignInForModels onSignIn={openSignIn} />
-      ) : settings.length === 0 && !loading && !error && !trust ? (
+      ) : settings.length === 0 &&
+        !loading &&
+        !error &&
+        !trust &&
+        !own?.notice ? (
         <p className="px-2 py-1 text-xs text-muted-foreground">
           {t("noAgentSettings")}
         </p>
@@ -750,6 +779,7 @@ function SettingsChip({
           </Fragment>
         )
       })}
+      {own?.notice}
     </>
   )
   const pick = (value: string) => {
@@ -776,8 +806,8 @@ function SettingsChip({
     <PhoneSheet
       open={open}
       onOpenChange={handleOpenChange}
-      title={t("agentSettings")}
-      titleHidden
+      title={own?.title ?? t("agentSettings")}
+      titleHidden={!own}
       // Why the others can't be picked, which only a tooltip says elsewhere.
       hint={lockedHint}
       trigger={button}
@@ -827,7 +857,7 @@ function SettingsChip({
         // width follows the values: aligned there, so does the panel.
         align={fit ? "end" : "start"}
         collisionPadding={8}
-        aria-label={t("agentSettings")}
+        aria-label={own?.title ?? t("agentSettings")}
         tabIndex={-1}
         // Focus the panel itself rather than its first control: when that is
         // a search box, focusing it raises the on-screen keyboard on a touch

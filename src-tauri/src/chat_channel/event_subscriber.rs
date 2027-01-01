@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -17,6 +17,7 @@ use crate::acp::internal_bus::InternalEventBus;
 use crate::acp::manager::ConnectionManager;
 use crate::acp::types::{AcpEvent, ConnectionStatus, EventEnvelope};
 use crate::db::entities::conversation;
+use crate::db::service::pending_question_service::is_kept;
 use crate::db::service::{
     app_metadata_service, chat_channel_message_log_service, chat_channel_service,
 };
@@ -251,6 +252,9 @@ impl EventConfigCache {
 #[derive(Default)]
 struct ConnectionDirectory {
     linked: HashMap<String, i32>,
+    /// The kept questions (`pending_question_service`) told of that nobody has
+    /// settled.
+    asked: HashSet<String>,
     conn_mgr: Option<ConnectionManager>,
 }
 
@@ -258,6 +262,7 @@ impl ConnectionDirectory {
     fn new(conn_mgr: ConnectionManager) -> Self {
         Self {
             linked: HashMap::new(),
+            asked: HashSet::new(),
             conn_mgr: Some(conn_mgr),
         }
     }
@@ -291,6 +296,21 @@ impl ConnectionDirectory {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Whether `payload` is news: a kept question outlives its connection, and
+    /// is asked again on the next one. The ids of others are their connection's.
+    fn is_news(&mut self, payload: &AcpEvent) -> bool {
+        match payload {
+            AcpEvent::QuestionRequest { question_id, .. } if is_kept(question_id) => {
+                self.asked.insert(question_id.clone())
+            }
+            AcpEvent::QuestionResolved { question_id, .. } => {
+                self.asked.remove(question_id);
+                true
+            }
+            _ => true,
         }
     }
 
@@ -436,6 +456,9 @@ pub fn spawn_event_subscriber(
             };
 
             directory.observe(envelope_arc.as_ref(), &bridge).await;
+            if !directory.is_news(&envelope_arc.payload) {
+                continue;
+            }
             config.refresh_if_needed(&db_conn).await;
 
             // Prune stale debounce entries
@@ -694,7 +717,6 @@ mod permission_push_tests {
     use crate::db::test_helpers;
     use crate::models::agent::AgentType;
     use async_trait::async_trait;
-    use std::collections::HashSet;
     use tokio::sync::mpsc;
 
     /// Channel backend that records the rendered plain text of every message,
@@ -892,7 +914,8 @@ mod permission_push_tests {
             content_buffer: String::new(),
             tool_calls: Vec::new(),
             tool_call_inputs: HashMap::new(),
-            delegation_rendered: HashSet::new(),
+            agents: Vec::new(),
+            new_agents: Vec::new(),
             last_flushed: Instant::now(),
             pending_prompt: None,
             told_stop: None,
@@ -1173,6 +1196,27 @@ mod permission_push_tests {
         .await;
 
         assert_eq!(sent(&rec).await.len(), 1);
+    }
+
+    /// It is asked again on each connection its conversation is opened on.
+    #[test]
+    fn a_question_is_told_once_until_it_is_settled() {
+        let mut directory = ConnectionDirectory::default();
+        let asks = |id: &str| AcpEvent::QuestionRequest {
+            question_id: id.into(),
+            questions: Vec::new(),
+        };
+        assert!(directory.is_news(&asks("cq-1")));
+        assert!(!directory.is_news(&asks("cq-1")));
+        assert!(directory.is_news(&asks("cq-2")));
+        // Each connection counts its own from the start.
+        assert!(directory.is_news(&asks("g1:3")) && directory.is_news(&asks("g1:3")));
+        let settled = AcpEvent::QuestionResolved {
+            question_id: "cq-1".into(),
+            resolution: None,
+        };
+        assert!(directory.is_news(&settled));
+        assert!(directory.asked.contains("cq-2") && directory.asked.len() == 1);
     }
 
     /// A turn that leaves sub-agents at work is pushed once, when they have
@@ -2092,7 +2136,7 @@ mod permission_push_tests {
     /// A root conversation and a delegation child of it run as an assistant.
     /// Returns `(db, parent_id, child_id)`.
     async fn seed_parent_and_child() -> (crate::db::AppDatabase, i32, i32) {
-        use crate::acp::delegation::spawner::{AssistantLink, DelegationLink};
+        use crate::acp::delegation::link::{AssistantLink, DelegationLink};
         use crate::db::service::conversation_service;
         use crate::models::AssistantRunSnapshot;
 
@@ -2143,7 +2187,6 @@ mod permission_push_tests {
                 conversation_id,
                 folder_id: 1,
                 parent_conversation_id: None,
-                parent_tool_use_id: None,
             },
         }
     }

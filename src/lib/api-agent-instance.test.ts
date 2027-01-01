@@ -86,7 +86,7 @@ describe("a source on the wire", () => {
     const settings = {
       enabled: true,
       depth_limit: 1,
-      completed_cache_max_mb: 0,
+      parallel_limit: 8,
       agent_defaults: {
         codex: { agent_instance: "codex@work", config_values: {} },
       },

@@ -38,9 +38,9 @@
 //!
 //! `<segment>:<kind>:<session>:<ref>` with `<ref>` = `tool:<call>`,
 //! `task:<task>`, or `live:<turn>:<n>` for what has no id of its own; a
-//! call's derived items append `:subagent` / `:delegation`, and a call id an
-//! agent uses again in a later turn gets `@<n>`, and so does the failure of a
-//! turn's later attempt. From the connection's second session, or second
+//! call's derived item appends `:subagent`, and a call id an agent uses again
+//! in a later turn gets `@<n>`, and so does the failure of a turn's later
+//! attempt. From the connection's second session, or second
 //! process, on, `<session>` ends in `#<n>`. They are deterministic and unique
 //! within the connection, not equal to history's. OpenCode's follow
 //! `item_ids::opencode`: its provisional prompt and error ids are rebound by
@@ -76,8 +76,8 @@ use codeg_protocol::agent::{
 
 use crate::acp::feedback::{FeedbackItem, FeedbackStatus};
 use crate::acp::types::{
-    AcpEvent, ConnectionStatus, DelegationResultSummary, PlanEntryInfo, SessionFailureRecord,
-    ToolApprovalInfo, TurnCompletionOrigin, UserMessageBlock,
+    AcpEvent, ConnectionStatus, PlanEntryInfo, SessionFailureRecord, ToolApprovalInfo,
+    TurnCompletionOrigin, UserMessageBlock,
 };
 use crate::models::agent::AgentType;
 
@@ -87,44 +87,6 @@ use self::session::SessionFacts;
 
 pub(crate) use self::session::config_options;
 pub use self::session::MODE_OPTION_ID;
-
-/// The `delegation` item of a `DelegationStarted`: what the child conversation
-/// is, for the row of the call that started it. `None` for any other event.
-pub(crate) fn delegation_body(event: &AcpEvent) -> Option<ItemBody> {
-    let AcpEvent::DelegationStarted {
-        child_connection_id,
-        child_conversation_id,
-        agent_type,
-        task_preview,
-        task_id,
-        assistant_id,
-        assistant_name,
-        ..
-    } = event
-    else {
-        return None;
-    };
-    Some(ItemBody::Delegation {
-        task_id: task_id.clone(),
-        child_conversation_id: Some(*child_conversation_id),
-        child_connection_id: some_text(child_connection_id),
-        agent: Some(codeg_protocol::agent::AgentInstanceId::default_for(*agent_type)),
-        preview: some_text(task_preview),
-        assistant_id: *assistant_id,
-        assistant_name: assistant_name.clone(),
-    })
-}
-
-/// How a delegation that ended with `result` shows.
-pub(crate) fn delegation_status(result: &DelegationResultSummary) -> ItemStatus {
-    match result {
-        DelegationResultSummary::Ok { .. } => ItemStatus::Completed,
-        DelegationResultSummary::Err { error_code } if error_code == "canceled" => {
-            ItemStatus::Cancelled
-        }
-        DelegationResultSummary::Err { .. } => ItemStatus::Failed,
-    }
-}
 
 /// An approval record as the call's answered approval. The record keeps no
 /// request id or option id: the request id is `approval:<tool call id>`.
@@ -203,8 +165,6 @@ pub struct ItemMapper {
     tasks: HashMap<String, Task>,
     /// Background work that ended.
     past_tasks: Recent<PastTask>,
-    /// Delegations by the call that made them.
-    delegations: HashMap<String, Item>,
     /// The latest revision seen of each failure record.
     failures: Recent<u64>,
     facts: SessionFacts,
@@ -291,7 +251,6 @@ impl ItemMapper {
             approvals: HashMap::new(),
             tasks: HashMap::new(),
             past_tasks: Recent::new(),
-            delegations: HashMap::new(),
             failures: Recent::new(),
             facts: SessionFacts::default(),
         }
@@ -488,18 +447,6 @@ impl ItemMapper {
             AcpEvent::BackgroundTaskProgress {
                 tool_use_id, meta, ..
             } => self.background_progress(tool_use_id, meta, &mut out),
-            AcpEvent::DelegationStarted {
-                parent_tool_use_id, ..
-            } => {
-                if let Some(body) = delegation_body(event) {
-                    self.delegation_started(parent_tool_use_id, body, now, &mut out);
-                }
-            }
-            AcpEvent::DelegationCompleted {
-                parent_tool_use_id,
-                result,
-                ..
-            } => self.delegation_completed(parent_tool_use_id, result, &mut out),
             AcpEvent::TurnComplete {
                 origin,
                 stop_reason,
@@ -568,7 +515,7 @@ impl ItemMapper {
             | AcpEvent::UsageLimitsReport { .. }
             | AcpEvent::ComposerModeChanged { .. }
             | AcpEvent::SessionLoadFailed { .. }
-            | AcpEvent::DelegationChildRunning { .. }
+            | AcpEvent::AgentsAtWork { .. }
             | AcpEvent::ConnectionReplaced { .. }
             | AcpEvent::UserPromptSent { .. } => {}
         }

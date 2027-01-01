@@ -11,21 +11,7 @@ import type { EventEnvelope } from "@/lib/types"
 // physical Tauri/WebSocket subscription; consumers register callbacks here
 // instead of opening a second listener. See `useAcpEvent` below.
 
-/** How an envelope reached the subscribers, when that matters to them. */
-export interface AcpEventDelivery {
-  /**
-   * Synthesized by `seedDelegationsFromSnapshot` from a snapshot's
-   * `active_delegations` rather than received live: the `delegation_started`
-   * of a delegation that was ALREADY running when this client attached — so its
-   * child is mid-turn, and may already be parked on the user.
-   */
-  seededFromSnapshot: boolean
-}
-
-type EventSubscriberHandler = (
-  envelope: EventEnvelope,
-  delivery?: AcpEventDelivery
-) => void
+type EventSubscriberHandler = (envelope: EventEnvelope) => void
 export type EventSubscriberRef = { current: EventSubscriberHandler }
 
 export interface AcpEventSubscriberApi {

@@ -1,13 +1,6 @@
 "use client"
 
-import {
-  memo,
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-  type ReactNode,
-} from "react"
+import { memo, useMemo, useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import { ActivityIcon, BanIcon, RotateCcwIcon } from "lucide-react"
 
@@ -49,12 +42,6 @@ import { useDisclosure } from "../disclosure-store"
 import { ProgressLine } from "../progress-line"
 import { RailDot, RailIcon } from "../rail-icon"
 import { useStatusText } from "../step-visuals"
-import { useChildProgress, useChildWords } from "../use-child-progress"
-import {
-  formatClock,
-  LIVE_CLOCK_AFTER_MS,
-  useLiveElapsed,
-} from "../use-live-elapsed"
 import type { ToolStep } from "./explore-rows"
 import { GenericRow } from "./generic-row"
 
@@ -73,13 +60,11 @@ function useLatestTaskRow(
 }
 
 /**
- * One delegation, start to finish: `Codex  #14be49e7  Update the stale
- * snapshot…  done · 1m 34s` — the task it was handed on the title line — and,
- * once it reports back, the first line of its result beside "Open
- * conversation ↗" (usable while it still runs, beside what it is doing now;
- * a skeleton holds that line only while it starts). The panel holds the whole
- * task, when the title line cuts it short. The agent's
- * `get_delegation_status` checks are rows of their own
+ * A delegation of a conversation from before `start_agent`: `Codex  #14be49e7
+ * Update the stale snapshot…  done · 1m 34s` — the task it was handed on the
+ * title line — and the first line of its result beside "Open conversation ↗".
+ * The panel holds the whole task, when the title line cuts it short. The
+ * agent's `get_delegation_status` checks are rows of their own
  * (`DelegationPollsRow`); the newest says how it ended.
  */
 export const DelegationRow = memo(function DelegationRow({
@@ -88,9 +73,9 @@ export const DelegationRow = memo(function DelegationRow({
   step: ToolStep
 }) {
   const { part } = step
-  // The newest report on its task: what its step bar and result read once it
-  // is no longer working — and, with nothing live or stored to go by, how it
-  // ended. The polls were handed over by this call's own task id.
+  // The newest report on its task: what its step bar and result read, and,
+  // with nothing stored to go by, how it ended. The polls were handed over by
+  // this call's own task id.
   const latest = useLatestTaskRow(step.laterPolls, delegateCallTaskId(part))
   const source = useMemo(
     () => ({
@@ -119,9 +104,7 @@ export const DelegationRow = memo(function DelegationRow({
 /**
  * `resume_delegation`: the interrupted sub-agent running again, drawn as the
  * delegation row itself — a ⟳ on its ring says it came back, and the panel
- * adds why it was resumed. Its own call id is never a binding key (the broker
- * re-binds the child to the original `delegate_to_agent` call), so the
- * sub-agent is found by the task id in its arguments.
+ * adds why it was resumed.
  *
  * A refused resume (`not_resumable`, an unknown task) revived nothing: it
  * draws `fallback`, the workbench row that states the reason.
@@ -201,35 +184,18 @@ function DelegationStepRow({
   const viewerHost = useSessionViewerHost()
   const [dialogOpen, setDialogOpen] = useState(false)
   const status = delegationStepStatus(model.status)
-  const working = status === "running" || status === "awaiting"
-  // While it works, its own connection is the freshest source; the reports
-  // its checks returned cover the rest (and, once it is done, say how it
-  // ended).
-  const liveProgress = useChildProgress(
-    working ? model.childConnectionId : null
-  )
-  const progress = liveProgress ?? latest?.report.progress ?? null
-  // Until it calls a tool there are no steps to show: what it says is, or
-  // that it is thinking.
-  const words = useChildWords(
-    working && !progress ? model.childConnectionId : null
-  )
+  const progress = latest?.report.progress ?? null
   const [open, setOpen] = useDisclosure(step.key, { defaultOpen: false })
   // The task on the title line, as one line; the panel repeats it only when
   // that line cuts it short (and holds it while open, whatever the width).
   const taskLine = model.task?.replace(/\s+/g, " ").trim() || null
   const { ref: taskRef, truncated: taskCut } =
     useTruncation<HTMLSpanElement>(taskLine)
-  const elapsed = useLiveElapsed(step.key, status === "running")
 
   const result =
     model.status === "ok" || model.status === "err"
       ? previewLine(latest?.report.text, RESULT_PREVIEW_CHARS)
       : null
-  // While it works, what it is doing now stands where the result will be.
-  const doing = progress?.lastStep ?? (words === "" ? t("row.thinking") : words)
-  const current = working && status !== "awaiting" ? doing : null
-  const summary = result ?? current ?? null
   const openSession =
     model.childConversationId != null
       ? () =>
@@ -275,21 +241,15 @@ function DelegationStepRow({
           <DelegationStatusWord
             status={model.status}
             errorCode={model.errorCode}
-            pausedUntil={model.pausedUntil}
             durationMs={latest?.report.durationMs ?? null}
-            clock={
-              elapsed !== null && elapsed >= LIVE_CLOCK_AFTER_MS
-                ? formatClock(elapsed)
-                : null
-            }
           />
         }
         addon={
           <ProgressLine
             progress={progress}
             working={status === "running"}
-            summary={summary}
-            summaryLive={!result}
+            summary={result}
+            summaryLive={false}
             onOpenSession={openSession}
           />
         }
@@ -365,7 +325,7 @@ function DelegationStepRow({
           open={dialogOpen}
           onOpenChange={setDialogOpen}
           childConversationId={model.childConversationId}
-          childConnectionId={model.childConnectionId}
+          childConnectionId={null}
           identity={model.identity}
         />
       ) : null}
@@ -375,78 +335,7 @@ function DelegationStepRow({
 
 type BadgeStatus = DelegationTaskRow["badge"]["status"]
 
-/** A delegation's checks, as the status rows that carry their results and any
- *  pending decision. `onStatusChange` hears what each row shows and
- *  `onOpenChange` whether its panel is open, keyed by row. */
-function PollRows({
-  rows,
-  onStatusChange,
-  onOpenChange,
-}: {
-  rows: DelegationTaskRow[]
-  onStatusChange: (key: string, status: BadgeStatus | null) => void
-  onOpenChange: (key: string, open: boolean) => void
-}) {
-  return (
-    <div className="space-y-0.5">
-      {rows.map((row) => (
-        <PollRow
-          key={row.key}
-          row={row}
-          onStatusChange={onStatusChange}
-          onOpenChange={onOpenChange}
-        />
-      ))}
-    </div>
-  )
-}
-
-function PollRow({
-  row,
-  onStatusChange,
-  onOpenChange,
-  variant,
-}: {
-  row: DelegationTaskRow
-  onStatusChange: (key: string, status: BadgeStatus | null) => void
-  onOpenChange: (key: string, open: boolean) => void
-  variant?: "main" | "child"
-}) {
-  const report = useCallback(
-    (status: BadgeStatus) => onStatusChange(row.key, status),
-    [onStatusChange, row.key]
-  )
-  const reportOpen = useCallback(
-    (open: boolean) => onOpenChange(row.key, open),
-    [onOpenChange, row.key]
-  )
-  // Gone (its group folded), the row says nothing more: what it said last
-  // goes with it, so the group reads its polls — newer ones too — again.
-  useEffect(
-    () => () => {
-      onStatusChange(row.key, null)
-      onOpenChange(row.key, false)
-    },
-    [onStatusChange, onOpenChange, row.key]
-  )
-  return (
-    <DelegationStatusRow
-      kind="status"
-      taskId={row.taskId}
-      report={row.report}
-      badge={row.badge}
-      results={row.results}
-      runningConfirmed={row.runningConfirmed}
-      latestPollId={row.latestPollId}
-      onStatusChange={report}
-      onOpenChange={reportOpen}
-      variant={variant}
-    />
-  )
-}
-
 function pollsStatus(statuses: BadgeStatus[]): StepStatus {
-  if (statuses.includes("waiting")) return "awaiting"
   if (statuses.includes("running")) return "running"
   if (statuses.includes("err")) return "failed"
   return "succeeded"
@@ -456,8 +345,7 @@ type PollsStep = Extract<ActivityStep, { type: "delegation-polls" }>
 
 /**
  * The agent's checks on its delegations: a thin `Waiting for task #… result
- * done · 1m 34s` row per task, which keeps the decision a waiting sub-agent
- * needs answered. Checks on more than one task fold into a group
+ * done · 1m 34s` row per task. Checks on more than one task fold into a group
  * (`DelegationPollsGroup`), as a run of commands does.
  */
 export const DelegationPollsRow = memo(function DelegationPollsRow({
@@ -471,77 +359,52 @@ export const DelegationPollsRow = memo(function DelegationPollsRow({
   const t = useTranslations("Folder.chat.activity")
   const statusText = useStatusText()
   const rows = useMemo(() => buildDelegationTaskRows(step.polls), [step.polls])
-  // What each row shows, which the live sub-agent can override (parked on
-  // the user under a still-spinning re-poll, or answered since): the rail
-  // follows the rows, not the polls alone.
-  const [shown, setShown] = useState<ReadonlyMap<string, BadgeStatus>>(
-    () => new Map()
-  )
-  // `null`: the row is no longer drawn, and its polls speak for it again.
-  const onStatusChange = useCallback(
-    (key: string, status: BadgeStatus | null) => {
-      setShown((prev) => {
-        if (status === null) {
-          if (!prev.has(key)) return prev
-          const next = new Map(prev)
-          next.delete(key)
-          return next
-        }
-        return prev.get(key) === status ? prev : new Map(prev).set(key, status)
-      })
-    },
-    []
-  )
-  // Which rows have their panel open: as the last row, the rail runs beside an
-  // open one.
-  const [openKeys, setOpenKeys] = useState<ReadonlySet<string>>(() => new Set())
-  const onOpenChange = useCallback((key: string, open: boolean) => {
-    setOpenKeys((prev) => {
-      if (prev.has(key) === open) return prev
-      const next = new Set(prev)
-      if (open) next.add(key)
-      else next.delete(key)
-      return next
-    })
-  }, [])
+  const [open, setOpen] = useState(false)
   if (rows.length === 0) return null
-  const status = pollsStatus(
-    rows.map((row) => shown.get(row.key) ?? row.badge.status)
-  )
+  const status = pollsStatus(rows.map((row) => row.badge.status))
   if (rows.length > 1) {
     return (
       <DelegationPollsGroup
         stepKey={step.key}
         rows={rows}
-        shown={shown}
         status={status}
         followed={followed}
-        onStatusChange={onStatusChange}
-        onOpenChange={onOpenChange}
       />
     )
   }
   return (
-    <PollsLi
-      stepKey={step.key}
-      status={status}
-      // Only rows still drawn count: one that went away open never said it
-      // closed.
-      open={rows.some((row) => openKeys.has(row.key))}
-    >
+    <PollsLi stepKey={step.key} status={status} open={open}>
       <RailIcon
         icon={ActivityIcon}
         status={status}
         label={`${t("kind.delegation")}, ${statusText(status)}`}
       />
-      <PollRows
-        rows={rows}
-        onStatusChange={onStatusChange}
-        onOpenChange={onOpenChange}
-      />
+      <PollRow row={rows[0]!} onOpenChange={setOpen} />
     </PollsLi>
   )
 })
+
+function PollRow({
+  row,
+  onOpenChange,
+  variant,
+}: {
+  row: DelegationTaskRow
+  onOpenChange: (open: boolean) => void
+  variant?: "main" | "child"
+}) {
+  return (
+    <DelegationStatusRow
+      kind="status"
+      taskId={row.taskId}
+      report={row.report}
+      badge={row.badge}
+      results={row.results}
+      onOpenChange={onOpenChange}
+      variant={variant}
+    />
+  )
+}
 
 /**
  * "Waited for results of 5 tasks · done": the checks on several delegations,
@@ -552,43 +415,27 @@ export const DelegationPollsRow = memo(function DelegationPollsRow({
 function DelegationPollsGroup({
   stepKey,
   rows,
-  shown,
   status,
   followed,
-  onStatusChange,
-  onOpenChange,
 }: {
   stepKey: string
   rows: DelegationTaskRow[]
-  shown: ReadonlyMap<string, BadgeStatus>
   status: StepStatus
   followed: boolean
-  onStatusChange: (key: string, status: BadgeStatus | null) => void
-  onOpenChange: (key: string, open: boolean) => void
 }) {
   const t = useTranslations("Folder.chat.activity")
   const statusText = useStatusText()
   const { isStreaming } = useActivityRender()
   const live = status === "running"
-  const awaiting = status === "awaiting"
-  const ended = followed && !live && !awaiting
+  const ended = followed && !live
   const { going } = useGroupPlace(followed)
   const [open, setOpen] = useDisclosure(`group:${stepKey}`, {
     defaultOpen: isStreaming && !ended,
   })
-  // What a row shows: as it last said, or as its polls say.
-  const statusOf = (row: DelegationTaskRow): BadgeStatus =>
-    shown.get(row.key) ?? row.badge.status
-  const failures = rows.filter((row) => statusOf(row) === "err").length
-  const allDone = rows.every((row) => statusOf(row) === "ok")
+  const failures = rows.filter((row) => row.badge.status === "err").length
+  const allDone = rows.every((row) => row.badge.status === "ok")
   const renderMember = (row: DelegationTaskRow) => (
-    <PollMember
-      stepKey={stepKey}
-      row={row}
-      status={statusOf(row)}
-      onStatusChange={onStatusChange}
-      onOpenChange={onOpenChange}
-    />
+    <PollMember stepKey={stepKey} row={row} />
   )
 
   return (
@@ -611,8 +458,6 @@ function DelegationPollsGroup({
           <span className="text-tone-danger">
             {t("metric.someFailed", { count: failures })}
           </span>
-        ) : awaiting ? (
-          <span className="text-tone-warning">{t("metric.needsYou")}</span>
         ) : allDone ? (
           t("metric.done")
         ) : null
@@ -635,7 +480,7 @@ function DelegationPollsGroup({
         active={live}
         className={cn("font-medium", !live && "text-activity-secondary")}
       >
-        {live || awaiting
+        {live
           ? t("row.waitingTasks", { count: rows.length })
           : t("row.waitedTasks", { count: rows.length })}
       </ShimmerText>
@@ -648,25 +493,12 @@ function DelegationPollsGroup({
 function PollMember({
   stepKey,
   row,
-  status,
-  onStatusChange,
-  onOpenChange,
 }: {
   stepKey: string
   row: DelegationTaskRow
-  status: BadgeStatus
-  onStatusChange: (key: string, status: BadgeStatus | null) => void
-  onOpenChange: (key: string, open: boolean) => void
 }) {
   const [open, setOpen] = useState(false)
-  const reportOpen = useCallback(
-    (key: string, next: boolean) => {
-      setOpen(next)
-      onOpenChange(key, next)
-    },
-    [onOpenChange]
-  )
-  const stepStatus = badgeStepStatus(status)
+  const stepStatus = badgeStepStatus(row.badge.status)
   return (
     <li
       className="activity-child"
@@ -680,18 +512,12 @@ function PollMember({
         <RailDot
           className={cn(
             stepStatus === "failed" && "bg-tone-danger",
-            stepStatus === "awaiting" && "bg-tone-warning",
             stepStatus === "running" && "animate-pulse bg-foreground/60"
           )}
         />
       </span>
       <div className="min-w-0">
-        <PollRow
-          row={row}
-          onStatusChange={onStatusChange}
-          onOpenChange={reportOpen}
-          variant="child"
-        />
+        <PollRow row={row} onOpenChange={setOpen} variant="child" />
       </div>
     </li>
   )
@@ -699,8 +525,6 @@ function PollMember({
 
 function badgeStepStatus(status: BadgeStatus): StepStatus {
   switch (status) {
-    case "waiting":
-      return "awaiting"
     case "running":
     case "starting":
       return "running"

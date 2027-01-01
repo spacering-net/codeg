@@ -1312,6 +1312,11 @@ fn read_pending_access(data_dir: &Path) -> Option<AccessState> {
     }))
 }
 
+/// Whether a restored database still waits for [`finish_restored_access`].
+pub fn is_unfinished(data_dir: &Path) -> bool {
+    data_dir.join(PENDING_ACCESS).exists()
+}
+
 /// Once the database is migrated: replaces its access rows with the ones
 /// [`remember_live_access`] recorded, then drops the record. Nothing
 /// recorded: nothing to do. A write that fails twice drops the backup's

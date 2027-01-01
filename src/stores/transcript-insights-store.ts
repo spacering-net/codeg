@@ -1,8 +1,8 @@
 import { create } from "zustand"
 
 import type { MessageNavEntry } from "@/components/message/conversation-message-nav"
-import type { DelegationCardSource } from "@/hooks/use-delegation-card-model"
 import type { FileChangeStat } from "@/lib/session-files"
+import { isStartedAgent, type SubAgentSource } from "@/lib/sub-agent-source"
 import type { PlanEntryInfo } from "@/lib/types"
 
 /**
@@ -137,19 +137,28 @@ function sameMeta(
   }
 }
 
-function sameDelegationSource(
-  a: DelegationCardSource,
-  b: DelegationCardSource
-): boolean {
+function sameSubAgent(a: SubAgentSource, b: SubAgentSource): boolean {
+  if (a === b) return true
+  if (isStartedAgent(a) || isStartedAgent(b)) {
+    return (
+      isStartedAgent(a) &&
+      isStartedAgent(b) &&
+      a.parentToolUseId === b.parentToolUseId &&
+      a.conversationId === b.conversationId &&
+      a.started.name === b.started.name &&
+      a.started.runId === b.started.runId &&
+      a.started.task === b.started.task &&
+      a.started.agentType === b.started.agentType
+    )
+  }
   return (
-    a === b ||
-    (a.parentToolUseId === b.parentToolUseId &&
-      (a.taskIdHint ?? null) === (b.taskIdHint ?? null) &&
-      (a.input ?? null) === (b.input ?? null) &&
-      (a.output ?? null) === (b.output ?? null) &&
-      (a.errorText ?? null) === (b.errorText ?? null) &&
-      a.state === b.state &&
-      sameMeta(a.meta, b.meta))
+    a.parentToolUseId === b.parentToolUseId &&
+    (a.taskIdHint ?? null) === (b.taskIdHint ?? null) &&
+    (a.input ?? null) === (b.input ?? null) &&
+    (a.output ?? null) === (b.output ?? null) &&
+    (a.errorText ?? null) === (b.errorText ?? null) &&
+    a.state === b.state &&
+    sameMeta(a.meta, b.meta)
   )
 }
 
@@ -166,7 +175,7 @@ function sameNavEntry(a: MessageNavEntry, b: MessageNavEntry): boolean {
       a.deletions === b.deletions &&
       a.hasChanges === b.hasChanges &&
       sameList(a.files, b.files, sameFile) &&
-      sameList(a.subAgents, b.subAgents, sameDelegationSource))
+      sameList(a.subAgents, b.subAgents, sameSubAgent))
   )
 }
 
@@ -250,7 +259,7 @@ function updateNavEntry(
     old.subAgents,
     entry.subAgents,
     (source) => source.parentToolUseId,
-    sameDelegationSource
+    sameSubAgent
   )
   return { ...entry, files, subAgents }
 }

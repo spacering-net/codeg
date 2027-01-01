@@ -20,6 +20,7 @@ export function showsApproval(
   return (
     approval.origin === "auto_review" ||
     approval.origin === "extension" ||
+    approval.origin === "unattended" ||
     !(approval.decision === "rejected" && status === "rejected")
   )
 }
@@ -62,7 +63,11 @@ export function ApprovalChip({ approval }: { approval: ToolApproval }) {
           ? t("byAssistant")
           : approval.origin === "extension"
             ? t("byExtension")
-            : null
+            : approval.origin === "unattended"
+              ? t("afterWaiting")
+              : approval.origin === "parent"
+                ? t("likeParent")
+                : null
   const title = [
     approval.optionName,
     who,
@@ -84,7 +89,9 @@ export function ApprovalChip({ approval }: { approval: ToolApproval }) {
       />
       {approval.origin === "auto_review"
         ? t(rejected ? "autoRejected" : "autoApproved")
-        : t(approval.decision)}
+        : t(
+            approval.origin === "unattended" ? "unattended" : approval.decision
+          )}
     </span>
   )
 }

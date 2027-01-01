@@ -48,6 +48,23 @@ const SINGLE_OUTPUT = JSON.stringify({
 const result = enMessages.Folder.chat.askQuestionResult
 
 describe("AskQuestionResultCard", () => {
+  it("says a question that came back had no answer then", () => {
+    renderWithIntl(
+      <AskQuestionResultCard
+        input={SINGLE_INPUT}
+        output={JSON.stringify({ waiting: true, hint: "…" })}
+        errorText={null}
+        state="output-available"
+      />
+    )
+    const card = screen.getByTestId("ask-question-result-card")
+    expect(within(card).getByText(result.notYet)).toBeInTheDocument()
+    expect(within(card).getByText("Approach")).toBeInTheDocument()
+    expect(screen.queryByText(result.declined)).not.toBeInTheDocument()
+    // The call is over: nothing turns.
+    expect(card.querySelector(".animate-spin")).toBeNull()
+  })
+
   it("is collapsed by default into a capsule summarizing the picks", () => {
     renderWithIntl(
       <AskQuestionResultCard

@@ -17,13 +17,18 @@
 //! MCP injection reads. On UI save, `set_question_settings_core` writes the key
 //! and immediately re-applies — mirroring the feedback settings flow exactly
 //! (`crate::commands::feedback`).
+//!
+//! And [`list_pending_questions_core`]: what was asked with it and still waits
+//! for the user.
 
+use codeg_protocol::agent::Request;
 use sea_orm::DatabaseConnection;
 use serde::{Deserialize, Serialize};
 
+use crate::acp::kept_questions::request_of;
 use crate::acp::question::{QuestionConfig, QuestionRuntimeConfig};
 use crate::app_error::AppCommandError;
-use crate::db::service::app_metadata_service;
+use crate::db::service::{app_metadata_service, pending_question_service};
 use crate::web::event_bridge::{emit_event, EventEmitter, QUESTION_SETTINGS_CHANGED_EVENT};
 
 pub const KEY_QUESTION_ENABLED: &str = "question.enabled";
@@ -91,6 +96,18 @@ pub async fn set_question_settings_core(
     Ok(desired)
 }
 
+/// The questions `conversation_id` asked that the user hasn't answered, the
+/// oldest first, as its connection would show them: for a conversation that
+/// has none. They are answered as a connection's are
+/// (`conversation_request_respond`).
+pub async fn list_pending_questions_core(
+    conn: &DatabaseConnection,
+    conversation_id: i32,
+) -> Result<Vec<Request>, AppCommandError> {
+    let open = pending_question_service::open_in(conn, conversation_id).await?;
+    Ok(open.iter().map(request_of).collect())
+}
+
 // -------- Tauri commands -----------------------------------------------------
 
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
@@ -126,9 +143,62 @@ pub async fn set_question_settings(
     }
 }
 
+#[cfg(feature = "tauri-runtime")]
+#[tauri::command]
+pub async fn list_pending_questions(
+    db: tauri::State<'_, crate::db::AppDatabase>,
+    conversation_id: i32,
+) -> Result<Vec<Request>, AppCommandError> {
+    list_pending_questions_core(&db.conn, conversation_id).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// As the page draws the card, with no connection to ask.
+    #[tokio::test]
+    async fn an_open_question_is_listed_as_a_request_until_it_is_settled() {
+        use crate::acp::question::{QuestionOption, QuestionSpec};
+        use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
+        use codeg_protocol::agent::{RequestPayload, ResponseRoute};
+
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/work/asks").await;
+        let id = seed_conversation(&db, folder, crate::models::AgentType::Codex).await;
+        let option = |label: &str| QuestionOption {
+            label: label.to_owned(),
+            description: String::new(),
+        };
+        let questions = vec![QuestionSpec {
+            id: "one".to_owned(),
+            question: "Which?".to_owned(),
+            header: "Pick".to_owned(),
+            multi_select: false,
+            options: vec![option("A"), option("B")],
+            is_secret: false,
+            allow_other: true,
+        }];
+        let asked = serde_json::to_string(&questions).unwrap();
+        let question = pending_question_service::new_id();
+        pending_question_service::ask(&db.conn, &question, id, asked, None)
+            .await
+            .unwrap();
+        pending_question_service::detach(&db.conn, &question).await.unwrap();
+
+        let listed = list_pending_questions_core(&db.conn, id).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].request_id.as_str(), question);
+        assert_eq!(listed[0].response_route, ResponseRoute::Message);
+        assert!(listed[0].outlives_turn);
+        let RequestPayload::Question { questions: shown } = &listed[0].payload else {
+            panic!("{listed:?}");
+        };
+        assert_eq!(shown, &questions);
+
+        pending_question_service::close(&db.conn, &question).await.unwrap();
+        assert!(list_pending_questions_core(&db.conn, id).await.unwrap().is_empty());
+    }
 
     #[tokio::test]
     async fn load_returns_default_enabled_when_unset() {

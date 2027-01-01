@@ -308,6 +308,25 @@ describe("parseAskQuestionOutcome", () => {
     expect(parseAskQuestionOutcome("   ")).toBeNull()
   })
 
+  it("tells one that came back before the user answered", () => {
+    const waiting = { declined: false, answers: [], waiting: true }
+    const text =
+      "The user has not answered yet. The question stays open: do not ask it " +
+      "again."
+    expect(
+      parseAskQuestionOutcome(JSON.stringify({ waiting: true, hint: text }))
+    ).toEqual(waiting)
+    expect(
+      parseAskQuestionOutcome(
+        JSON.stringify({
+          content: [{ type: "text", text }],
+          structuredContent: { waiting: true, hint: text },
+        })
+      )
+    ).toEqual(waiting)
+    expect(parseAskQuestionOutcome(text)).toEqual(waiting)
+  })
+
   it("parses the structured JSON envelope the CLI persists", () => {
     // The real on-disk shape: each answer's `selected` is already an array.
     const output = JSON.stringify({

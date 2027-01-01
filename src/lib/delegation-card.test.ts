@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from "vitest"
 import { ALL_AGENT_TYPES } from "@/lib/types"
 import {
   coerceAssistantId,
-  isAffirmedResume,
   isCodeModeDelegationCall,
   isCodeModeDelegationInput,
   isRefusedResume,
@@ -424,8 +423,6 @@ describe("resume verdicts on hosts that drop structuredContent", () => {
     "Not resumed: the task already completed — resume only applies to a canceled task."
   const ACK_TEXT =
     "Delegation resumed. task_id=t-1 (unchanged). Call get_delegation_status with this id."
-  const UNKNOWN_TEXT =
-    "Unknown task id — it never existed, isn't owned by this session, or its result was evicted."
 
   // Bare text is what actually arrives: `opencode_live_tool_output` returns
   // None whenever `content` carries the result (letting the clean text render)
@@ -434,18 +431,6 @@ describe("resume verdicts on hosts that drop structuredContent", () => {
   // these predicates — which is why the text check can stay anchored.
   it("still recognizes a refusal from the message text alone", () => {
     expect(isRefusedResume(REFUSAL_TEXT)).toBe(true)
-  })
-
-  it("affirms a resume from the ack text alone", () => {
-    expect(isAffirmedResume(ACK_TEXT)).toBe(true)
-  })
-
-  // A foreign task id lands on `unknown_report`. It must NOT affirm, or the
-  // card would adopt another conversation's binding by task id alone.
-  it("does not affirm an unknown-task report or a refusal", () => {
-    expect(isAffirmedResume(UNKNOWN_TEXT)).toBe(false)
-    expect(isAffirmedResume(REFUSAL_TEXT)).toBe(false)
-    expect(isAffirmedResume(null)).toBe(false)
   })
 
   it("keeps the structured verdict authoritative when it survived", () => {
@@ -457,7 +442,6 @@ describe("resume verdicts on hosts that drop structuredContent", () => {
       message: ACK_TEXT,
     })
     expect(isRefusedResume(structured)).toBe(false)
-    expect(isAffirmedResume(structured)).toBe(true)
   })
 })
 
@@ -481,24 +465,10 @@ describe("resume verdicts never read a child's prose as a verdict", () => {
       text: CHILD_PROSE,
     })
     expect(isRefusedResume(structured)).toBe(false)
-    // Structure survived, so the child id — not the prose — is the confirmation.
-    expect(isAffirmedResume(structured)).toBe(true)
   })
 
   it("ignores them in bare child text on a structure-dropping host", () => {
     expect(isRefusedResume(CHILD_PROSE)).toBe(false)
-    expect(isAffirmedResume(CHILD_PROSE)).toBe(false)
-  })
-
-  // A structured report that named no child is `unknown_report` — the foreign
-  // task id case. It must not affirm even though nothing refused it either.
-  it("does not affirm a structured report that named no child", () => {
-    const unknown = JSON.stringify({
-      task_id: "t-1",
-      status: "unknown",
-      message: "Unknown task id — it never existed.",
-    })
-    expect(isAffirmedResume(unknown)).toBe(false)
   })
 
   // The legacy synchronous `{kind: "ok"|"err"}` shape is a RECOGNIZED report
@@ -512,7 +482,6 @@ describe("resume verdicts never read a child's prose as a verdict", () => {
       text: "Not resumed: is the phrase the broker uses when it declines.",
     })
     expect(isRefusedResume(legacyOk)).toBe(false)
-    expect(isAffirmedResume(legacyOk)).toBe(true)
 
     const legacyErr = JSON.stringify({
       kind: "err",
@@ -520,8 +489,6 @@ describe("resume verdicts never read a child's prose as a verdict", () => {
       message: "Delegation resumed is the phrase used on success.",
     })
     expect(isRefusedResume(legacyErr)).toBe(false)
-    // No child named ⇒ nothing corroborates a task-id binding.
-    expect(isAffirmedResume(legacyErr)).toBe(false)
   })
 })
 
@@ -1085,12 +1052,10 @@ describe("resolveDelegationStatus and a later check", () => {
     JSON.stringify({ task_id: "t1", status: "started" })
   )
   const base = {
-    binding: undefined,
     parsedMeta: null,
     toolOutput: ack,
     state: "output-available" as const,
     errorText: null,
-    childAwaitingUser: false,
   }
 
   it("lets a check that came after the ack say how the task ended", () => {
@@ -1103,7 +1068,7 @@ describe("resolveDelegationStatus and a later check", () => {
     )
   })
 
-  it("keeps the live binding and the stored meta ahead of any check", () => {
+  it("keeps the stored meta ahead of any check", () => {
     const meta = parseDelegationMeta({
       "codeg.delegation": { status: "running", child_conversation_id: 7 },
     })
@@ -1114,12 +1079,5 @@ describe("resolveDelegationStatus and a later check", () => {
         ended: { status: "ok" },
       })
     ).toBe("running")
-    expect(
-      resolveDelegationStatus({
-        ...base,
-        childAwaitingUser: true,
-        ended: { status: "ok" },
-      })
-    ).toBe("waiting")
   })
 })

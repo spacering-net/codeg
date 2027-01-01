@@ -1,6 +1,61 @@
 //! Tests of the `mcp` area.
 
+use std::time::Duration;
+
 use super::*;
+use crate::acp::collab::CollabConfig;
+use crate::acp::question::QuestionConfig;
+use crate::db::service::collab_service::{reserve, NewAgent, Reserved};
+use crate::db::test_helpers;
+use crate::db::AppDatabase;
+
+/// What an injection needs, every setting off.
+fn injection_over(db: &AppDatabase) -> DelegationInjection {
+    DelegationInjection {
+        collab: crate::acp::collab::testing::idle(&db.conn),
+        tokens: Arc::new(crate::acp::delegation::listener::TokenRegistry::default()),
+        socket_path: PathBuf::from("/tmp/codeg-mcp.sock"),
+        agent_availability: Arc::new(TestAllAgentsAvailable),
+        feedback: crate::acp::feedback::FeedbackRuntimeConfig::new(),
+        ask: crate::acp::question::QuestionRuntimeConfig::new(),
+        sessions: crate::acp::session_info::SessionInfoRuntimeConfig::new(),
+        authoring: crate::acp::chat_authoring::ChatAuthoringRuntimeConfig::new(),
+        browser: crate::acp::browser_tools::BrowserToolsRuntimeConfig::new(),
+        computer: crate::acp::computer_tools::ComputerToolsRuntimeConfig::new(),
+        questions: Arc::new(TestNoQuestions),
+        plan_approvals: Arc::new(TestNoPlanApprovals),
+    }
+}
+
+/// [`injection_over`] a database of its own.
+pub(super) async fn injection() -> DelegationInjection {
+    injection_over(&test_helpers::fresh_in_memory_db().await)
+}
+
+/// The tool groups a launch is given; `None` when it gets no companion.
+async fn given(
+    injection: &DelegationInjection,
+    groups: LaunchGroups,
+    host_tools: HostToolsPolicy,
+) -> Option<Vec<String>> {
+    let mut servers: Vec<McpServer> = Vec::new();
+    inject_codeg_mcp_with_binary_locator(
+        &mut servers,
+        injection,
+        "conn",
+        std::path::Path::new("/tmp"),
+        groups,
+        host_tools,
+        || Some(PathBuf::from("/opt/codeg/codeg-mcp")),
+    )
+    .await?;
+    let McpServer::Stdio(server) = &servers[0] else {
+        panic!("a stdio server: {servers:?}");
+    };
+    let mut args = server.args.iter().skip_while(|arg| *arg != "--features");
+    let features = args.nth(1).expect("a --features value");
+    Some(features.split(',').map(str::to_owned).collect())
+}
 
 #[test]
 fn canonical_spec_to_mcp_server_stdio() {
@@ -94,23 +149,15 @@ fn stdio_server_serializes_to_acp_wire_format() {
 
 // ─── inject_codeg_mcp: enabled=false short-circuit ──────────
 //
-// Guards the "default off" product contract: when the broker config has
-// `enabled: false` (the new production default for fresh installs), the
-// delegate-MCP injection must not push a server entry and must not
+// Guards the "default off" product contract: with every setting off (what a
+// fresh install has), the injection must not push a server entry and must not
 // register a per-launch token. The early return at the top of
 // `inject_codeg_mcp` is the single chokepoint that keeps a
 // codeg-mcp stdio MCP out of every ACP session until the user
 // opts in via the settings panel.
 #[tokio::test]
-async fn inject_codeg_delegate_skipped_when_broker_disabled() {
-    // No set_config call: broker carries its default config, which is
-    // `enabled: false` after the product-default flip. This is the
-    // exact state a fresh install reaches before the user touches the
-    // settings panel. Feedback is likewise disabled by default, so with
-    // BOTH features off the companion isn't injected at all.
-    let injection = test_delegation_injection(
-        Arc::new(TestAllAgentsAvailable) as Arc<dyn AgentAvailabilityLookup>
-    );
+async fn nothing_is_injected_with_every_setting_off() {
+    let injection = injection().await;
 
     let mut servers: Vec<McpServer> = Vec::new();
     let result = inject_codeg_mcp(
@@ -123,17 +170,190 @@ async fn inject_codeg_delegate_skipped_when_broker_disabled() {
     )
     .await;
 
-    assert!(result.is_none(), "disabled broker must return None");
+    assert!(result.is_none(), "nothing is on");
     assert!(
         servers.is_empty(),
-        "disabled broker must not push any MCP server entry; got {servers:?}"
+        "no MCP server entry; got {servers:?}"
     );
     // Token registry stays untouched — no lookup should resolve to a
     // valid entry because nothing was registered.
     assert!(
         injection.tokens.lookup("any-token").await.is_none(),
-        "disabled broker must not register a delegate token"
+        "no token is registered"
     );
+}
+
+/// An agent another one started: it writes to those it may, starts others only
+/// where the tree may go deeper, and asks nobody but them.
+#[tokio::test]
+async fn an_agent_of_another_gets_the_tools_of_its_place() {
+    let db = test_helpers::fresh_in_memory_db().await;
+    let folder_id = test_helpers::seed_folder(&db, "/tmp/project").await;
+    let root = test_helpers::seed_conversation(&db, folder_id, AgentType::Codex).await;
+    let reserved = reserve(
+        &db.conn,
+        NewAgent {
+            parent_id: root,
+            name: "review",
+            name_key: "review",
+            task: "Look at it.",
+            options: None,
+            folder_id,
+            agent_type: AgentType::Codex,
+            instance: None,
+            label: None,
+            title: None,
+            assistant: None,
+            worktree: false,
+            depth_limit: 2,
+            parallel_limit: 8,
+            epoch: 0,
+        },
+    )
+    .await
+    .expect("reserve");
+    let Reserved::Yes { conversation, .. } = reserved else {
+        panic!("a name nobody has: {reserved:?}");
+    };
+    let injection = injection_over(&db);
+    injection.ask.set(QuestionConfig { enabled: true }).await;
+    let depth = |depth_limit, enabled| {
+        injection.collab.set_config(CollabConfig {
+            enabled,
+            depth_limit,
+            ..Default::default()
+        })
+    };
+    let of = |conversation_id| LaunchGroups {
+        conversation_id: Some(conversation_id),
+        ..Default::default()
+    };
+    let policy = HostToolsPolicy::Default;
+
+    depth(1, true);
+    let first = given(&injection, of(root), policy).await;
+    assert_eq!(first.as_deref(), Some(&["delegation".to_owned(), "ask".to_owned()][..]));
+    let agent = given(&injection, of(conversation.id), policy).await;
+    assert_eq!(agent.as_deref(), Some(&["agents".to_owned()][..]), "at the last level");
+    depth(2, true);
+    let agent = given(&injection, of(conversation.id), policy).await;
+    assert_eq!(agent.as_deref(), Some(&["delegation".to_owned()][..]));
+
+    // Switched off since: it still says what it has to.
+    depth(2, false);
+    let agent = given(&injection, of(conversation.id), policy).await;
+    assert_eq!(agent.as_deref(), Some(&["agents".to_owned()][..]));
+
+    // None of them where the agent hosts its own tools.
+    depth(2, true);
+    assert_eq!(given(&injection, of(conversation.id), HostToolsPolicy::Agent).await, None);
+}
+
+/// An agent that asks with a tool of its own isn't given a second one; the
+/// personal agent's says which input it asks about.
+#[tokio::test]
+async fn the_question_tool_goes_to_those_without_one() {
+    let injection = injection().await;
+    injection.ask.set(QuestionConfig { enabled: true }).await;
+    let policy = HostToolsPolicy::Default;
+    let none = LaunchGroups::default();
+    let own = LaunchGroups {
+        own_question_tool: true,
+        ..Default::default()
+    };
+    let personal = LaunchGroups {
+        personal_agent: true,
+        ..own
+    };
+    let asks = |groups: Option<Vec<String>>| {
+        groups.is_some_and(|groups| groups.iter().any(|group| group == "ask"))
+    };
+    assert!(asks(given(&injection, none, policy).await));
+    assert!(!asks(given(&injection, own, policy).await));
+    assert!(asks(given(&injection, personal, policy).await));
+}
+
+/// The listener ends what waits by what the launch said of its agent, and holds
+/// it to the tools it was given.
+#[tokio::test]
+async fn a_launchs_token_says_how_long_its_calls_may_wait() {
+    let injection = injection().await;
+    injection.collab.set_config(CollabConfig {
+        enabled: true,
+        ..Default::default()
+    });
+    injection.ask.set(QuestionConfig { enabled: true }).await;
+    let mut servers = Vec::new();
+    let injected = inject_codeg_mcp_with_binary_locator(
+        &mut servers,
+        &injection,
+        "conn",
+        std::path::Path::new("/tmp"),
+        LaunchGroups {
+            own_question_tool: true,
+            max_wait: Some(Duration::from_secs(55)),
+            ..Default::default()
+        },
+        HostToolsPolicy::Default,
+        || Some(PathBuf::from("/opt/codeg/codeg-mcp")),
+    )
+    .await
+    .expect("a companion");
+    let entry = injection.tokens.lookup(&injected.token).await.expect("its token");
+    assert_eq!(entry.max_wait, Some(Duration::from_secs(55)));
+    let given = crate::acp::delegation::listener::GivenTools {
+        agents: true,
+        delegation: true,
+        ask: false,
+    };
+    assert_eq!(entry.given, given, "what its companion was told");
+}
+
+/// Codeg's server alone is given the long limit, on every request that opens a
+/// session, where the agent takes it.
+#[test]
+fn codeg_mcp_may_take_a_day_where_the_agent_lets_it() {
+    let server = |name: &str| McpServer::Stdio(McpServerStdio::new(name, "/bin/x"));
+    let opened = |agent_type: AgentType, names: &[&str]| {
+        let mut servers: Vec<McpServer> = names.iter().map(|name| server(name)).collect();
+        raise_codeg_mcp_call_limit(agent_type, &mut servers);
+        let (id, cwd) = (SessionId::new("s"), std::path::Path::new("/work"));
+        [
+            serde_json::to_value(build_new_session_request(agent_type, cwd, servers.clone())),
+            serde_json::to_value(build_load_session_request(
+                agent_type,
+                id.clone(),
+                cwd,
+                servers.clone(),
+            )),
+            serde_json::to_value(build_resume_session_request(agent_type, id, cwd, servers)),
+        ]
+        .map(|request| request.unwrap())
+    };
+    let none = serde_json::Value::Null;
+
+    for request in opened(AgentType::Grok, &["files", "codeg-mcp"]) {
+        assert_eq!(
+            request["_meta"],
+            serde_json::json!({ "mcpConfig": { "codeg-mcp": { "toolTimeoutMs": 86_400_000 } } })
+        );
+        assert_eq!(request["mcpServers"][1]["_meta"], none);
+    }
+    for request in opened(AgentType::Grok, &["files"]) {
+        assert_eq!(request["_meta"], none, "nothing to say of the user's");
+    }
+    for request in opened(AgentType::Trae, &["files", "codeg-mcp"]) {
+        assert_eq!(request["_meta"], none);
+        assert_eq!(request["mcpServers"][0]["_meta"], none);
+        assert_eq!(
+            request["mcpServers"][1]["_meta"],
+            serde_json::json!({ "tool_timeout_sec": 86_400 })
+        );
+    }
+    for request in opened(AgentType::Hermes, &["codeg-mcp"]) {
+        assert_eq!(request["_meta"], none);
+        assert_eq!(request["mcpServers"][0]["_meta"], none);
+    }
 }
 
 /// Who says that an agent can look a conversation up goes by the switch that
@@ -142,9 +362,7 @@ async fn inject_codeg_delegate_skipped_when_broker_disabled() {
 async fn session_info_is_offered_as_its_switch_says() {
     let manager = crate::acp::manager::ConnectionManager::new();
     assert!(!manager.offers_session_info().await, "nothing to inject");
-    let injection = test_delegation_injection(
-        Arc::new(TestAllAgentsAvailable) as Arc<dyn AgentAvailabilityLookup>
-    );
+    let injection = injection().await;
     let switch = injection.sessions.clone();
     manager.install_delegation(injection);
     for enabled in [true, false] {
@@ -160,9 +378,7 @@ async fn session_info_is_offered_as_its_switch_says() {
 /// its reporting tools.
 #[tokio::test]
 async fn a_cli_runs_root_gets_submit_result_whatever_the_settings() {
-    let injection = test_delegation_injection(
-        Arc::new(TestAllAgentsAvailable) as Arc<dyn AgentAvailabilityLookup>
-    );
+    let injection = injection().await;
     let mut servers: Vec<McpServer> = Vec::new();
     let injected = inject_codeg_mcp_with_binary_locator(
         &mut servers,
@@ -170,10 +386,8 @@ async fn a_cli_runs_root_gets_submit_result_whatever_the_settings() {
         "cli-root",
         std::path::Path::new("/tmp"),
         LaunchGroups {
-            tasks: false,
             result: true,
-            personal_agent: false,
-            extension_tools: None,
+            ..Default::default()
         },
         HostToolsPolicy::Agent,
         || Some(PathBuf::from("/opt/codeg/codeg-mcp")),
@@ -201,20 +415,15 @@ async fn a_cli_runs_root_gets_submit_result_whatever_the_settings() {
 /// only as queued messages.
 #[tokio::test]
 async fn the_personal_agent_gets_its_group_and_no_delegation_or_authoring() {
-    let injection = test_delegation_injection(
-        Arc::new(TestAllAgentsAvailable) as Arc<dyn AgentAvailabilityLookup>
-    );
+    let injection = injection().await;
     injection
         .feedback
         .set(crate::acp::feedback::FeedbackConfig { enabled: true })
         .await;
-    injection
-        .broker
-        .set_config(crate::acp::delegation::broker::DelegationConfig {
-            enabled: true,
-            ..Default::default()
-        })
-        .await;
+    injection.collab.set_config(CollabConfig {
+        enabled: true,
+        ..Default::default()
+    });
     injection
         .authoring
         .set(crate::acp::chat_authoring::ChatAuthoringConfig {
@@ -253,7 +462,7 @@ async fn the_personal_agent_gets_its_group_and_no_delegation_or_authoring() {
         .expect("a --features value");
     let groups: Vec<&str> = features.split(',').collect();
     assert!(groups.contains(&"personal_agent"), "{features}");
-    for withheld in ["delegation", "automations", "taskboard", "feedback"] {
+    for withheld in ["delegation", "agents", "automations", "taskboard", "feedback"] {
         assert!(!groups.contains(&withheld), "{withheld} leaked: {features}");
     }
 }
@@ -323,14 +532,14 @@ fn delegate_target_args_filter_disabled_agents() {
 
 #[test]
 fn host_tools_agent_also_withholds_the_delegation_group() {
-    // `delegate_to_agent` is the third door into the room `fs/*` and
+    // `start_agent` is the third door into the room `fs/*` and
     // `terminal/*` open: it has codeg spawn a SECOND agent, in codeg's
     // process tree under that agent's own policy, and relays its output
     // back. Without this gate a sandboxed agent that cannot read `.env`
     // itself just asks a sibling to read it, and the switch's promise is
     // false. This pins the exact boolean `inject_codeg_mcp` computes.
-    let delegation_for = |broker_enabled: bool, host_tools: HostToolsPolicy| {
-        broker_enabled && host_tools.hosts_channels()
+    let delegation_for = |enabled: bool, host_tools: HostToolsPolicy| {
+        enabled && host_tools.hosts_channels()
     };
     assert!(delegation_for(true, HostToolsPolicy::Default));
     assert!(!delegation_for(true, HostToolsPolicy::Agent));
@@ -382,6 +591,8 @@ fn companion_features_arg_inject_skip_decision() {
         only(|f| f.delegation = true),
         Some("delegation".to_string())
     );
+    // The two tools of an agent that starts none, which are in the first group.
+    assert_eq!(only(|f| f.agents = true), Some("agents".to_string()));
     // Feedback only — the decoupling: companion injected for feedback even
     // when delegation is off.
     assert_eq!(only(|f| f.feedback = true), Some("feedback".to_string()));
@@ -407,6 +618,7 @@ fn companion_features_arg_inject_skip_decision() {
     assert_eq!(
         companion_features_arg(CompanionFeatureFlags {
             delegation: true,
+            agents: true,
             feedback: true,
             ask: true,
             sessions: true,

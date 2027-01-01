@@ -25,6 +25,7 @@ import { useChatMotion } from "@/hooks/use-chat-motion"
 import { JsonRenderScope } from "@/components/ai-elements/json-render-pre"
 import { ActivityTimeline } from "./activity/activity-timeline"
 import type { ActivityFoot } from "./activity/timeline-foot"
+import { AgentMessagesPart } from "./agent-messages-part"
 import { CodexVisualizeCard } from "./codex-visualize-card"
 import {
   ContextCompactionCard,
@@ -321,6 +322,8 @@ function renderPart(
       return <SegmentBoundaryPart key={`segment-${keyId}`} part={part} />
     case "continuation":
       return <ContinuationPart key={`continuation-${keyId}`} />
+    case "agent-messages":
+      return <AgentMessagesPart key={`agents-${keyId}`} part={part} />
     default:
       return null
   }

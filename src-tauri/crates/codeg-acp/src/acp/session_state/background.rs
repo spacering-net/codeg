@@ -3,17 +3,31 @@
 
 use chrono::{DateTime, Utc};
 
-use super::{ActiveDelegationState, SessionState};
+use super::SessionState;
 use crate::acp::types::{async_task_kind, async_task_state_is_terminal};
 use crate::models::BackgroundWork;
 use codeg_protocol::agent::BackgroundTaskKind;
 
 impl SessionState {
-    /// What runs behind the conversation now, as its row keeps it: the
-    /// async-task rows, what a watcher counts beyond them, and the
-    /// conversations the agent delegated to. The agent's own turn isn't behind
-    /// it.
+    /// What runs behind the conversation now, as its row keeps it: what goes
+    /// with its connection, and the agents it started. The agent's own turn
+    /// isn't behind it.
     pub fn background_work(&self) -> Vec<BackgroundWork> {
+        let agents = self
+            .agents_at_work
+            .iter()
+            .map(|agent| BackgroundWork::new(BackgroundTaskKind::Agent, &agent.name));
+        BackgroundWork::listed(self.own_background_work().chain(agents).collect())
+    }
+
+    /// [`Self::background_work`] that ends with the connection: agents of
+    /// their own go on without it.
+    pub fn background_work_here(&self) -> Vec<BackgroundWork> {
+        BackgroundWork::listed(self.own_background_work().collect())
+    }
+
+    /// The async-task rows, and what a watcher counts beyond them.
+    fn own_background_work(&self) -> impl Iterator<Item = BackgroundWork> + '_ {
         let rows = self.async_tasks.values().filter_map(|task| {
             let kind = async_task_kind(&task.task_type);
             if async_task_state_is_terminal(&task.state) || kind == BackgroundTaskKind::Turn {
@@ -25,29 +39,52 @@ impl SessionState {
         let counted = self
             .background_outstanding_tasks
             .iter()
-            .filter(|task| !self.async_tasks.contains_key(&task.task_id))
+            .filter(move |task| !self.async_tasks.contains_key(&task.task_id))
             .map(|task| {
                 let kind = async_task_kind(task.kind.as_str());
                 let given = task.description.as_deref().map(str::trim);
                 let given = given.filter(|text| !text.is_empty());
                 BackgroundWork::new(kind, given.unwrap_or(&task.task_id))
             });
-        let delegated = self.delegated_children.iter().map(|child| {
-            let card = |card: &&ActiveDelegationState| card.child_connection_id == *child;
-            let card = self.active_delegations.values().find(card);
-            let given = card.map(|card| card.task_preview.trim());
-            let given = given.filter(|text| !text.is_empty());
-            // One without a card has no name but the tool's.
-            let name = given.unwrap_or("delegate_to_agent");
-            BackgroundWork::new(BackgroundTaskKind::Agent, name)
-        });
-        BackgroundWork::listed(rows.chain(counted).chain(delegated).collect())
+        rows.chain(counted)
     }
 
-    /// Whether a sub-agent or a workflow runs behind the conversation
-    /// ([`BackgroundWork::is_awaited`]).
+    /// Whether the conversation isn't done though its turn is over: a
+    /// sub-agent or a workflow runs behind it ([`BackgroundWork::is_awaited`]),
+    /// or it still gets something as a message ([`Self::awaits_message`]).
     pub fn agents_at_work(&self) -> bool {
-        self.background_work().iter().any(BackgroundWork::is_awaited)
+        self.awaits_message() || self.background_work().iter().any(BackgroundWork::is_awaited)
+    }
+
+    /// Whether a message sets the conversation going again: one of its agents',
+    /// or the user's answer to a question asked in it.
+    pub fn awaits_message(&self) -> bool {
+        self.agents_mail || self.agents_asks
+    }
+
+    /// Somebody waits for the connection to be done (`turn_end_hold`), for as
+    /// long as they keep what this returns.
+    pub(crate) fn await_done(&mut self) -> std::sync::Arc<()> {
+        let waits = self.awaited_by.upgrade().unwrap_or_default();
+        self.awaited_by = std::sync::Arc::downgrade(&waits);
+        waits
+    }
+
+    /// Whether somebody does ([`Self::await_done`]): letting the connection go
+    /// would read as its agent having ended.
+    pub(crate) fn awaited(&self) -> bool {
+        self.awaited_by.strong_count() > 0
+    }
+
+    /// Whether agents of its own have work left, it still gets something as a
+    /// message, or its turn takes one in (`acp::collab`): what its work isn't
+    /// over before.
+    pub fn agents_left(&self) -> bool {
+        use crate::acp::agent_mentions::DELIVERY_ID_PREFIX;
+        let takes_in = |id: &String| id.starts_with(DELIVERY_ID_PREFIX);
+        !self.agents_at_work.is_empty()
+            || self.awaits_message()
+            || self.collab_delivery.as_ref().is_some_and(takes_in)
     }
 
     /// Whether this connection has launched background work (async sub-agent /

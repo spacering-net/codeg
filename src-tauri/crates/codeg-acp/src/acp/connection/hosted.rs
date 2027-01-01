@@ -34,7 +34,6 @@ use codeg_protocol::agent::{
     RequestId, RequestPayload, ResolvedLaunch, RespondOutcome, SessionCapabilities, SlashCommand,
     UserMessageSource,
 };
-use tokio::sync::Semaphore;
 
 pub(crate) use super::session_host::{
     holds_session, moves_write, rewound_sessions, turn_in_flight,
@@ -44,21 +43,18 @@ use super::*;
 use crate::acp::ext_launch::{with_extension_env, LaunchExtensions};
 use crate::acp::manager::ConnectionBusy;
 use crate::acp::one_shot;
-use crate::acp::question::{
-    build_outcome, redacted_outcome, QuestionAnswer, QuestionOutcome, QuestionSpec,
-    RegisteredQuestion,
-};
+use crate::acp::question::{redacted_outcome, QuestionAnswer, QuestionOutcome};
 use crate::acp::selection::SelectionPersister;
 use crate::acp::session_state::{RequestResolution, Transcript};
 use crate::acp::turn_end_hold::{TurnEndProbe, MAX_DESCRIPTION_CHARS, MAX_RUNNING_LISTED};
 use crate::acp::types::{AgentOptionsSnapshot, AnswerOrigin, AnswerOutcome, AnswerResolution};
 use crate::agents::history_group::{store_location, StoreLocation};
 use crate::app_error::AppCommandError;
-use crate::driver::broker::CardOutcome;
+use crate::db::service::pending_question_service;
 use crate::driver::shell::{
-    call_json, contract_origin, question_answer, question_origin, question_specs, request_answer,
-    selection_of, HistorySource, HostError, HostLaunch, OpenSessionError, Reconnect,
-    ReconnectError, SessionTarget, TrustPolicy, ORIGINAL_SEGMENT,
+    call_json, contract_origin, question_origin, question_specs, request_answer, selection_of,
+    HistorySource, HostError, HostLaunch, OpenSessionError, Reconnect, ReconnectError,
+    SessionTarget, TrustPolicy, ORIGINAL_SEGMENT,
 };
 use crate::driver::{DriverError, DriverFactory};
 use crate::drivers::opencode::store::newest_messages;
@@ -84,8 +80,6 @@ pub(crate) struct Hosted {
     watched: Mutex<Option<String>>,
     /// What a write from outside Codeg still asks for, once its file is noted.
     owed: Mutex<Option<Owed>>,
-    /// Held by codeg-mcp's question while it waits ([`Self::ask`]).
-    asking: Arc<Semaphore>,
 }
 
 impl Deref for Hosted {
@@ -165,10 +159,14 @@ impl Hosted {
             .unwrap_or(self.declared)
     }
 
-    /// A card waits for an answer.
+    /// The agent waits for the answer to a card. Not one of a question Codeg
+    /// keeps: that is waited for by its call, if at all, and stays without the
+    /// connection.
     pub(crate) fn waits_on_answer(&self) -> bool {
-        self.shell
-            .read_transcript(|transcript| !transcript.open_requests().is_empty())
+        self.shell.read_transcript(|transcript| {
+            let mut open = transcript.open_requests().iter();
+            open.any(|request| !pending_question_service::is_kept(request.request_id.as_str()))
+        })
     }
 
     /// The oldest card that waits, in the shapes the session lists read.
@@ -212,19 +210,14 @@ impl Hosted {
         &self,
         state: &SessionState,
         now: DateTime<Utc>,
-        child_live: impl Fn(&str) -> bool,
     ) -> TurnEndProbe {
-        let blocker = if self.waits_on_answer() {
+        let blocker = if self.waits_on_answer() || state.agents_asks {
             Some(ConnectionBusy::PendingPermission)
         } else if self.capabilities().resumes_after_background_work
             && self.has_background_work(now)
         {
             Some(ConnectionBusy::BackgroundWork)
-        } else if state
-            .delegated_children
-            .iter()
-            .any(|child| child_live(child))
-        {
+        } else if state.agents_left() {
             Some(ConnectionBusy::DelegatedChild)
         } else if self.turn_in_flight(state) {
             Some(ConnectionBusy::Turn)
@@ -234,19 +227,26 @@ impl Hosted {
         let turns = self.shell.turn_status();
         let waits_on_limit = turns.waiting_on_limit();
         let ended_at = turns.last_terminal.map(|last| last.at);
-        let (events, running, output_at) = self.shell.read_transcript(|transcript| {
+        let (events, mut running, output_at) = self.shell.read_transcript(|transcript| {
             let tasks = running_tasks(transcript);
             let output_at = tasks.iter().filter_map(|(_, output)| *output).max();
-            let names = tasks.into_iter().map(|(name, _)| name).collect();
+            let names: Vec<String> = tasks.into_iter().map(|(name, _)| name).collect();
             (transcript.seq(), names, output_at)
         });
+        for agent in &state.agents_at_work {
+            if running.len() < MAX_RUNNING_LISTED && !running.contains(&agent.name) {
+                running.push(agent.name.clone());
+            }
+        }
         TurnEndProbe {
             blocker,
-            activity: (ended_at, None, output_at),
+            activity: (ended_at, state.agents_moved_at, output_at),
             events,
             last_background_reply: None,
             last_turn: ended_at.map(|at| (at, self.last_reply().map(|(_, text)| text))),
             waits_on_limit,
+            waits_on_user: state.agents_asks,
+            agents_left: state.agents_left(),
             running,
         }
     }
@@ -266,52 +266,8 @@ impl Hosted {
         Some(failure.message)
     }
 
-    /// Ask the user `questions` for codeg-mcp's `ask_user_question`: a card
-    /// of the transcript, which is where the clients read what waits for them.
-    /// It goes with its turn, its session, or its receiver; the receiver then
-    /// gets no answer. `None` while the connection has no session, and while
-    /// another such question waits: whoever answers in the user's place looks
-    /// at one at a time.
-    pub(crate) fn ask(&self, questions: Vec<QuestionSpec>) -> Option<RegisteredQuestion> {
-        let asking = Arc::clone(&self.asking).try_acquire_owned().ok()?;
-        let payload = RequestPayload::Question {
-            questions: questions.clone(),
-        };
-        let native = RequestId::new(uuid::Uuid::new_v4().to_string());
-        let card = match self.shell.ask(&native, payload.clone()) {
-            Ok(card) => card,
-            Err(error) => {
-                tracing::warn!(target: "codeg_lib::acp::connection::hosted",
-                    connection_id = %self.shell.connection_id(), %error,
-                    "a question could not be shown");
-                return None;
-            }
-        };
-        let question_id = card.request_id().to_string();
-        let (mut asker, answer_rx) = tokio::sync::oneshot::channel();
-        tokio::spawn(async move {
-            tokio::select! {
-                outcome = card.outcome() => {
-                    // Before the agent hears of it, and may ask the next.
-                    drop(asking);
-                    if let CardOutcome::Answered(given) = outcome {
-                        let answer = question_answer(&payload, &given.answer);
-                        let _ = asker.send(build_outcome(&questions, &answer));
-                    }
-                }
-                // Nobody waits for the answer any more: the card goes too.
-                () = asker.closed() => {}
-            }
-        });
-        Some(RegisteredQuestion {
-            question_id,
-            answer_rx,
-        })
-    }
-
-    /// Answer the question `question_id`, the agent's own or codeg-mcp's
-    /// ([`Self::ask`]), with what its card says. The first answer wins, as in
-    /// the manager's registry.
+    /// Answer the question `question_id` of the agent's own with what its card
+    /// says. The first answer wins, as in the manager's registry.
     pub(crate) async fn answer_question(
         &self,
         question_id: &str,
@@ -1196,7 +1152,6 @@ pub(crate) async fn spawn_hosted_connection(
         history: history.clone(),
         watched: Mutex::new(None),
         owed: Mutex::new(None),
-        asking: Arc::new(Semaphore::new(1)),
     });
     let registration = Registration::native(Arc::clone(&hosted));
     hosted.tell_source();
@@ -1285,7 +1240,6 @@ pub(crate) async fn spawn_hosted_connection(
             host.mcp_servers = mcp_servers;
             host.instructions = instructions;
             host.trust = asks_trust;
-            host.delegation = delegation_injection.clone();
             host.one_shot = one_shot;
 
             let mut events = state.read().await.event_stream().subscribe();
@@ -1536,6 +1490,9 @@ async fn offered_mcp_servers(
             tasks: s.owner_window_label == "work_task",
             result: s.cli_output_schema.is_some(),
             personal_agent: s.personal_agent,
+            conversation_id: s.conversation_id.or(s.opened_conversation_id),
+            own_question_tool: catalog::asks_by_itself(s.agent_type),
+            max_wait: Some(catalog::tool_call_wait(s.agent_type, None)),
             extension_tools: None,
         };
         (s.agent_type, groups)
@@ -1566,6 +1523,7 @@ async fn offered_mcp_servers(
         let mut s = state.write().await;
         s.delegation_token = Some(injected.token);
         s.delegation_enabled = injected.delegation_enabled;
+        s.agent_tools_available = injected.agent_tools;
         s.feedback_tool_available = injected.feedback_available;
         s.result_tool_available = injected.result_enabled;
     }

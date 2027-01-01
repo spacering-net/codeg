@@ -1094,7 +1094,7 @@ export async function updateConversationTitle(
 
 export async function deleteConversation(
   conversationId: number
-): Promise<void> {
+): Promise<string | null> {
   return invoke("delete_conversation", { conversationId })
 }
 

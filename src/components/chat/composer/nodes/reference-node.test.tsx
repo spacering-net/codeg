@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest"
 
 import { buildComposerExtensions } from "../editor-config"
 import { RichComposer, type RichComposerHandle } from "../rich-composer"
+import { referenceToMarkdown } from "../reference-text"
 import { serializeDocToText } from "../to-prompt-blocks"
 import type { ReferenceAttrs } from "../types"
 
@@ -178,6 +179,20 @@ describe("Reference node", () => {
       uri: "codeg://commit/repo@abc1234def",
     })
     expect(node?.attrs?.meta).toMatchObject({ shortHash: "abc1234" })
+  })
+
+  it("keeps what was picked for an agent through copy and paste", () => {
+    const uri = "codeg://agent/codex?model=openai%2Fgpt-6&effort=high"
+    const codex = { id: "codex", label: "Codex · GPT-6 · High", uri }
+    const html =
+      '<p><span data-reference data-ref-type="agent" data-ref-id="codex" ' +
+      `data-label="${codex.label}" data-uri="${uri.replace("&", "&amp;")}" ` +
+      'data-meta="{&quot;agentType&quot;:&quot;codex&quot;}"></span></p>'
+    const node = findReference(generateJSON(html, buildComposerExtensions()))
+    expect(node?.attrs).toMatchObject({ refType: "agent", ...codex })
+    expect(referenceToMarkdown(node?.attrs as ReferenceAttrs)).toBe(
+      `[@${codex.label}](${uri})`
+    )
   })
 
   it("keeps an assistant reference through copy and paste", () => {

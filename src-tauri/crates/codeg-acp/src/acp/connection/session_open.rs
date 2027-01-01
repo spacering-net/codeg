@@ -149,10 +149,12 @@ pub(super) fn resolve_working_dir(working_dir: Option<&str>) -> PathBuf {
 }
 
 pub(super) fn build_new_session_request(
+    agent_type: AgentType,
     cwd: &Path,
     mcp_servers: Vec<McpServer>,
 ) -> NewSessionRequest {
-    let mut req = NewSessionRequest::new(cwd.to_path_buf());
+    let mut req = NewSessionRequest::new(cwd.to_path_buf())
+        .meta(session_open_meta(agent_type, &mcp_servers));
     if !mcp_servers.is_empty() {
         req = req.mcp_servers(mcp_servers);
     }
@@ -160,11 +162,13 @@ pub(super) fn build_new_session_request(
 }
 
 pub(super) fn build_load_session_request(
+    agent_type: AgentType,
     session_id: SessionId,
     cwd: &Path,
     mcp_servers: Vec<McpServer>,
 ) -> LoadSessionRequest {
-    let mut req = LoadSessionRequest::new(session_id, cwd.to_path_buf());
+    let mut req = LoadSessionRequest::new(session_id, cwd.to_path_buf())
+        .meta(session_open_meta(agent_type, &mcp_servers));
     if !mcp_servers.is_empty() {
         req = req.mcp_servers(mcp_servers);
     }
@@ -176,11 +180,13 @@ pub(super) fn build_load_session_request(
 /// `ResumeSessionRequest.mcp_servers` is `skip_serializing_if = Vec::is_empty`,
 /// so an empty list is omitted from the payload rather than emitted as `[]`.
 pub fn build_resume_session_request(
+    agent_type: AgentType,
     session_id: SessionId,
     cwd: &Path,
     mcp_servers: Vec<McpServer>,
 ) -> ResumeSessionRequest {
-    let mut req = ResumeSessionRequest::new(session_id, cwd.to_path_buf());
+    let mut req = ResumeSessionRequest::new(session_id, cwd.to_path_buf())
+        .meta(session_open_meta(agent_type, &mcp_servers));
     if !mcp_servers.is_empty() {
         req = req.mcp_servers(mcp_servers);
     }

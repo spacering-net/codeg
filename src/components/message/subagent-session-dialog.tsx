@@ -36,7 +36,6 @@ import { Loader2 } from "lucide-react"
 
 import { AgentIcon } from "@/components/agent-icon"
 import { ContentPartsRenderer } from "@/components/message/content-parts-renderer"
-import { DelegationStatusIndexProvider } from "@/components/message/delegation-status-index-context"
 import {
   TurnAgentProvider,
   useTurnAgent,
@@ -68,10 +67,6 @@ import {
   transcriptFromSnapshot,
   type ClientTranscript,
 } from "@/stores/conversation-runtime/transcript"
-import {
-  collectDelegationStatusTasks,
-  createDelegationStatusIndexer,
-} from "@/lib/delegation-status-index"
 import { usePageHandoffName } from "@/lib/browser/use-page-handoff-name"
 import type { AgentType } from "@/lib/types"
 import { cn } from "@/lib/utils"
@@ -202,7 +197,6 @@ export function SubagentSessionDialog({
     wasLiveRef.current = live
     if (!open || !finished) return
     inFlightRef.current = false
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- as above; a refresh keeps what is shown until it has read
     void load(false)
   }, [open, live, load])
 
@@ -251,22 +245,6 @@ export function SubagentSessionDialog({
       }
     )
   }, [transcript, conversationId, agentType, sessionId, instance])
-
-  // The child's status rows answer to its own transcript's index, not to the
-  // thread this drawer is opened from (`@/lib/delegation-status-index`). The
-  // indexer keeps it across the refreshes that change no task's newest row.
-  const [indexDelegationStatus] = useState(() =>
-    createDelegationStatusIndexer()
-  )
-  const delegationStatusIndex = useMemo(
-    () =>
-      indexDelegationStatus(
-        (messages ?? []).map((message) =>
-          collectDelegationStatusTasks(message.content)
-        )
-      ),
-    [indexDelegationStatus, messages]
-  )
 
   // The sub-agents it started in turn are its agent's, and kept where it is.
   const thread = useTurnAgent()
@@ -323,27 +301,25 @@ export function SubagentSessionDialog({
             </p>
           ) : messages && messages.length > 0 ? (
             <TurnAgentProvider value={childThread}>
-              <DelegationStatusIndexProvider value={delegationStatusIndex}>
-                <div className="flex flex-col gap-4">
-                  {messages.map((message, i) => (
-                    <div
-                      key={`${message.id ?? "turn"}-${i}`}
-                      className={cn(
-                        "flex flex-col gap-2",
-                        // The kickoff prompt (and any later user turn) reads as
-                        // an aside — the child's own work is the content here.
-                        message.role === "user" &&
-                          "rounded-lg bg-muted/50 px-3 py-2 text-sm"
-                      )}
-                    >
-                      <ContentPartsRenderer
-                        parts={message.content}
-                        role={message.role}
-                      />
-                    </div>
-                  ))}
-                </div>
-              </DelegationStatusIndexProvider>
+              <div className="flex flex-col gap-4">
+                {messages.map((message, i) => (
+                  <div
+                    key={`${message.id ?? "turn"}-${i}`}
+                    className={cn(
+                      "flex flex-col gap-2",
+                      // The kickoff prompt (and any later user turn) reads as
+                      // an aside — the child's own work is the content here.
+                      message.role === "user" &&
+                        "rounded-lg bg-muted/50 px-3 py-2 text-sm"
+                    )}
+                  >
+                    <ContentPartsRenderer
+                      parts={message.content}
+                      role={message.role}
+                    />
+                  </div>
+                ))}
+              </div>
             </TurnAgentProvider>
           ) : (
             <p className="text-xs text-muted-foreground">

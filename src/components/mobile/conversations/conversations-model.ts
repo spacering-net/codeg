@@ -52,7 +52,8 @@ export function isConversationsFilterActive(
 }
 
 /** The kinds of conversation a person opens from a list: not an assistant's
- *  own, a delegation's or a loop's. */
+ *  own, a loop's, or one another agent started (that is in the menu of the
+ *  conversation that did). */
 function listedKind(kind: string | undefined): boolean {
   return kind === "regular" || kind === "chat"
 }

@@ -69,9 +69,9 @@ pub struct LiveState {
     /// Background work still running (task names, for the card and the
     /// notice).
     pub background_tasks: Vec<String>,
-    /// What else ends when its connection does (delegated subagents still
-    /// running, remote control), by name: nothing between two sources of one
-    /// agent, which keep the connection.
+    /// What else ends when its connection does (remote control, a question
+    /// beside its turns), by name: nothing between two sources of one agent,
+    /// which keep the connection.
     pub ends_with_connection: Vec<String>,
     /// ConnectionShell's external-writer check of the native session file
     /// (§16.8): `None` while the connection names no file.

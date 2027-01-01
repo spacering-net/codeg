@@ -88,6 +88,9 @@ pub const ERROR_FOREGROUND_NOT_ALLOWED: &str = "computer_foreground_not_allowed"
 /// option, more text than one call can type. The note says which.
 pub const ERROR_ACTION_FAILED: &str = "computer_action_failed";
 
+/// The action took longer than the agent waits for a call. It goes on.
+pub const ERROR_UNFINISHED: &str = "computer_unfinished";
+
 /// The screen is locked, or another user's session is active. Nothing
 /// reaches any window until it is unlocked.
 pub const ERROR_PAUSED: &str = "computer_paused";
@@ -104,6 +107,18 @@ pub const DEFAULT_SNAPSHOT_MAX_CHARS: usize = 40_000;
 /// The long edge of a screenshot when the caller names none: the driver's own
 /// default, and the size every current model accepts without resizing.
 pub const DEFAULT_MAX_DIMENSION: u32 = 1568;
+
+/// With [`ERROR_UNFINISHED`].
+pub const ACT_UNFINISHED_NOTE: &str = "This takes longer than a call may. Part of it may have been \
+     done already, and the rest still may be. Look at the window first; don't just do it again.";
+
+/// With [`ERROR_ACTION_FAILED`], for an action whose turn didn't come in time.
+pub const ACT_NOT_STARTED_NOTE: &str = "An action before this one is still going on, so this one \
+     was not started. Try again in a moment.";
+
+/// With [`ERROR_READ_FAILED`], for a read whose turn didn't come in time.
+pub const READ_UNFINISHED_NOTE: &str = "The computer is still busy with what came before, so \
+     nothing was read. Try again in a moment.";
 
 /// Said to an agent in a runtime with no desktop, and to one whose user has
 /// switched the group off.

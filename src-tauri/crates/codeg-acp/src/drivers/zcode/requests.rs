@@ -1060,7 +1060,8 @@ mod tests {
         let overview = asks("mcp__codeg-mcp__overview");
         for other in [
             "overview",
-            "mcp__codeg-mcp__delegate_to_agent",
+            "stop_agent",
+            "mcp__codeg-mcp__start_agent",
             "mcp__codeg-mcp-2__overview",
         ] {
             opened(told(&mut with_codeg_mcp(), &asks(other)));

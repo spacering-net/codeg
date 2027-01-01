@@ -28,6 +28,8 @@
     "resumes_after_background_work": false,
     "out_of_turn_activity": false
   },
+  "tool_call_limit": { "secs": 2147483, "since": "0.12.0" },
+  "own_question_tool": true,
   "settings_sections": [
     "sources",
     "defaults",

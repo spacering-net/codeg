@@ -517,16 +517,13 @@ pub enum AcpEvent {
     /// Frontend uses this to associate the connection_id with conversation_id
     /// without polling the DB.
     ///
-    /// `parent_conversation_id` / `parent_tool_use_id` are set when the row was
-    /// created as a delegation child (see `DelegationLink` in
-    /// `acp::delegation`); they are `None` for normal top-level conversations.
+    /// `parent_conversation_id`: of an agent that another one started
+    /// (`acp::collab`), the conversation of that one.
     ConversationLinked {
         conversation_id: i32,
         folder_id: i32,
         #[serde(skip_serializing_if = "Option::is_none", default)]
         parent_conversation_id: Option<i32>,
-        #[serde(skip_serializing_if = "Option::is_none", default)]
-        parent_tool_use_id: Option<String>,
     },
     /// Agent published a live session title via ACP `session_info_update.title`.
     /// Applied to the conversation row by the lifecycle worker (unlocked titles
@@ -664,8 +661,8 @@ pub enum AcpEvent {
         /// the frontend (Tauri / WebSocket) is unchanged. This is purely
         /// an in-process signal between the connection and the lifecycle
         /// worker so the worker can avoid wrongly cancelling the
-        /// conversation row or polluting the broker's cancel reason with
-        /// a stale, non-terminal error detail. (Stays `false` after any
+        /// conversation row or failing an agent's run on a non-terminal
+        /// error. (Stays `false` after any
         /// JSON round-trip; only the original emitter sees `true`.)
         #[serde(skip, default)]
         terminal: bool,
@@ -858,72 +855,18 @@ pub enum AcpEvent {
         /// `grokSubagentSession` + `grokSubagentProgress`).
         meta: serde_json::Value,
     },
-    /// A `delegate_to_agent` MCP tool call from the parent agent has spawned a
-    /// child sub-session and the child's prompt is in flight. Emitted as soon
-    /// as the broker registers the pending call. The frontend uses this to
-    /// build the parent ↔ child mapping for inline rendering.
-    DelegationStarted {
-        parent_connection_id: String,
-        parent_tool_use_id: String,
-        child_connection_id: String,
-        child_conversation_id: i32,
-        agent_type: crate::models::agent::AgentType,
-        /// Bounded preview of the delegated task text (broker's
-        /// `TASK_PREVIEW_CAP`). Lets the live card show WHAT was delegated even
-        /// when the parent tool call's `raw_input` never carries the arguments
-        /// (Cursor announces MCP calls identity-less and never re-sends them).
-        task_preview: String,
-        /// Broker-minted task id — the same id the running ack embeds as
-        /// `task_id=<id>` — so the live card can label the delegation before
-        /// the ack text lands on the tool output.
-        task_id: String,
-        /// The assistant the child runs as (its id, and its name when the task
-        /// started); absent for a plain agent delegation. `agent_type` is then
-        /// the assistant's agent — the one actually running.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        assistant_id: Option<i32>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        assistant_name: Option<String>,
-        /// The owner's assistant it runs as (its uid); with it, `assistant_id`
-        /// is that assistant's row. Absent for one from before them.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        bot_uid: Option<String>,
-    },
-    /// The child sub-session has finished (or errored / timed out / been
-    /// canceled). The MCP tool_result has been delivered to the parent agent.
-    DelegationCompleted {
-        parent_connection_id: String,
-        parent_tool_use_id: String,
-        child_connection_id: String,
-        child_conversation_id: i32,
-        /// Child agent type. Carried so a frontend that missed the
-        /// `DelegationStarted` event (context mounted mid-flight, reconnect,
-        /// or web/server snapshot replay that only re-delivered the completion)
-        /// can synthesize the binding with the correct agent instead of a
-        /// hardcoded default. Mirrors `DelegationStarted.agent_type`.
-        agent_type: crate::models::agent::AgentType,
-        result: DelegationResultSummary,
-        /// Mirrors `DelegationStarted`'s assistant identity, for the same
-        /// missed-start reason as `agent_type`.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        assistant_id: Option<i32>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        assistant_name: Option<String>,
-        /// The owner's assistant it runs as (its uid); with it, `assistant_id`
-        /// is that assistant's row. Absent for one from before them.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        bot_uid: Option<String>,
-    },
-    /// A codeg delegation of this (parent) connection started (`running`) or
-    /// reached a terminal state. Lifecycle accounting only, so unlike
-    /// `DelegationStarted` / `DelegationCompleted` it is emitted for EVERY
-    /// broker delegation — including one whose parent tool call could not be
-    /// identified (a synthetic `delegation-*` id), which has no card to bind
-    /// but still dies with its parent (`cancel_by_parent`). The teardown gates
-    /// spare a parent while it has a delegated child running.
-    DelegationChildRunning {
-        child_connection_id: String,
-        running: bool,
+    /// The agents this conversation started that have work left, or something
+    /// to tell it still: all of them, each time, not a change. While there are
+    /// any its own work isn't over (`acp::collab`).
+    AgentsAtWork {
+        agents: Vec<AgentAtWork>,
+        /// A message from one of them, or about one, is on its way here.
+        #[serde(default)]
+        mail: bool,
+        /// The user hasn't answered a question asked here, and no call waits
+        /// for the answer: it comes as a message.
+        #[serde(default)]
+        asks: bool,
     },
     /// A human submitted a prompt from the Codeg conversation UI (desktop or
     /// web). Synthetic, notification-only event: it mutates no `SessionState`
@@ -1177,22 +1120,11 @@ pub enum ConfigStaleKind {
     ModelProvider,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum DelegationResultSummary {
-    Ok {
-        duration_ms: u64,
-        /// Bounded preview (≤ ~2 KiB) of the child's final assistant text, so
-        /// the parent UI can render the result inline on the live
-        /// `delegation_completed` event without re-fetching the child session,
-        /// and the chat-channel relay can echo it. `None` for older payloads /
-        /// when the child produced no text.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        text_preview: Option<String>,
-    },
-    Err {
-        error_code: String,
-    },
+/// See [`AcpEvent::AgentsAtWork`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentAtWork {
+    pub conversation_id: i32,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1267,6 +1199,12 @@ pub enum PermissionAnswerOrigin {
         /// Which extension (`dev:` prefixed for a linked development folder).
         instance: codeg_extension::InstanceId,
     },
+    /// Nobody: a request of an agent another agent started, refused this once
+    /// after it waited in vain.
+    Unattended,
+    /// Codeg, for an agent another agent started: the user lets the one that
+    /// started it do everything.
+    Parent,
 }
 
 impl PermissionAnswerOrigin {
@@ -1280,6 +1218,8 @@ impl PermissionAnswerOrigin {
             Self::Assistant { .. } => "assistant",
             Self::AssistantPage => "assistant_page",
             Self::Extension { .. } => "extension",
+            Self::Unattended => "unattended",
+            Self::Parent => "parent",
         }
     }
 }
@@ -1299,6 +1239,9 @@ pub enum AnswerOrigin {
     ChatChannel,
     /// The policy of a headless `codeg-cli` run.
     CliPolicy,
+    /// Nobody: a card of an agent another agent started, taken back after it
+    /// waited in vain.
+    Unattended,
 }
 
 /// How a question or plan approval was settled: the answer that took effect
@@ -1400,6 +1343,20 @@ pub struct ToolApprovalInfo {
     /// [`PermissionAnswerOrigin::kind`] of whoever answered.
     pub origin: String,
     pub decided_at: chrono::DateTime<chrono::Utc>,
+}
+
+impl ToolApprovalInfo {
+    /// Nobody answered in time, and the call was refused without one of the
+    /// agent's own options.
+    pub fn unattended(tool_call_id: String) -> Self {
+        Self {
+            tool_call_id,
+            option_kind: "reject_once".to_owned(),
+            option_name: String::new(),
+            origin: PermissionAnswerOrigin::Unattended.kind().to_owned(),
+            decided_at: chrono::Utc::now(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

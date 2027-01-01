@@ -46,7 +46,7 @@ use crate::commands::acp::resolve_connect_selection;
 use crate::commands::history_transcript::conversation_items;
 use crate::db::entities::conversation;
 use crate::db::service::conversation_source_service::{self, NextSource};
-use crate::db::service::{conversation_service, folder_service};
+use crate::db::service::{conversation_service, folder_service, pending_question_service};
 use crate::driver::shell::CloseCause;
 use crate::driver::turn::SessionEnd;
 use crate::models::agent::AgentType;
@@ -262,7 +262,7 @@ impl AccountMoves {
     ) -> Result<(), MoveError> {
         host.shell().mark_closing(CloseCause::Move);
         // One that failed meanwhile is gone already.
-        let _ = self.manager.disconnect(&live.id).await;
+        let _ = self.manager.let_go(&live.id).await;
         if let Some(leaving) = lock(&self.leaving).get_mut(&conversation_id) {
             leaving.at = Some(live);
         }
@@ -356,7 +356,7 @@ impl AccountMoves {
         if let Some((live, host)) = self.hosting(id).await {
             if !is_there(&host) {
                 // That failed. Whoever opens it next is told why.
-                let _ = self.manager.disconnect(&live.id).await;
+                let _ = self.manager.let_go(&live.id).await;
             }
         }
         Ok(())
@@ -603,7 +603,6 @@ impl AccountMoves {
             conversation_id,
             folder_id,
             parent_conversation_id: None,
-            parent_tool_use_id: None,
         };
         emit_with_state(&live.state, &live.emitter, linked).await;
         Ok(())
@@ -735,38 +734,21 @@ impl AccountMoves {
         names
     }
 
-    /// The subagents Codeg runs for `live`'s conversation, remote control, and
-    /// what it asks beside its turns: the background work isn't among it.
+    /// Remote control of `live`'s conversation, and what it asks beside its
+    /// turns: the background work isn't among it. The agents it started go on.
     pub(super) async fn ends_with(&self, live: &LiveConnection) -> Vec<String> {
-        let (children, remote_control) = {
-            let state = live.state.read().await;
-            let remote_control = match hosted::of(&live.id) {
-                Some(hosted) => hosted.remote_controlled(),
-                // One that started with the session was handed to nobody.
-                None => state
-                    .remote_control
-                    .as_ref()
-                    .is_some_and(|remote_control| !remote_control.at_startup),
-            };
-            (state.delegated_children.clone(), remote_control)
+        let remote_control = match hosted::of(&live.id) {
+            Some(hosted) => hosted.remote_controlled(),
+            // One that started with the session was handed to nobody.
+            None => live
+                .state
+                .read()
+                .await
+                .remote_control
+                .as_ref()
+                .is_some_and(|remote_control| !remote_control.at_startup),
         };
         let mut names = Vec::new();
-        for child in &children {
-            let Some(child) = self.manager.live_connection(child).await else {
-                continue;
-            };
-            let row = match child.conversation_id {
-                Some(id) => self.row(id).await.ok(),
-                None => None,
-            };
-            let title = row.and_then(|row| row.title);
-            let kind = child.state.read().await.agent_type;
-            names.push(
-                title
-                    .filter(|title| !title.trim().is_empty())
-                    .unwrap_or_else(|| kind.to_string()),
-            );
-        }
         if remote_control {
             names.push(REMOTE_CONTROL.to_owned());
         }
@@ -775,7 +757,7 @@ impl AccountMoves {
             names.extend(host.shell().read_transcript(|transcript| {
                 let requests = transcript.open_requests().iter();
                 requests
-                    .filter(|request| !ends_with_its_turn(request))
+                    .filter(|request| stays_behind(request))
                     .map(asked)
                     .collect::<Vec<_>>()
             }));
@@ -803,6 +785,13 @@ impl AccountMoves {
             })
             .map(|item| item.id)
     }
+}
+
+/// Whether an answer to `request` would come to nothing once the conversation
+/// went on elsewhere. One of codeg-mcp's questions goes along with it.
+fn stays_behind(request: &Request) -> bool {
+    !ends_with_its_turn(request)
+        && !pending_question_service::is_kept(request.request_id.as_str())
 }
 
 /// What `request` asks, in a line.

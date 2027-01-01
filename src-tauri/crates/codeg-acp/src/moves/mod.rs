@@ -155,7 +155,7 @@ pub use self::engine::{
     HandoffSend, MoveOffer,
 };
 pub(crate) use self::engine::{drop_waiting_handoff, waiting_handoff, waits_on};
-pub(crate) use self::handoff::is_command;
+pub(crate) use self::handoff::{delivered, is_command};
 #[cfg(test)]
 pub(crate) use self::handoff::FOOTER as HANDOFF_FOOTER;
 pub use self::handoff::without_handoff;

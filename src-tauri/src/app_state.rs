@@ -1,7 +1,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::acp::delegation::broker::DelegationBroker;
+use crate::acp::collab::Collab;
+use crate::acp::delegation::assistants::AssistantLookup;
 use crate::acp::delegation::listener::TokenRegistry;
 use crate::acp::manager::ConnectionManager;
 use crate::acp::InternalEventBus;
@@ -32,11 +33,10 @@ pub struct AppState {
     /// Read by `pet_get_current_state` so a freshly-opened pet window can
     /// pick up the current state without waiting for the next transition.
     pub pet_state: PetStateHandle,
-    /// Multi-agent delegation broker. Spawned in both desktop and server
-    /// mode at startup; the UDS listener task forwards incoming companion
-    /// requests here. v1 uses the default `DelegationConfig`; settings UI
-    /// hot-swaps via `delegation_broker.set_config`.
-    pub delegation_broker: Arc<DelegationBroker>,
+    /// The agents that agents start (`acp::collab`). Runs in both runtimes;
+    /// the listener hands it the calls of codeg-mcp's agent tools, and the
+    /// collaboration settings set its config.
+    pub collab: Collab,
     /// Per-launch ephemeral tokens identifying parent ACP connections.
     /// Registered when `load_mcp_servers_for_agent` injects the
     /// `codeg-mcp` MCP entry, revoked on parent teardown.
@@ -164,82 +164,53 @@ pub fn default_chat_channel_manager() -> ChatChannelManager {
     ChatChannelManager::new()
 }
 
-/// Build the delegation broker + token registry + per-process UDS socket
-/// path. Shared between codeg-server bootstrap and the Tauri `setup` block
-/// so both modes apply identical depth limit + timeout defaults.
+/// What [`build_collab_stack`] makes.
+pub struct CollabStack {
+    pub collab: Collab,
+    pub assistants: Arc<dyn AssistantLookup>,
+    pub tokens: Arc<TokenRegistry>,
+    pub socket_path: PathBuf,
+    pub feedback: crate::acp::feedback::FeedbackRuntimeConfig,
+    pub question: crate::acp::question::QuestionRuntimeConfig,
+    pub session_info: crate::acp::session_info::SessionInfoRuntimeConfig,
+    pub chat_authoring: crate::acp::chat_authoring::ChatAuthoringRuntimeConfig,
+    pub browser_tools: crate::acp::browser_tools::BrowserToolsRuntimeConfig,
+    pub computer_tools: crate::acp::computer_tools::ComputerToolsRuntimeConfig,
+}
+
+/// Build the engine that runs the agents agents start, the token registry and
+/// the per-process socket path of codeg-mcp, and let the connections know of
+/// them. Shared between codeg-server bootstrap and the Tauri `setup` block.
 ///
-/// The listener task is _not_ spawned here — callers spawn it after they
-/// own an `Arc<AppState>` (or the relevant pieces) so the listener can
-/// borrow the long-lived state without circular Arc shenanigans.
-pub fn build_delegation_stack(
+/// The listener task is _not_ spawned here, nor does the engine go on with
+/// anything yet (`collab::live::run`): callers start both once the runtime is
+/// ready for them.
+pub fn build_collab_stack(
     connection_manager: &ConnectionManager,
     db_conn: sea_orm::DatabaseConnection,
     data_dir: PathBuf,
-) -> (
-    Arc<DelegationBroker>,
-    Arc<TokenRegistry>,
-    PathBuf,
-    crate::acp::feedback::FeedbackRuntimeConfig,
-    crate::acp::question::QuestionRuntimeConfig,
-    crate::acp::session_info::SessionInfoRuntimeConfig,
-    crate::acp::chat_authoring::ChatAuthoringRuntimeConfig,
-    crate::acp::browser_tools::BrowserToolsRuntimeConfig,
-    crate::acp::computer_tools::ComputerToolsRuntimeConfig,
-) {
+    emitter: EventEmitter,
+) -> CollabStack {
+    use crate::acp::collab;
     use crate::acp::connection::DelegationInjection;
-    use crate::acp::delegation::broker::{
-        ChildStatusLookup, ConversationDepthLookup, DbChildStatusLookup, DbDepthLookup,
-    };
-    use crate::acp::delegation::event_emitter::{
-        ConnectionManagerEventEmitter, DelegationEventEmitter,
-    };
     use crate::acp::delegation::listener::default_socket_path;
-    use crate::acp::delegation::live_reply::{
-        ChildLiveReplyLookup, ConnectionManagerLiveReplyLookup,
-    };
-    use crate::acp::delegation::meta_writer::{ConnectionManagerMetaWriter, DelegationMetaWriter};
-    use crate::acp::delegation::spawner::ConnectionSpawner;
-    use crate::acp::manager::ConnectionManagerSpawner;
 
-    let cm_arc = Arc::new(connection_manager.clone_ref());
-    let db_arc = Arc::new(AppDatabase {
+    let db = || AppDatabase {
         conn: db_conn.clone(),
-    });
-    let assistants_dir = data_dir.clone();
-    let children_dir = data_dir.clone();
-    let spawner = Arc::new(ConnectionManagerSpawner {
-        manager: cm_arc.clone(),
-        db: db_arc.clone(),
-        data_dir: Arc::new(data_dir),
-    }) as Arc<dyn ConnectionSpawner>;
-    let depth_lookup =
-        Arc::new(DbDepthLookup { db: db_arc.clone() }) as Arc<dyn ConversationDepthLookup>;
+    };
     let agent_availability = Arc::new(crate::acp::connection::DbAgentAvailabilityLookup {
-        db: db_arc.clone(),
-    })
-        as Arc<dyn crate::acp::connection::AgentAvailabilityLookup>;
+        db: Arc::new(db()),
+    }) as Arc<dyn crate::acp::connection::AgentAvailabilityLookup>;
     let assistants = Arc::new(crate::personal_agent::assistant_lookup::DbAssistantLookup {
-        db: db_arc.clone(),
-        data_dir: assistants_dir,
-    }) as Arc<dyn crate::acp::delegation::assistants::AssistantLookup>;
-    let status_lookup = Arc::new(DbChildStatusLookup {
-        db: db_arc,
-        data_dir: children_dir,
-    }) as Arc<dyn ChildStatusLookup>;
-    let meta_writer = Arc::new(ConnectionManagerMetaWriter {
-        manager: cm_arc.clone(),
-    }) as Arc<dyn DelegationMetaWriter>;
-    let live_reply_lookup = Arc::new(ConnectionManagerLiveReplyLookup {
-        manager: cm_arc.clone(),
-    }) as Arc<dyn ChildLiveReplyLookup>;
-    let event_emitter = Arc::new(ConnectionManagerEventEmitter { manager: cm_arc })
-        as Arc<dyn DelegationEventEmitter>;
-    let broker = Arc::new(
-        DelegationBroker::with_writers(spawner, depth_lookup, meta_writer, event_emitter)
-            .with_status_lookup(status_lookup)
-            .with_live_reply_lookup(live_reply_lookup)
-            .with_assistants(assistants),
-    );
+        db: Arc::new(db()),
+        data_dir: data_dir.clone(),
+    }) as Arc<dyn AssistantLookup>;
+    let starts = Arc::new(collab::LiveStarts {
+        db: db(),
+        data_dir: data_dir.clone(),
+        assistants: assistants.clone(),
+    });
+    let engine = collab::live::install(connection_manager, db(), data_dir, emitter, starts);
     let tokens = Arc::new(TokenRegistry::default());
     let socket_path = default_socket_path(&std::env::temp_dir());
     let feedback = crate::acp::feedback::FeedbackRuntimeConfig::new();
@@ -252,7 +223,7 @@ pub fn build_delegation_stack(
     // Install the injection on the manager so spawn_agent picks it up
     // without an extra parameter at every call site.
     connection_manager.install_delegation(DelegationInjection {
-        broker: broker.clone(),
+        collab: engine.clone(),
         tokens: tokens.clone(),
         socket_path: socket_path.clone(),
         agent_availability,
@@ -274,9 +245,18 @@ pub fn build_delegation_stack(
         }) as Arc<dyn crate::acp::plan_approval::SessionPlanApprovalAccess>,
     });
 
-    (
-        broker, tokens, socket_path, feedback, ask, sessions, authoring, browser, computer,
-    )
+    CollabStack {
+        collab: engine,
+        assistants,
+        tokens,
+        socket_path,
+        feedback,
+        question: ask,
+        session_info: sessions,
+        chat_authoring: authoring,
+        browser_tools: browser,
+        computer_tools: computer,
+    }
 }
 
 impl AppState {
@@ -323,17 +303,12 @@ impl AppState {
             crate::cli_run::wire::RuntimeKind::Server,
         );
         let cli_access = crate::cli_run::listener::CliAccess::new(cli_runs.clone(), data_dir.clone());
-        let (
-            delegation_broker,
-            delegation_tokens,
-            delegation_socket_path,
-            feedback_config,
-            question_config,
-            session_info_config,
-            chat_authoring_config,
-            browser_tools_config,
-            computer_tools_config,
-        ) = build_delegation_stack(&connection_manager, db.conn.clone(), data_dir.clone());
+        let stack = build_collab_stack(
+            &connection_manager,
+            db.conn.clone(),
+            data_dir.clone(),
+            emitter.clone(),
+        );
         let sign_in = Arc::new(crate::agent_auth::SignInService::new(
             AppDatabase {
                 conn: db.conn.clone(),
@@ -364,15 +339,15 @@ impl AppState {
                 ),
             ),
             pet_state: crate::pet_state_mapper::new_pet_state_handle(),
-            delegation_broker,
-            delegation_tokens,
-            delegation_socket_path,
-            feedback_config,
-            question_config,
-            session_info_config,
-            chat_authoring_config,
-            browser_tools_config,
-            computer_tools_config,
+            collab: stack.collab,
+            delegation_tokens: stack.tokens,
+            delegation_socket_path: stack.socket_path,
+            feedback_config: stack.feedback,
+            question_config: stack.question,
+            session_info_config: stack.session_info,
+            chat_authoring_config: stack.chat_authoring,
+            browser_tools_config: stack.browser_tools,
+            computer_tools_config: stack.computer_tools,
             computer_service: std::sync::OnceLock::new(),
             system_op_lock: default_system_op_lock(),
             update_state: default_update_state(),

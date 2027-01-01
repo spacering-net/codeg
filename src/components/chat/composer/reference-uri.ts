@@ -9,7 +9,9 @@ import type { ReferenceAttrs } from "./types"
 // (from-prompt-blocks.ts) and transcript badge rendering
 // (ai-elements/markdown-link.tsx). Mirrors the schemes the adapters emit
 // (suggestion/adapters.ts) and the node's allow-list (nodes/reference-node.ts).
-const AGENT_URI = /^codeg:\/\/agent\/(.+)$/i
+// An agent, with what the user picked for it as its query: `?model=…&effort=…`,
+// which the backend reads (`acp/collab/options.rs`).
+const AGENT_URI = /^codeg:\/\/agent\/([^?#]+)(?:\?([^#]*))?$/i
 // Assistant ids are positive integers, never zero-padded — the shape the
 // backend's routing scan (`agent_mentions.rs`) accepts, and the adapter writes.
 const ASSISTANT_URI = /^codeg:\/\/assistant\/([1-9]\d{0,9})$/i
@@ -73,6 +75,47 @@ export function refOfEmbeddedReferenceUri(uri: string): string | null {
     return null
   }
   return /^[a-z][a-z0-9+.-]*:/i.test(ref) ? ref : null
+}
+
+/** What the user picked for a mentioned agent: an option's id and its value,
+ *  in the order they are to be set. */
+export type AgentPicks = readonly (readonly [id: string, value: string])[]
+
+/** `encodeURIComponent`, and what it leaves that would end a Markdown link's
+ *  destination or have it wrapped. */
+function encodePart(text: string): string {
+  return encodeURIComponent(text).replace(
+    /[!'()*]/g,
+    (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`
+  )
+}
+
+/** The link an agent is mentioned by, naming what was picked for it. */
+export function buildAgentReferenceUri(
+  agentType: AgentType,
+  picks: AgentPicks = []
+): string {
+  const query = picks
+    .map(([id, value]) => `${encodePart(id)}=${encodePart(value)}`)
+    .join("&")
+  return `codeg://agent/${agentType}${query ? `?${query}` : ""}`
+}
+
+/** What {@link buildAgentReferenceUri} was given. An option named twice counts
+ *  as the backend counts it: the last one. */
+export function agentPicksOf(uri: string | null): AgentPicks {
+  return picksOfQuery(uri?.match(AGENT_URI)?.[2])
+}
+
+/** The picks in the link's query alone, which is what the backend keeps of
+ *  them (`model=…&effort=…`). */
+export function picksOfQuery(query: string | null | undefined): AgentPicks {
+  if (!query) return []
+  const picks = new Map<string, string>()
+  for (const [id, value] of new URLSearchParams(query)) {
+    if (id.trim() && value.trim()) picks.set(id.trim(), value.trim())
+  }
+  return [...picks]
 }
 
 /**

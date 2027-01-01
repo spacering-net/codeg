@@ -1,7 +1,6 @@
-//! Sources as delegation sees them: which of them `delegate_to_agent` may
+//! Sources as agents that start others see them: which of them `start_agent` may
 //! name, whether one can run a child right now, and which one a child
-//! conversation is on (written with the child row itself, from its
-//! `DelegationLink`).
+//! conversation is on (written with the child row itself).
 //!
 //! What the agent names itself it picks by itself: a source with "Use
 //! automatically" off is neither offered nor taken, unless the user chose it
@@ -153,32 +152,9 @@ pub(crate) async fn folder_at(
         .find(|row| launch_dir_matches(Some(&dir), &row.path)))
 }
 
-/// Why `instance` cannot run a delegated child now; `None` when it can. One
-/// beside the kind's own settings must exist, be enabled, and not be removed.
-/// A read that fails refuses too: running on one that may be switched off is
-/// worse than not running.
-pub async fn instance_refusal(
-    conn: &DatabaseConnection,
-    instance: &AgentInstanceId,
-) -> Option<String> {
-    if instance.is_default() {
-        return None;
-    }
-    match agent_instance_service::get(conn, instance).await {
-        Ok(Some(summary)) if summary.removed_at.is_some() => {
-            Some(format!("the connection {instance} was removed"))
-        }
-        Ok(Some(summary)) if !summary.enabled => {
-            Some(format!("the connection {instance} is disabled in settings"))
-        }
-        Ok(Some(_)) => None,
-        Ok(None) => Some(format!("there is no connection {instance}")),
-        Err(e) => Some(format!("the connection {instance} could not be read: {e}")),
-    }
-}
-
-/// Why a delegating agent may not name `instance` itself; `None` when it may.
-/// A read that fails refuses, as in [`instance_refusal`].
+/// Why an agent may not name `instance` itself; `None` when it may. A read that
+/// fails refuses: running on one that may be switched off is worse than not
+/// running.
 pub async fn naming_refusal(
     db: &AppDatabase,
     data_dir: &Path,
@@ -251,7 +227,7 @@ pub async fn conversation_of_session<C: ConnectionTrait>(
     Ok(rows.into_iter().nth(own.unwrap_or(0)))
 }
 
-/// The sources `delegate_to_agent` may name (`kind@slug`), appended to its
+/// The sources `start_agent` may name (`kind@slug`), appended to its
 /// `agent_type` enum through `--agent-instances`: enabled, used automatically
 /// and not removed, of a kind that is offered itself — a built-in not in
 /// `disabled_wire_slugs`, or a registered custom agent not in it; each kind's
@@ -336,7 +312,7 @@ mod tests {
     use sea_orm::{ActiveModelTrait, Set};
 
     use super::*;
-    use crate::acp::delegation::spawner::DelegationLink;
+    use crate::acp::delegation::link::DelegationLink;
     use crate::db::service::agent_instance_service::{InstancePatch, NewInstance};
     use crate::db::service::agent_setting_service::ProviderBindingColumns;
     use crate::db::service::model_provider_service::ProviderFields;
@@ -376,28 +352,6 @@ mod tests {
         agent_instance_service::update(conn, &id(raw), patch)
             .await
             .expect("by hand only");
-    }
-
-    #[tokio::test]
-    async fn only_a_live_enabled_source_may_run() {
-        let db = fresh_in_memory_db().await;
-        add(&db.conn, AgentType::Codex, "work").await;
-        add(&db.conn, AgentType::Codex, "off").await;
-        add(&db.conn, AgentType::Codex, "gone").await;
-        disable(&db.conn, "codex@off").await;
-        agent_instance_service::tombstone(&db.conn, &id("codex@gone"))
-            .await
-            .expect("tombstoned");
-
-        // The own settings are checked where the kind launches.
-        assert_eq!(instance_refusal(&db.conn, &id("codex")).await, None);
-        assert_eq!(instance_refusal(&db.conn, &id("codex@work")).await, None);
-        let off = instance_refusal(&db.conn, &id("codex@off")).await.unwrap();
-        assert!(off.contains("codex@off") && off.contains("disabled"), "{off}");
-        let gone = instance_refusal(&db.conn, &id("codex@gone")).await.unwrap();
-        assert!(gone.contains("removed"), "{gone}");
-        let unknown = instance_refusal(&db.conn, &id("codex@nobody")).await.unwrap();
-        assert!(unknown.contains("no connection codex@nobody"), "{unknown}");
     }
 
     /// A child goes by the rules of its kind, or where it is told to; it

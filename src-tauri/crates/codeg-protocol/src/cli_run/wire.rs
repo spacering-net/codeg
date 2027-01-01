@@ -27,7 +27,7 @@ pub const EVENT_VERSION: u32 = 1;
 /// What one runtime can do, by name — so the CLI can say "this codeg is too
 /// old for `--effort`" instead of a blanket version mismatch.
 pub mod capability {
-    /// `cli_run_*`: one prompt, one turn.
+    /// `cli_run_*`: one prompt, until all it set going is done.
     pub const RUN: &str = "run";
     /// `effort` in `cli_run_start`.
     pub const EFFORT: &str = "effort";

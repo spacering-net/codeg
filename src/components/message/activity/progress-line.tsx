@@ -1,5 +1,6 @@
 "use client"
 
+import type { ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import { ArrowUpRightIcon } from "lucide-react"
 
@@ -10,7 +11,7 @@ import { cn } from "@/lib/utils"
 import { StepBar } from "./step-bar"
 
 /**
- * The line under a sub-agent's or a delegation's title: its steps, what it is
+ * The line under a sub-agent's title: its steps, what it is
  * doing now — or, once done, the first line of its result — and "Open
  * conversation ↗" when it has a conversation of its own. While it works with
  * nothing at all to show yet, a skeleton holds the line's place, so the line
@@ -22,6 +23,7 @@ export function ProgressLine({
   summary,
   summaryLive,
   onOpenSession,
+  actions,
 }: {
   progress: StepProgress | null
   /** Still at it: the step bar ends on the step in hand. */
@@ -30,6 +32,8 @@ export function ProgressLine({
   /** The summary says what it is doing now, not how it ended. */
   summaryLive: boolean
   onOpenSession: (() => void) | null
+  /** After it, at the line's end. */
+  actions?: ReactNode
 }) {
   const t = useTranslations("Folder.chat.delegation")
   const placeholder = working && !progress && !summary && !onOpenSession
@@ -78,6 +82,7 @@ export function ProgressLine({
           />
         </button>
       ) : null}
+      {actions}
     </div>
   )
 }

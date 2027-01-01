@@ -860,14 +860,12 @@
     "nativeJsonConfig": "Native JSON Config",
     "multiAgent": {
       "title": "Multi-Agent Collaboration",
-      "description": "Allow active agents to delegate sub-tasks to other agents.",
+      "description": "Let agents start other agents and hand them parts of the work. Each one's report comes back by itself when it is done.",
       "enable": "Enable delegation",
-      "enableHint": "When off, the delegate_to_agent tool is hidden from the agent's MCP catalog.",
+      "enableHint": "When off, agents don't get the tools to start and message other agents.",
       "withheldByHostTools": "{agents} won't get delegation tools: their “Let the agent handle files and commands” switch is on.",
       "depthLimit": "Maximum delegation depth",
-      "depthHint": "Range: {min}–{max}. Caps how deep a delegation chain can nest.",
-      "completedCacheLabel": "Completed-result cache (MB)",
-      "completedCacheHint": "Memory cache of finished sub-agent results, cleared when the session ends. Over budget, the oldest go first (still viewable in the sub-agent's session); 0 = unlimited.",
+      "depthHint": "Range: {min}–{max}. At 1, an agent started by another one can't start any itself.",
       "save": "Save",
       "saving": "Saving…",
       "saved": "Delegation settings saved",
@@ -875,7 +873,7 @@
       "loadFailed": "Failed to load delegation settings: {detail}",
       "tabGeneral": "General",
       "tabAgentDefaults": "Agent defaults",
-      "agentDefaultsDescription": "Overrides for subagents spawned by delegation. Options come from a live probe of the agent.",
+      "agentDefaultsDescription": "What an agent runs with when another one starts it. Options come from a live probe of the agent.",
       "agentDefaultsAgentHint": "Options left on Default keep the agent's own value.",
       "agentDefaultsDelegationOff": "Multi-Agent Collaboration is off. Turn it on to edit these defaults.",
       "probing": "Loading available options from the agent…",
@@ -974,7 +972,9 @@
       },
       "assistantsMoved": "Assistants: in the sidebar's \"Assistants\" group",
       "assistantsMovedHint": "The assistants you @ in conversations each have their own agent and standing instructions.",
-      "assistantsMovedOpen": "Open"
+      "assistantsMovedOpen": "Open",
+      "parallelLimit": "Sub-agents running at once",
+      "parallelHint": "For each main conversation, {min}–{max}. At the limit, a new one can start only after another finishes."
     },
     "actions": {
       "dragSort": "Drag to reorder",
@@ -2327,7 +2327,8 @@
         "toolError": "Error",
         "turnFailed": "Turn failed"
       },
-      "moreActions": "More actions"
+      "moreActions": "More actions",
+      "worktreeKept": "{count, plural, one {A worktree was kept because it has changes} other {# worktrees were kept because they have changes}}"
     },
     "sessionDetails": {
       "menuLabel": "Session Details",
@@ -2540,7 +2541,7 @@
         "binary": "Companion",
         "binaryMissing": "Not found",
         "sessions": "Sessions",
-        "activeDelegations": "Delegations",
+        "activeDelegations": "Sub-agents",
         "depthLimit": "Depth cap",
         "start": "Start service",
         "starting": "Starting…",
@@ -3626,6 +3627,8 @@
         "mentionLoading": "Searching…",
         "mentionListLabel": "Mentions",
         "mentionMore": "More results — keep typing to filter",
+        "mentionOptions": "Settings for {agent}",
+        "mentionOptionDefault": "Default",
         "mentionCount": "{count, plural, one {# result} other {# results}}",
         "mentionGroupFile": "Files",
         "mentionGroupAgent": "Agents",
@@ -3751,7 +3754,9 @@
       "subAgentOverlay": {
         "title": "Sub-agents",
         "collapsedSummary": "Sub-agents {count}",
-        "collapseAria": "Collapse sub-agents"
+        "collapseAria": "Collapse sub-agents",
+        "stop": "Stop {name}",
+        "stopFailed": "Couldn't stop the sub-agent"
       },
       "agentPlanOverlay": {
         "title": "Agent Plan",
@@ -3928,7 +3933,6 @@
           "starting": "starting",
           "running": "running",
           "checked": "checked",
-          "waiting": "awaiting approval",
           "ok": "done",
           "err": {
             "default": "failed",
@@ -3951,8 +3955,7 @@
             "assistants_unsupported": "needs restart",
             "assistant_support_unknown": "no answer"
           },
-          "paused": "usage limit, continues {time}",
-          "replied": "replied, command still running"
+          "paused": "usage limit, continues {time}"
         },
         "unknownAssistant": "Assistant #{id}",
         "deletedAssistant": "(deleted)"
@@ -4198,7 +4201,10 @@
           "byAssistant": "answered by an assistant for you",
           "byExtension": "answered by an extension",
           "autoApproved": "auto-approved",
-          "autoRejected": "auto-review declined"
+          "autoRejected": "auto-review declined",
+          "unattended": "no one answered, declined",
+          "afterWaiting": "declined automatically after 10 minutes",
+          "likeParent": "approved automatically, as in the session that started it"
         }
       },
       "messageNav": {
@@ -4287,6 +4293,7 @@
         "title": "Question",
         "answeredLabel": "Q&A:",
         "awaiting": "Waiting for your answer…",
+        "notYet": "Not answered yet at this point; the answer comes separately",
         "declined": "No answer was chosen — the agent used its own judgment.",
         "noSelection": "No selection"
       },
@@ -4366,9 +4373,8 @@
         "stopAll": "Stop all",
         "count": "{count} running",
         "awaiting": "A sub-agent is waiting for you",
-        "groupDelegations": "Delegations",
         "background": "Background",
-        "delegatedFallback": "Delegated sub-agent"
+        "groupAgents": "Sub-conversations"
       },
       "remoteControl": {
         "title": "Remote Control is on",
@@ -4397,6 +4403,41 @@
         "textTasks": "{count, plural, one {A background task was} other {# background tasks were}} still running when Codeg closed.",
         "messageTasks": "Codeg was restarted, and these background tasks you had left running ended with it:\n{tasks}\n\nCheck what they have already done, start again what is still needed, then go on with what waited for them.",
         "lostTasks": "These background tasks ended with it as well:\n{tasks}"
+      },
+      "collab": {
+        "status": {
+          "running": "running",
+          "waiting_for_user": "waiting for you",
+          "waiting_for_limit": "waiting for usage limit",
+          "waiting_for_agents": "waiting for other agents",
+          "completed": "done",
+          "failed": "failed",
+          "stopped": "stopped",
+          "idle": "idle"
+        },
+        "message": {
+          "delivered": "delivered",
+          "on_its_way": "on its way",
+          "not_delivered": "not delivered",
+          "unknown": "may not have arrived"
+        },
+        "from": {
+          "report": "Report from <agent>{name}</agent>",
+          "message": "Message from <agent>{name}</agent>",
+          "notice": "About <agent>{name}</agent>",
+          "answer": "Your answer",
+          "task": "What it was started for"
+        },
+        "parent": "Main conversation",
+        "toldTo": "Told",
+        "stopped": "Stopped {name}",
+        "wasIdle": "was idle",
+        "listed": "Checked its agents",
+        "agentCount": "{count, plural, one {# agent} other {# agents}}",
+        "denied": "Refused, as nobody approved it in time",
+        "again": "It may have received this before.",
+        "userSpoke": "You wrote to it while it worked.",
+        "refused": "Refused, as nobody approved it in time: {what}"
       }
     },
     "diffPreview": {
@@ -6150,8 +6191,8 @@
   "AgentTools": {
     "delegation": {
       "label": "Delegation",
-      "short": "Hand a task to another agent.",
-      "hint": "Lets an agent hand a self-contained sub-task to another agent, which runs in its own session and reports back. The rest of it — how deep delegations may nest, which agent runs them — is the section just above."
+      "short": "Start other agents and message them.",
+      "hint": "Lets an agent start another one for part of the work, write to it while it works or afterwards, and stop it. Each works in a conversation of its own, and its report comes back by itself. How deep they may nest, how many run at once and what each runs with is set in the section just above."
     },
     "feedback": {
       "label": "Live Feedback (Steering)",
@@ -15066,7 +15107,8 @@
       "deleteFailed": "Couldn't delete the conversation",
       "notFound": "This conversation no longer exists",
       "folderNotFound": "That folder isn't in the workspace",
-      "terminal": "Terminal"
+      "terminal": "Terminal",
+      "subAgents": "Sub-conversations ({count})"
     },
     "files": {
       "title": "Files & changes",

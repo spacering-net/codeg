@@ -49,7 +49,7 @@ use crate::acp::agent_session::AgentSession;
 use tokio::sync::{mpsc, oneshot, RwLock};
 use tokio_util::sync::CancellationToken;
 
-use crate::acp::agent_mentions::{append_agent_routes, append_assistant_routes};
+use crate::acp::agent_mentions::{append_agent_routes, append_assistant_routes, delivery_of};
 use crate::acp::cursor_ext::{CursorAskQuestionRequest, CursorCreatePlanRequest};
 use crate::acp::error::AcpError;
 use crate::acp::feedback::NativeSteering;
@@ -73,6 +73,7 @@ use crate::acp::types::{
     SessionConfigSelectOptionInfo, SessionFailureRecord, SessionModeInfo, SessionModeStateInfo,
     SessionNotice, ToolApprovalInfo, UserMessageBlock,
 };
+use crate::agents::catalog;
 use crate::logging::throttle::LeadingEdgeThrottle;
 use crate::models::agent::AgentType;
 use crate::network::proxy;
@@ -157,6 +158,8 @@ pub(crate) use self::ext::air_task_str;
 pub(crate) use self::launch::prepend_agent_install_dirs_path;
 pub(crate) use self::updates::PARENT_TOOL_CALL_META_KEY;
 // What a hosted connection's turn end is told with (`crate::driver::shell`).
+pub(crate) use self::mcp::CompanionFeatureFlags;
+pub(crate) use self::permissions::GATED_CALL_WAIT;
 pub(crate) use self::prompt::turn_failure_error_event;
 pub use self::mcp::{
     agent_delivers_wire_mcp, agent_reads_own_mcp_config, agent_takes_codeg_mcp,
@@ -279,12 +282,8 @@ pub enum ConnectionCommand {
     },
     Cancel,
     /// [`Self::Cancel`] for an explicit stop of the work this connection does
-    /// (`ConnectionManager::cancel_with_delegated_children`): the turn is
-    /// cancelled the same way, and when the loop handles it the turn's
-    /// delegated children are cancelled too instead of being left running.
-    /// Carried on the command itself so each queued stop cascades at the
-    /// moment its own handler runs — also reaching a child the stopped turn
-    /// started while the stop waited in the queue.
+    /// (`ConnectionManager::stop_work`): the turn is cancelled the same way,
+    /// and what it left running in the background with it.
     StopWork,
     /// [`Self::Cancel`] aimed at one turn: taken only while a prompt turn runs
     /// whose `SessionState.turns_completed` is `expect_turns_completed`, and
@@ -355,6 +354,9 @@ pub enum ConnectionCommand {
         admitted_turns_completed: u64,
         blocks: Vec<PromptInputBlock>,
         expect_turns_completed: Option<u64>,
+        /// Into the running turn or nowhere: one that can't go there any more
+        /// is answered `Err(NoActiveTurn)`, and not sent as the next prompt.
+        only_into_turn: bool,
         /// The frames the steer's admission produced (plan §7.3), appended
         /// after `blocks` on the `_session/steering` wire only, the way a
         /// prompt's ride after its `internal_suffix` (see
@@ -503,6 +505,10 @@ pub struct SpawnSeed {
     pub route: Option<codeg_protocol::agent::LastRoute>,
     /// See `SessionState::from_elsewhere`. The manager's to set.
     pub from_elsewhere: bool,
+    /// The conversation has to go on in the session it had: where that can't
+    /// be opened the connection ends, rather than begin one that knows nothing
+    /// of it.
+    pub must_resume: bool,
     /// The driver that hosts the connection, whatever its kind; `None` asks
     /// the driver registry. Tests hand one in.
     pub driver: Option<Arc<dyn crate::driver::DriverFactory>>,
@@ -510,6 +516,8 @@ pub struct SpawnSeed {
     /// instance of the launch's kind. The manager sets it to the instance it
     /// was asked to spawn, which its launch was resolved for.
     pub instance: Option<codeg_protocol::agent::AgentInstanceId>,
+    /// See `SessionState::stand_in`. The manager's to set.
+    pub stand_in: Option<Arc<crate::acp::collab::StandIn>>,
     /// Where the connection says why it ended before its session opened. The
     /// manager keeps the other end.
     pub start_failure: crate::acp::session_state::StartFailure,
@@ -668,6 +676,7 @@ pub async fn spawn_agent_connection(
     }
     let handshake = CancellationToken::new();
     let conn_id = connection_id.clone();
+    session_state.write().await.must_resume = seed.must_resume;
     let cleanup_connections = connections.clone();
     let cleanup_connection_id = connection_id.clone();
 
@@ -855,6 +864,7 @@ async fn run_connection(
     // had none.
     launch: &crate::acp::ext_launch::LaunchExtensions,
 ) -> Result<(), AcpError> {
+    let must_resume = state.read().await.must_resume;
     // The agent's ACP dialect (`acp::dialect`): its hooks run at the sites
     // below next to the agent branches they replace.
     let dialect = crate::acp::dialect::dialect_for(agent_type);
@@ -978,7 +988,14 @@ async fn run_connection(
                     // the interactive question card (see
                     // `codeg_ask_auto_allow_option`).
                     let responder =
-                        match try_auto_allow_codeg_ask(&perm_ask_access, &req, responder).await {
+                        match try_auto_allow_codeg_ask(
+                            &state_inner,
+                            &perm_ask_access,
+                            &req,
+                            responder,
+                        )
+                        .await
+                        {
                             Ok(()) => return Ok(()),
                             Err(responder) => responder,
                         };
@@ -989,10 +1006,10 @@ async fn run_connection(
                             Ok(()) => return Ok(()),
                             Err(responder) => responder,
                         };
-                    // Reading codeg's own records changes nothing (see
-                    // `CODEG_READ_ONLY_TOOLS`).
+                    // Neither does reading codeg's own records, or a word to
+                    // an agent already started (see `CODEG_UNASKED_TOOLS`).
                     let responder =
-                        match try_auto_allow_codeg_read(&state_inner, agent_type, &req, responder)
+                        match try_auto_allow_codeg_unasked(&state_inner, agent_type, &req, responder)
                             .await
                         {
                             Ok(()) => return Ok(()),
@@ -1652,6 +1669,12 @@ async fn run_connection(
                             tasks: s.owner_window_label == "work_task",
                             result: s.cli_output_schema.is_some(),
                             personal_agent: s.personal_agent,
+                            conversation_id: s.conversation_id.or(s.opened_conversation_id),
+                            own_question_tool: catalog::asks_by_itself(agent_type),
+                            max_wait: Some(catalog::tool_call_wait(
+                                agent_type,
+                                init_info.agent_version,
+                            )),
                             extension_tools: launch
                                 .offers_extension_tools()
                                 .then_some(agent_type),
@@ -1679,6 +1702,10 @@ async fn run_connection(
             ) {
                 keep_antigravity_codeg_mcp_eager(&mut mcp_servers);
             }
+            raise_codeg_mcp_call_limit(agent_type, &mut mcp_servers);
+            // One that only gets what it is sent never gets another by the name.
+            let own_codeg_mcp = agent_reads_own_mcp_config(agent_type)
+                && crate::commands::mcp_engine::session::has_own_codeg_mcp(agent_type, &mcp_env);
             {
                 let mut s = state.write().await;
                 // Native steering is independent of the MCP companion — set it
@@ -1725,9 +1752,12 @@ async fn run_connection(
                 } else {
                     goal_actions
                 });
+                let codegs = delegate_injection.as_ref().filter(|_| !own_codeg_mcp);
+                s.codeg_tools = codegs.map(|injected| injected.tools);
                 if let Some(ref injected) = delegate_injection {
                     s.delegation_token = Some(injected.token.clone());
                     s.delegation_enabled = injected.delegation_enabled;
+                    s.agent_tools_available = injected.agent_tools;
                     // The agent's actual feedback capability for this session
                     // — the authoritative gate for submit + UI, fixed at
                     // launch.
@@ -1739,6 +1769,7 @@ async fn run_connection(
                     // capability may survive.
                     s.delegation_token = None;
                     s.delegation_enabled = false;
+                    s.agent_tools_available = false;
                     s.feedback_tool_available = false;
                     s.result_tool_available = false;
                 }
@@ -1844,6 +1875,7 @@ async fn run_connection(
                 if supports_resume {
                     let resume_req = resume_request_with_system_prompt(
                         build_resume_session_request(
+                            agent_type,
                             SessionId::new(sid.clone()),
                             &cwd,
                             mcp_servers.clone(),
@@ -1995,6 +2027,7 @@ async fn run_connection(
                 let load_result = if attempted_load {
                     let load_req = load_request_with_system_prompt(
                         build_load_session_request(
+                            agent_type,
                             SessionId::new(sid.clone()),
                             &cwd,
                             mcp_servers.clone(),
@@ -2340,7 +2373,7 @@ async fn run_connection(
                         // one the conversation was on already may start over
                         // here, where every reopening of it does.
                         let starts_over = !attempted_load || recovers_locally;
-                        if swapped_in && !(shell.goes_back() && starts_over) {
+                        if must_resume || (swapped_in && !(shell.goes_back() && starts_over)) {
                             return Err(e);
                         }
                         if let Some(code) = forgotten_session.filter(|_| !recovers_locally) {
@@ -2439,7 +2472,11 @@ async fn run_connection(
                                     &state,
                                     AGENT_METHOD_NAMES.session_new,
                                     new_request_with_system_prompt(
-                                        build_new_session_request(&cwd, mcp_servers.clone()),
+                                        build_new_session_request(
+                                            agent_type,
+                                            &cwd,
+                                            mcp_servers.clone(),
+                                        ),
                                         ext_system_prompt.as_ref(),
                                     ),
                                     &initial_options,
@@ -2551,7 +2588,11 @@ async fn run_connection(
                             &state,
                             AGENT_METHOD_NAMES.session_new,
                             new_request_with_system_prompt(
-                                build_new_session_request(&cwd, mcp_servers.clone()),
+                                build_new_session_request(
+                                    agent_type,
+                                    &cwd,
+                                    mcp_servers.clone(),
+                                ),
                                 ext_system_prompt.as_ref(),
                             ),
                             &initial_options,
@@ -4135,14 +4176,6 @@ async fn run_conversation_loop(
                                         },
                                     )
                                     .await;
-                                    // Non-`end_turn`, so detach this turn's
-                                    // delegation bookkeeping — but leave its
-                                    // running children alone: they are
-                                    // background work, and the next turn's
-                                    // status polls still collect their results.
-                                    if let Some(inj) = delegation_injection {
-                                        inj.broker.detach_parent_turn(conn_id).await;
-                                    }
                                     break;
                                 }
                                 Err(e) if lost_the_connection(&e) => {
@@ -4487,24 +4520,6 @@ async fn run_conversation_loop(
                             if let Some(inj) = delegation_injection {
                                 inj.questions.cancel_questions_by_parent(conn_id).await;
                             }
-                            // Detach the ended turn's delegation bookkeeping
-                            // whenever it did not end cleanly. The `end_turn`
-                            // path needs nothing (its calls were consumed
-                            // normally); every other reason (cancelled /
-                            // refusal / max_tokens / …) leaves unclaimed
-                            // tool_call ids that must be tombstoned so a late
-                            // host re-emit cannot mis-bind the next same-key
-                            // delegation, and may leave a delegation mid-setup
-                            // whose task_id the turn never got (torn down).
-                            // The turn's RUNNING children are deliberately
-                            // left alone — background work by the
-                            // delegate_to_agent contract, collected by the
-                            // next turn's status polls.
-                            if reason_str != "end_turn" {
-                                if let Some(inj) = delegation_injection {
-                                    inj.broker.detach_parent_turn(conn_id).await;
-                                }
-                            }
                             break;
                         }
                         // The reply is over, and the answer to the prompt is
@@ -4604,6 +4619,7 @@ async fn run_conversation_loop(
                                     admitted_turns_completed,
                                     blocks,
                                     expect_turns_completed,
+                                    only_into_turn: _,
                                     extension_frames,
                                     reply,
                                     recorded,
@@ -4700,8 +4716,6 @@ async fn run_conversation_loop(
                                         s.cancel_applied_for_turn = Some(*expect_turns_completed);
                                     }
                                     retry_stop.cancel();
-                                    let stop_work =
-                                        matches!(command, ConnectionCommand::StopWork);
                                     // Send CancelNotification to agent to stop the current turn
                                     let _ = cx.send_notification_to(
                                         Agent,
@@ -4766,34 +4780,7 @@ async fn run_conversation_loop(
                                         },
                                     )
                                     .await;
-                                    // A user Cancel stops the PARENT's
-                                    // generation — not its delegated children.
-                                    // Detach the dying turn's tool-call
-                                    // bookkeeping (tombstone unclaimed ids; a
-                                    // re-emit must not mis-bind the next
-                                    // same-key delegation) and leave the
-                                    // acked children running: they are
-                                    // background work by the delegate_to_agent
-                                    // contract, their results land in the
-                                    // completed-cache, and the next turn's
-                                    // status polls collect them. A delegation
-                                    // still in its setup window is torn down
-                                    // (its task_id never reached the turn).
-                                    // What still kills running ones:
-                                    // cancel_delegation per task, an explicit
-                                    // stop of this connection's work, the
-                                    // connection teardown (cancel_by_parent
-                                    // at run_connection exit), and the child's
-                                    // own terminal turn. An explicit stop
-                                    // (`StopWork`) cancels them all here.
                                     if let Some(inj) = delegation_injection {
-                                        if stop_work {
-                                            inj.broker
-                                                .cancel_children_of_parent(conn_id)
-                                                .await;
-                                        } else {
-                                            inj.broker.detach_parent_turn(conn_id).await;
-                                        }
                                         // Reclaim any parked `ask_user_question` /
                                         // Grok `exit_plan_mode` approval owned by this
                                         // connection. Unlike `perms` (drained inline
@@ -5068,7 +5055,6 @@ async fn run_conversation_loop(
                 }
             }
             Some(command @ (ConnectionCommand::Cancel | ConnectionCommand::StopWork)) => {
-                let stop_work = matches!(command, ConnectionCommand::StopWork);
                 if shell.holds_turn() {
                     held_turn.stop(command).await;
                 }
@@ -5124,21 +5110,6 @@ async fn run_conversation_loop(
                 // `awaiting_input` forever, because `PermissionResolved` was only
                 // emitted from the `RespondPermission` path.
                 drain_permissions(perms, state, emitter).await;
-                // Cancel between prompts: same turn-scoped detach as the inner
-                // Cancel handler — tombstone the dying turn's unclaimed
-                // tool_call ids, tear down setups still in flight, leave
-                // acked delegated children running. The
-                // connection stays alive, so keep the parent's `consumed`
-                // memory (a re-emit must not mis-bind the next same-key
-                // delegation). An explicit stop (`StopWork`) cancels the
-                // children instead.
-                if let Some(inj) = delegation_injection {
-                    if stop_work {
-                        inj.broker.cancel_children_of_parent(conn_id).await;
-                    } else {
-                        inj.broker.detach_parent_turn(conn_id).await;
-                    }
-                }
                 if closed_agent_turn || closed_kimi_turn {
                     cancel_agent_initiated_turn_asks(delegation_injection, conn_id).await;
                 }

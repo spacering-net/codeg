@@ -50,6 +50,7 @@ import type {
   ItemId,
   TurnId,
 } from "./agent-contract"
+import type { CollabAtWork, CollabTree } from "./collab"
 import type { FolderThemeColor } from "./theme-presets"
 import type { FollowUpIntent } from "./task-follow-up"
 import type {
@@ -5114,10 +5115,28 @@ export async function markConversationRead(
   })
 }
 
+/** The path of the agent's own worktree, when it stays because something in it
+ *  was changed. */
 export async function deleteConversation(
   conversationId: number
-): Promise<void> {
+): Promise<string | null> {
   return getTransport().call("delete_conversation", { conversationId })
+}
+
+/** The tree of agents a conversation is in; `null` when it is in none. */
+export async function getCollabTree(
+  conversationId: number
+): Promise<CollabTree | null> {
+  return getTransport().call("get_collab_tree", { conversationId })
+}
+
+export async function getCollabAtWork(): Promise<CollabAtWork> {
+  return getTransport().call("get_collab_at_work")
+}
+
+/** Stop an agent another one started, open or not, with those under it. */
+export async function stopCollabAgent(conversationId: number): Promise<void> {
+  return getTransport().call("stop_collab_agent", { conversationId })
 }
 
 /**
@@ -7265,10 +7284,9 @@ export async function completeSrnInstanceLogin(
 export interface DelegationSettings {
   enabled: boolean
   depth_limit: number
-  /** Per-parent byte budget (in MB) for the broker's in-memory cache of
-   * completed sub-agent result text. `0` = unlimited. */
-  completed_cache_max_mb: number
-  /** Optional per-agent overrides applied when codeg-mcp spawns a subagent.
+  /** How many agents of one conversation may run at once (1–64). */
+  parallel_limit: number
+  /** Optional per-agent overrides applied when an agent starts another one.
    * Keyed by `agent_type`. Missing entries mean "use agent defaults."
    * Leaving an entry out of a save removes it. */
   agent_defaults?: Partial<Record<AgentType, DelegationAgentDefaults>>

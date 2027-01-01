@@ -4400,6 +4400,10 @@
           ],
           "description": "What the turn failed on, when the agent said so: a turn that failed\nmay end `end_turn` all the same."
         },
+        "agentsAtWork": {
+          "type": "boolean",
+          "description": "The turn is over and the work isn't: agents it started still work, or\nhave something to tell it yet, or it waits for the user's answer to a\nquestion. As a rule another turn follows, with an event of its own\n(API 1.8)."
+        },
         "usage": {
           "anyOf": [
             {

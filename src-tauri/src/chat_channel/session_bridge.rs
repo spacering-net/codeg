@@ -26,14 +26,10 @@ pub struct ActiveSession {
     pub tool_calls: Vec<String>,
     /// Stores raw_input by tool_call_id for detail extraction on completion.
     pub tool_call_inputs: HashMap<String, String>,
-    /// `tool_call_id`s of delegations whose terminal result line was already
-    /// rendered to the channel. The dedup marker for async delegation: the
-    /// result can surface via the terminal `ToolCallUpdate` OR the
-    /// `DelegationCompleted` event (whichever fires for a given task), and this
-    /// set guarantees exactly one result line. Kept separate from
-    /// `tool_call_inputs` because that map is re-populated by every `raw_input`
-    /// update and so can't serve as a one-shot token. Cleared with the session.
-    pub delegation_rendered: HashSet<String>,
+    /// The names of the agents it started that have work left.
+    pub agents: Vec<String>,
+    /// Those among them that the chat hasn't been told of.
+    pub new_agents: Vec<String>,
     pub last_flushed: Instant,
     pub pending_prompt: Option<String>,
     /// What the chat was told of the conversation's stop, while that waits or
@@ -62,7 +58,8 @@ impl ActiveSession {
             content_buffer: String::new(),
             tool_calls: Vec::new(),
             tool_call_inputs: HashMap::new(),
-            delegation_rendered: HashSet::new(),
+            agents: Vec::new(),
+            new_agents: Vec::new(),
             last_flushed: Instant::now(),
             pending_prompt: None,
             told_stop: None,
@@ -202,6 +199,8 @@ impl SessionBridge {
         let left = self.remove(from)?;
         let session = ActiveSession {
             pending_prompt: left.pending_prompt,
+            agents: left.agents,
+            new_agents: left.new_agents,
             ..ActiveSession::new(
                 left.channel_id,
                 left.sender_id,

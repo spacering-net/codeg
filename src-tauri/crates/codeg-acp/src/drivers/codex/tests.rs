@@ -668,11 +668,15 @@ async fn new_session_sends_the_folder_instructions_and_thread_config() {
     assert_eq!(server["command"], "codeg-mcp");
     assert_eq!(server["env"][CLI_CALLER_ENV], "conversation-7");
     assert!(server.get("tools").is_none(), "{server}");
-    // Codeg's own: what only reads, and the question tool, need no card.
+    assert!(server.get("tool_timeout_sec").is_none(), "{server}");
+    // Codeg's own: what only reads, the question tool, and a word to an agent
+    // that runs need no card. Its tools may wait for a person.
+    assert_eq!(config["mcp_servers"][CODEG_MCP_SERVER]["tool_timeout_sec"], 86_400);
     let tools = &config["mcp_servers"][CODEG_MCP_SERVER]["tools"];
     assert_eq!(tools["ask_user_question"], json!({"approval_mode": "approve"}));
     assert_eq!(tools["session_list"], json!({"approval_mode": "approve"}));
-    assert!(tools.get("delegate_to_agent").is_none(), "{tools}");
+    assert_eq!(tools["tell_agent"], json!({"approval_mode": "approve"}));
+    assert!(tools.get("start_agent").is_none(), "{tools}");
     // The process never got the thread's pair.
     assert!(
         !rig.fake
@@ -2234,7 +2238,7 @@ async fn a_tool_call_carries_its_native_id_beside_its_own_extra() {
         "type": "mcpToolCall",
         "id": "call-2",
         "server": "codeg-mcp",
-        "tool": "delegate_to_agent",
+        "tool": "start_agent",
         "status": "completed",
         "arguments": {},
         "result": {
@@ -2481,12 +2485,12 @@ async fn full_access_lets_an_mcp_tool_run_without_a_card() {
     pick_mode(&rig, "full-access").await;
     let native = running(&rig).await;
     // Not before Codex took it over.
-    elicitation(&rig.fake, 6, THREAD, &native, Some("delegate_to_agent"));
+    elicitation(&rig.fake, 6, THREAD, &native, Some("start_agent"));
     until(&rig.host, "a card", |log| log.opened.len() == 1).await;
 
     full_access_applies(&rig.fake);
     let allowed = json!({"action": "accept", "content": {}, "_meta": null});
-    elicitation(&rig.fake, 7, THREAD, &native, Some("get_delegation_status"));
+    elicitation(&rig.fake, 7, THREAD, &native, Some("check_user_feedback"));
     assert_eq!(reply_to(&rig.fake, 7).await["result"], allowed);
     running_child(&rig, &native).await;
     elicitation(&rig.fake, 8, "child-1", "child-turn", Some("look"));
@@ -2499,7 +2503,7 @@ async fn full_access_lets_an_mcp_tool_run_without_a_card() {
 
     // And any other mode asks before a tool runs.
     pick_mode(&rig, "auto").await;
-    elicitation(&rig.fake, 10, THREAD, &native, Some("delegate_to_agent"));
+    elicitation(&rig.fake, 10, THREAD, &native, Some("start_agent"));
     until(&rig.host, "the tool's card", |log| log.opened.len() == 3).await;
 }
 
@@ -5284,6 +5288,49 @@ async fn a_resolved_request_is_withdrawn_as_the_agents() {
         Err(DriverError::UnknownRequest(_)) => {}
         other => panic!("a withdrawn request took an answer: {other:?}"),
     }
+}
+
+/// Nobody answered in time: `cancel` would end the turn, though it is the only
+/// refusal the request lists.
+#[tokio::test(start_paused = true)]
+async fn a_command_refused_once_is_declined_and_the_turn_goes_on() {
+    let rig = session(plain).await;
+    let native = running(&rig).await;
+    rig.fake.request(
+        7,
+        "item/commandExecution/requestApproval",
+        json!({
+            "threadId": THREAD,
+            "turnId": native,
+            "itemId": "call-1",
+            "command": "cargo test",
+            "availableDecisions": ["accept", "cancel"],
+        }),
+    );
+    until(&rig.host, "the approval", |log| !log.opened.is_empty()).await;
+    let request_id = rig.host.log().opened[0].request_id.clone();
+    let refused = rig.driver.refuse_once(FENCE, &request_id, "Nobody was there.");
+    refused.await.expect("refused");
+    let reply = reply_to(&rig.fake, 7).await;
+    assert_eq!(reply["result"], json!({ "decision": "decline" }));
+    assert!(ends(&rig.host.log()).is_empty());
+    let again = rig.driver.refuse_once(FENCE, &request_id, "Nobody was there.");
+    assert!(matches!(again.await, Err(DriverError::UnknownRequest(_))));
+}
+
+/// It holds nothing up, and Codex is told nothing.
+#[tokio::test(start_paused = true)]
+async fn an_async_question_refused_once_only_goes() {
+    let rig = session(plain).await;
+    let request_id = ask_async_question(&rig).await.request_id;
+    let refused = rig.driver.refuse_once(FENCE, &request_id, "Nobody was there.");
+    refused.await.expect("its card goes");
+    caught_up().await;
+    assert!(rig.fake.requests("turn/steer").is_empty());
+    assert_eq!(rig.fake.requests("turn/start").len(), 1);
+    let late = RequestAnswer::Decline { feedback: None };
+    let late = rig.driver.respond(FENCE, &request_id, late).await;
+    assert!(matches!(late, Err(DriverError::UnknownRequest(_))));
 }
 
 #[tokio::test(start_paused = true)]

@@ -204,6 +204,7 @@ async fn steer(h: &Harness, text: &str) -> (SteerReply, oneshot::Sender<String>)
         admitted_turns_completed: h.shell.turn_status().completed,
         blocks: vec![block(text)],
         expect_turns_completed: None,
+        only_into_turn: false,
         extension_frames: Vec::new(),
         reply,
         recorded: recorded_rx,

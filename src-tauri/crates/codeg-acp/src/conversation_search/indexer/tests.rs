@@ -428,7 +428,6 @@ async fn a_turn_is_read_when_its_connection_is_gone() {
         conversation_id: id,
         folder_id: 1,
         parent_conversation_id: None,
-        parent_tool_use_id: None,
     };
     process.hears("gone", linked);
     process.hears("gone", turn_ended());

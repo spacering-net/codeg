@@ -5,26 +5,16 @@ import {
   CircleDashed,
   Clock,
   Loader2,
-  ShieldAlert,
   XCircleIcon,
 } from "lucide-react"
-import { useLocale, useTranslations } from "next-intl"
+import { useTranslations } from "next-intl"
 
 import { Badge } from "@/components/ui/badge"
 import { useElapsedLabel } from "@/hooks/use-elapsed-label"
 import type { StepStatus } from "@/lib/activity/types"
 import type { DelegationCardStatus } from "@/lib/delegation-card"
-import { resetClock } from "@/lib/usage-limits/format"
-import { useNow } from "@/lib/usage-limits/use-now"
 
-type DelegationStatusValue =
-  | "starting"
-  | "running"
-  | "replied"
-  | "waiting"
-  | "ok"
-  | "err"
-  | "checked"
+type DelegationStatusValue = "starting" | "running" | "ok" | "err" | "checked"
 
 function StatusIcon({ status }: { status: DelegationStatusValue }) {
   switch (status) {
@@ -37,10 +27,7 @@ function StatusIcon({ status }: { status: DelegationStatusValue }) {
           <CircleDashed className="size-full" />
         </span>
       )
-    case "waiting":
-      return <ShieldAlert className="text-tone-warning" />
     case "running":
-    case "replied":
       return (
         <span
           aria-hidden="true"
@@ -72,48 +59,13 @@ function StatusText({
   return <>{t(status)}</>
 }
 
-/** When a sub-agent that a usage limit stopped goes on by itself, as a clock
- *  and in words. */
-function usePausedWords(until: string) {
-  const t = useTranslations("Folder.chat.delegation.status")
-  const locale = useLocale()
-  const time = resetClock(Date.parse(until), useNow(60_000), locale)
-  return { time, words: t("paused", { time }) }
-}
-
-/** Until when a usage limit holds a sub-agent, at the end of its line. */
-export function PausedWord({ until }: { until: string }) {
-  return <>{usePausedWords(until).words}</>
-}
-
-/** The same in a badge, where there is room for the time alone: its tooltip
- *  says the rest. */
-function PausedBadge({ until }: { until: string }) {
-  const { time, words } = usePausedWords(until)
-  return (
-    <Badge
-      className="gap-1.5 rounded-4xl text-xs"
-      variant="secondary"
-      title={words}
-    >
-      <Clock aria-hidden="true" className="text-muted-foreground" />
-      <span aria-hidden="true">{time}</span>
-      <span className="sr-only">{words}</span>
-    </Badge>
-  )
-}
-
 export function StatusBadge({
   status,
   errorCode,
-  pausedUntil,
 }: {
   status: DelegationStatusValue
   errorCode?: string
-  /** When a usage limit holds it: when it goes on by itself. */
-  pausedUntil?: string | null
 }) {
-  if (pausedUntil) return <PausedBadge until={pausedUntil} />
   return (
     <Badge
       className="gap-1.5 rounded-4xl text-xs"
@@ -132,10 +84,7 @@ export function delegationStepStatus(status: DelegationCardStatus): StepStatus {
   switch (status) {
     case "starting":
     case "running":
-    case "replied":
       return "running"
-    case "waiting":
-      return "awaiting"
     case "ok":
       return "succeeded"
     case "err":
@@ -145,30 +94,22 @@ export function delegationStepStatus(status: DelegationCardStatus): StepStatus {
 
 /**
  * A delegation's status in words, at the end of its line: quiet when it is
- * done or still at work, in the failure colour with what went wrong, amber
- * while it waits on the user. `durationMs` — how long it took — follows a
- * finished one; `clock` — how long it has been at it — a running one, unless a
- * usage limit holds it until `pausedUntil`.
+ * done, in the failure colour with what went wrong. `durationMs` — how long it
+ * took — follows a finished one.
  */
 export function DelegationStatusWord({
   status,
   errorCode,
   durationMs = null,
-  clock = null,
-  pausedUntil = null,
 }: {
   status: DelegationCardStatus
   errorCode?: string
   durationMs?: number | null
-  /** How long it has been running here, once that is worth showing. */
-  clock?: string | null
-  pausedUntil?: string | null
 }) {
   const t = useTranslations("Folder.chat.delegation.status")
   const elapsedLabel = useElapsedLabel()
   const took = elapsedLabel(durationMs)
   const duration = took ? ` · ${took}` : ""
-  if (pausedUntil) return <PausedWord until={pausedUntil} />
   switch (status) {
     case "err":
       return (
@@ -177,8 +118,6 @@ export function DelegationStatusWord({
           {duration}
         </span>
       )
-    case "waiting":
-      return <span className="text-tone-warning">{t("waiting")}</span>
     case "ok":
       return (
         <>
@@ -187,12 +126,7 @@ export function DelegationStatusWord({
         </>
       )
     default:
-      return (
-        <>
-          {t(status)}
-          {clock ? <span aria-hidden="true">{` ${clock}`}</span> : null}
-        </>
-      )
+      return <>{t(status)}</>
   }
 }
 

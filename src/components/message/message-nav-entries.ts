@@ -1,5 +1,4 @@
 import type { MessageNavEntry } from "@/components/message/conversation-message-nav"
-import type { DelegationCardSource } from "@/hooks/use-delegation-card-model"
 import {
   isCodeModeDelegationCall,
   isDelegateToAgentToolName,
@@ -11,20 +10,25 @@ import {
   extractSessionFilesGrouped,
   type FileChangeStat,
 } from "@/lib/session-files"
-import { normalizeToolName } from "@/lib/tool-call-normalization"
-import type { MessageTurn } from "@/lib/types"
+import {
+  isStartedAgent,
+  startedAgentSource,
+  type SubAgentSource,
+} from "@/lib/sub-agent-source"
+import { codegToolName, normalizeToolName } from "@/lib/tool-call-normalization"
+import type { ContentBlock, MessageTurn } from "@/lib/types"
 
 /**
  * The sub-agents of the loaded messages, read off the rendered thread (see
- * `extractMessageDelegationSources`): the same sources its delegation cards
- * draw, so a row and its card never disagree.
+ * `extractMessageSubAgents`): the same calls its rows draw, so the two never
+ * disagree.
  */
 export interface LoadedMessageSubAgents {
   /** Per loaded user message, by its turn id. */
-  byUserTurnId: ReadonlyMap<string, readonly DelegationCardSource[]>
+  byUserTurnId: ReadonlyMap<string, readonly SubAgentSource[]>
   /** Those of the replies loaded ahead of the first loaded user message: the
    *  tail of a round whose prompt sits above the loaded window. */
-  leading: readonly DelegationCardSource[]
+  leading: readonly SubAgentSource[]
 }
 
 export interface MessageNavEntriesInput {
@@ -42,9 +46,11 @@ export interface MessageNavEntriesInput {
   threadIndexByTurnId: ReadonlyMap<string, number>
   /** The loaded messages' sub-agents. Omitted: none are listed. */
   loadedSubAgents?: LoadedMessageSubAgents
+  /** The conversation's own row, whose agents these are. */
+  conversationId?: number | null
 }
 
-const NO_SUB_AGENTS: readonly DelegationCardSource[] = []
+const NO_SUB_AGENTS: readonly SubAgentSource[] = []
 
 /**
  * A round's file changes, one per file: an agent that edits a file five times
@@ -101,26 +107,32 @@ export function mergeFileChangesByPath(
  */
 const outlineSubAgentsCache = new WeakMap<
   MessageTurn,
-  readonly DelegationCardSource[]
+  readonly SubAgentSource[]
 >()
 
 /**
  * The sub-agents a turn of the outline (the history above the loaded window)
- * started. The outline keeps every tool call, with the delegation snapshot the
- * backend stamps on it, but drops their results — so only a call that carries
- * that snapshot is listed: it is the proof a sub-agent ran (a refused call
- * has none), and it says how that run ended. A `resume_delegation` is left
- * out: whether it was refused is in the result the outline no longer has, and
- * the run it resumed is listed under the message that started it.
+ * started. The outline keeps every tool call but drops their results, bar those
+ * of `start_agent`. Of a delegation, only a call that carries the snapshot the backend stamps on it is
+ * listed: it is the proof a sub-agent ran (a refused call has none), and it
+ * says how that run ended. A `resume_delegation` is left out: whether it was
+ * refused is in the result the outline no longer has, and the run it resumed is
+ * listed under the message that started it.
  */
 function outlineTurnSubAgents(
-  turn: MessageTurn
-): readonly DelegationCardSource[] {
+  turn: MessageTurn,
+  conversationId: number | null
+): readonly SubAgentSource[] {
   const cached = outlineSubAgentsCache.get(turn)
   if (cached) return cached
-  const sources: DelegationCardSource[] = []
+  const sources: SubAgentSource[] = []
   for (const block of turn.blocks) {
     if (block.type !== "tool_use" || !block.tool_use_id) continue
+    if (codegToolName(block.tool_name) === "start_agent") {
+      const started = outlinedStart(turn, block, conversationId)
+      if (started) sources.push(started)
+      continue
+    }
     // OpenCode 2.x code mode runs the delegation inside its `execute` tool,
     // so the call is known by its input, not its name (as in the window). The
     // outline keeps the tools' native names; a script draws as `bash`.
@@ -150,12 +162,40 @@ function outlineTurnSubAgents(
   return result
 }
 
+/** The agent a `start_agent` call of the outline started. */
+function outlinedStart(
+  turn: MessageTurn,
+  call: Extract<ContentBlock, { type: "tool_use" }>,
+  conversationId: number | null
+): SubAgentSource | null {
+  if (!call.tool_use_id) return null
+  let output: string | null = null
+  let refused = false
+  for (const block of turn.blocks) {
+    if (block.type !== "tool_result" || block.tool_use_id !== call.tool_use_id)
+      continue
+    output = block.output_preview
+    refused = block.is_error
+  }
+  return startedAgentSource(
+    {
+      type: "tool-call",
+      toolCallId: call.tool_use_id,
+      toolName: call.tool_name,
+      input: call.input_preview,
+      output,
+      state: refused ? "output-error" : "output-available",
+    },
+    conversationId
+  )
+}
+
 /** What `buildMessageNavEntries` reads off the outline, once per outline. */
 interface OutlineIndex {
   /** The user messages, by turn id. */
   userTurnIds: ReadonlySet<string>
   /** The sub-agents of each user message, by its turn id. */
-  subAgentsByUserTurnId: ReadonlyMap<string, readonly DelegationCardSource[]>
+  subAgentsByUserTurnId: ReadonlyMap<string, readonly SubAgentSource[]>
   /** The last user message: the round still open at the outline's end, which
    *  the loaded window continues. */
   lastUserTurnId: string | null
@@ -168,11 +208,14 @@ interface OutlineIndex {
  */
 const outlineIndexCache = new WeakMap<readonly MessageTurn[], OutlineIndex>()
 
-function indexOutline(turns: readonly MessageTurn[]): OutlineIndex {
+function indexOutline(
+  turns: readonly MessageTurn[],
+  conversationId: number | null
+): OutlineIndex {
   const cached = outlineIndexCache.get(turns)
   if (cached) return cached
   const userTurnIds = new Set<string>()
-  const subAgentsByUserTurnId = new Map<string, DelegationCardSource[]>()
+  const subAgentsByUserTurnId = new Map<string, SubAgentSource[]>()
   let current: string | null = null
   for (const turn of turns) {
     if (turn.role === "user") {
@@ -181,7 +224,7 @@ function indexOutline(turns: readonly MessageTurn[]): OutlineIndex {
       continue
     }
     if (turn.role !== "assistant" || current == null) continue
-    const sources = outlineTurnSubAgents(turn)
+    const sources = outlineTurnSubAgents(turn, conversationId)
     if (sources.length === 0) continue
     let list = subAgentsByUserTurnId.get(current)
     if (!list) {
@@ -281,14 +324,15 @@ function sameItems<T>(a: readonly T[], b: readonly T[]): boolean {
  * tracks the resumed run.
  */
 function joinRoundSubAgents(
-  above: readonly DelegationCardSource[],
-  below: readonly DelegationCardSource[]
-): readonly DelegationCardSource[] {
+  above: readonly SubAgentSource[],
+  below: readonly SubAgentSource[]
+): readonly SubAgentSource[] {
   if (above.length === 0) return below
   if (below.length === 0) return above
   const belowCalls = new Set(below.map((source) => source.parentToolUseId))
   const startedTasks = new Set<string>()
   for (const source of above) {
+    if (isStartedAgent(source)) continue
     const taskId = parseDelegationMeta(source.meta)?.taskId
     if (taskId) startedTasks.add(taskId)
   }
@@ -296,7 +340,9 @@ function joinRoundSubAgents(
     ...above.filter((source) => !belowCalls.has(source.parentToolUseId)),
     ...below.filter(
       (source) =>
-        source.taskIdHint == null || !startedTasks.has(source.taskIdHint)
+        isStartedAgent(source) ||
+        source.taskIdHint == null ||
+        !startedTasks.has(source.taskIdHint)
     ),
   ]
 }
@@ -333,10 +379,13 @@ export function buildMessageNavEntries({
   loadedTurns,
   threadIndexByTurnId,
   loadedSubAgents,
+  conversationId = null,
 }: MessageNavEntriesInput): MessageNavEntry[] {
   const hasEarlier = earlier != null && earlier.turns.length > 0
   const turns = hasEarlier ? [...earlier.turns, ...loadedTurns] : loadedTurns
-  const outline = hasEarlier ? indexOutline(earlier.turns) : EMPTY_OUTLINE_INDEX
+  const outline = hasEarlier
+    ? indexOutline(earlier.turns, conversationId)
+    : EMPTY_OUTLINE_INDEX
 
   const entries: MessageNavEntry[] = []
   const listed = new Set<string>()
@@ -362,7 +411,7 @@ export function buildMessageNavEntries({
     // The sub-agents of the same copy of the round its files come from: the
     // history's when the outline lists the message — a rendered overlay twin
     // included, as for the files — and otherwise the loaded thread's.
-    let subAgents: readonly DelegationCardSource[]
+    let subAgents: readonly SubAgentSource[]
     if (outlined) {
       subAgents = outline.subAgentsByUserTurnId.get(turnId) ?? NO_SUB_AGENTS
       // The round the loaded window starts in the middle of: the rest of its

@@ -19,7 +19,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::{
     AcpDialect, BoxFuture, ClientCapabilityExtras, DialectState, HandshakeFlag, InitInfo, Launch,
@@ -40,7 +40,7 @@ struct CursorMemory {
     /// ([`crate::acp::lifecycle::CURSOR_IDENTITYLESS_MCP_TITLE`]). Only these
     /// are eligible for the completion-time result sniff
     /// ([`companion_title_from_content`]) — a `shell`/`read` call whose OUTPUT
-    /// merely echoes a delegation ack must never be re-titled. Entries are
+    /// merely echoes such a result must never be re-titled. Entries are
     /// dropped once the call reaches a terminal status (the sniff, if any, has
     /// recorded its title by then), so the set tracks only in-flight calls.
     generic_mcp_ids: HashSet<String>,
@@ -245,8 +245,8 @@ fn apply_cursor_env_policy(
 /// call as "MCP: tool" before `McpArgs` exists, and its updates never resend
 /// title or raw_input. The opening frame marks the call; a later update's
 /// result text is the one signal left, and recovering the codeg-mcp companion
-/// identity from it (recorded as the call's title) lets the delegation /
-/// status cards resolve instead of a generic tool.
+/// identity from it (recorded as the call's title) gets the call its own card
+/// instead of a generic tool's.
 fn companion_title(frame: &ToolFrame<'_>, memory: &mut CursorMemory) -> Option<&'static str> {
     if frame.opening {
         if frame.title == Some(crate::acp::lifecycle::CURSOR_IDENTITYLESS_MCP_TITLE) {
@@ -271,55 +271,53 @@ fn companion_title(frame: &ToolFrame<'_>, memory: &mut CursorMemory) -> Option<&
     title
 }
 
-/// Recover a codeg-mcp companion tool's identity from its RESULT text.
+/// Which of codeg-mcp's tools for other agents answered `content`, as the
+/// title its call gets.
 ///
 /// Cursor's ACP layer announces every MCP call from the first streaming
-/// partial — before `McpArgs` exists — so the announcement is the literal
-/// title "MCP: tool" with an empty `raw_input`, and `sendToolCallUpdate`
-/// (bundle-verified) never forwards `title`/`raw_input` again. The ONLY
-/// wire signal that ever identifies the call is the MCP result text arriving
-/// on the completion update, and for the codeg-mcp companion tools that text
-/// is a codeg-owned contract:
+/// partial, before `McpArgs` exists, so the announcement is the literal title
+/// "MCP: tool" with an empty `raw_input`, and `sendToolCallUpdate`
+/// (bundle-verified) never forwards either again. The only wire signal that
+/// identifies the call is the result text on its completion update, whose shape
+/// is Codeg's own (`collab::tools`). A refusal is plain words and says nothing
+/// of the tool: that call keeps its title.
 ///
-/// * a `delegate_to_agent` ack opens with
-///   `"Delegation successful. task_id="` (`broker.rs::running_ack`);
-/// * `get_delegation_status` renders the compact `{"tasks":[..]}` JSON
-///   (`companion.rs::render_batch_report`), whose items carry `task_id` +
-///   a `status` from the fixed report vocabulary.
-///
-/// (`cancel_delegation` results are free-form report messages with no stable
-/// prefix, so a canceled call keeps the generic title — a rare op, accepted.)
-///
-/// Matching those shapes lets the completion update rewrite the title to the
-/// canonical `<server>__<tool>` form (the exact name the history parser
-/// derives from `McpArgs`), so the frontend resolves the dedicated delegation
-/// cards instead of a generic "MCP: tool" call. Returns `None` for everything
-/// else — an unrecognized result keeps the wire title untouched. The caller
-/// gates the sniff to calls ANNOUNCED with the identity-less "MCP: tool" title
-/// ([`CursorMemory::generic_mcp_ids`]), so a native tool whose output merely
-/// echoes these shapes is never re-titled.
+/// The title is the `<server>__<tool>` the history parser derives from
+/// `McpArgs`, so the call gets its own card, live as in history. The caller asks
+/// only for calls announced as "MCP: tool" ([`CursorMemory::generic_mcp_ids`]),
+/// never for a native tool whose output echoes one of these.
 fn companion_title_from_content(content: Option<&str>) -> Option<&'static str> {
     let text = content?.trim_start();
-    if text.starts_with("Delegation successful. task_id=") {
-        return Some(crate::acp::delegation::DELEGATE_TOOL_REWRITE_TITLE);
-    }
-    // Cheap guards before the full JSON parse: the status report is a JSON
-    // object whose first key is `tasks`.
-    if !text.starts_with('{') || !text.contains("\"tasks\"") {
+    if !text.starts_with('{') {
         return None;
     }
-    let v: Value = serde_json::from_str(text).ok()?;
-    let tasks = v.get("tasks")?.as_array()?;
-    let is_report_item = |t: &Value| {
-        t.get("task_id").and_then(|x| x.as_str()).is_some()
-            && t.get("status").and_then(|x| x.as_str()).is_some_and(|s| {
-                matches!(s, "running" | "completed" | "failed" | "canceled" | "unknown")
-            })
-    };
-    if !tasks.is_empty() && tasks.iter().all(is_report_item) {
-        return Some(crate::acp::delegation::STATUS_TOOL_REWRITE_TITLE);
+    let said: Map<String, Value> = serde_json::from_str(text).ok()?;
+    let is_text = |key: &str| said.get(key).is_some_and(Value::is_string);
+    if let Some(status) = said.get("status").and_then(Value::as_str) {
+        let own = match status {
+            "started" => is_text("run_id"),
+            "delivered" | "accepted" => said.get("message_id").is_some_and(Value::is_i64),
+            // Nothing in it is Codeg's alone, so there may be nothing else.
+            "stopped" | "idle" => is_text("note") && said.len() == 3,
+            _ => false,
+        };
+        return match status {
+            _ if !own || !is_text("name") => None,
+            "started" => Some("codeg-mcp__start_agent"),
+            "stopped" | "idle" => Some("codeg-mcp__stop_agent"),
+            _ => Some("codeg-mcp__tell_agent"),
+        };
     }
-    None
+    let agents = said.get("agents")?.as_array()?;
+    let is_listed = |agent: &Value| {
+        ["name", "relation", "status"]
+            .iter()
+            .all(|key| agent.get(key).is_some_and(Value::is_string))
+    };
+    let is_list = said.keys().all(|key| matches!(key.as_str(), "you" | "agents" | "note"))
+        && agents.iter().all(is_listed)
+        && (!agents.is_empty() || is_text("note"));
+    is_list.then_some("codeg-mcp__list_agents")
 }
 
 #[cfg(test)]
@@ -618,14 +616,14 @@ mod tests {
     /// and only until it settles.
     #[tokio::test]
     async fn an_identity_less_mcp_call_is_titled_from_its_result() {
-        let ack = content("Delegation successful. task_id=799467c7. Call get_delegation_status.");
+        let ack = content(r#"{"name":"ui","run_id":"r1","status":"started"}"#);
         let generic = Some(crate::acp::lifecycle::CURSOR_IDENTITYLESS_MCP_TITLE);
 
         let mut memory = DialectState::default();
         assert_eq!(frame_title(&mut memory, true, generic, "pending", None).await, None);
         assert_eq!(
             frame_title(&mut memory, false, None, "completed", Some(&ack)).await.as_deref(),
-            Some(crate::acp::delegation::DELEGATE_TOOL_REWRITE_TITLE)
+            Some("codeg-mcp__start_agent")
         );
         // Settled: a later frame is no longer sniffed.
         assert_eq!(frame_title(&mut memory, false, None, "completed", Some(&ack)).await, None);
@@ -641,60 +639,64 @@ mod tests {
         assert_eq!(frame_title(&mut memory, false, None, "inprogress", None).await, None);
         assert_eq!(
             frame_title(&mut memory, false, None, "completed", Some(&ack)).await.as_deref(),
-            Some(crate::acp::delegation::DELEGATE_TOOL_REWRITE_TITLE)
+            Some("codeg-mcp__start_agent")
         );
     }
 
+    /// The answers as `collab::tools` writes them.
     #[test]
-    fn cursor_companion_title_resolves_delegate_ack() {
-        // The broker's running ack (broker.rs::running_ack) — leading
-        // whitespace tolerated, the prefix is the contract.
-        let ack = "Delegation successful. task_id=799467c7-0188-4e7a-b5ef-241d4b141a83. \
-                   Call get_delegation_status with this id in the task_ids array.";
-        assert_eq!(
-            companion_title_from_content(Some(ack)),
-            Some("codeg-mcp__delegate_to_agent")
-        );
-        assert_eq!(
-            companion_title_from_content(Some(&format!("  {ack}"))),
-            Some("codeg-mcp__delegate_to_agent")
-        );
+    fn a_result_says_which_agent_tool_it_is_of() {
+        for (result, title) in [
+            (
+                r#"  {"name":"ui","note":"Its report comes.","run_id":"r1","status":"started"}"#,
+                "codeg-mcp__start_agent",
+            ),
+            (
+                r#"{"message_id":7,"name":"ui","status":"delivered"}"#,
+                "codeg-mcp__tell_agent",
+            ),
+            (
+                r#"{"message_id":8,"name":"parent","note":"It arrives.","status":"accepted"}"#,
+                "codeg-mcp__tell_agent",
+            ),
+            (
+                r#"{"agents":[{"agent_type":"codex","name":"ui","relation":"child","status":"running"}]}"#,
+                "codeg-mcp__list_agents",
+            ),
+            (
+                r#"{"agents":[],"note":"You have started no agents."}"#,
+                "codeg-mcp__list_agents",
+            ),
+            (
+                r#"{"name":"ui","note":"It keeps what it knows.","status":"stopped"}"#,
+                "codeg-mcp__stop_agent",
+            ),
+            (
+                r#"{"name":"ui","note":"It was not working on anything.","status":"idle"}"#,
+                "codeg-mcp__stop_agent",
+            ),
+        ] {
+            assert_eq!(companion_title_from_content(Some(result)), Some(title), "{result}");
+        }
     }
 
     #[test]
-    fn cursor_companion_title_resolves_status_report() {
-        // Real-device shape: companion.rs::render_batch_report's compact JSON.
-        let report = r#"{"tasks":[{"agent_type":"claude_code","child_conversation_id":1576,"duration_ms":27288,"status":"completed","task_id":"799467c7-0188-4e7a-b5ef-241d4b141a83","text":"done"}]}"#;
-        assert_eq!(
-            companion_title_from_content(Some(report)),
-            Some("codeg-mcp__get_delegation_status")
-        );
-        // Mixed batch with a running item still resolves.
-        let mixed = r#"{"tasks":[{"task_id":"a","status":"running"},{"task_id":"b","status":"unknown"}]}"#;
-        assert_eq!(
-            companion_title_from_content(Some(mixed)),
-            Some("codeg-mcp__get_delegation_status")
-        );
-    }
-
-    #[test]
-    fn cursor_companion_title_rejects_lookalikes() {
-        // Foreign task-manager output: status outside the report vocabulary.
-        let foreign =
-            r#"{"tasks":[{"task_id":"T-1","status":"todo"},{"task_id":"T-2","status":"done"}]}"#;
-        assert_eq!(companion_title_from_content(Some(foreign)), None);
-        // Item missing task_id.
-        let missing = r#"{"tasks":[{"status":"completed"}]}"#;
-        assert_eq!(companion_title_from_content(Some(missing)), None);
-        // Empty batch carries nothing to verify — leave the title alone.
-        assert_eq!(companion_title_from_content(Some(r#"{"tasks":[]}"#)), None);
-        // Plain text / absent / non-JSON.
-        assert_eq!(companion_title_from_content(Some("ls -la ok")), None);
+    fn a_result_of_another_server_keeps_its_title() {
+        for result in [
+            // A service somebody started, a process that is stopped.
+            r#"{"name":"db","status":"started"}"#,
+            r#"{"name":"db","note":"","pid":4,"status":"stopped"}"#,
+            r#"{"name":"db","message_id":"m-1","status":"delivered"}"#,
+            r#"{"message_id":7,"status":"accepted"}"#,
+            // Agents of somebody else's.
+            r#"{"agents":[{"id":1,"name":"ui"}]}"#,
+            r#"{"agents":[]}"#,
+            r#"{"agents":[{"name":"a","relation":"b","status":"c"}],"total":1}"#,
+            "There is no agent `ui`.",
+            "ls -la ok",
+        ] {
+            assert_eq!(companion_title_from_content(Some(result)), None, "{result}");
+        }
         assert_eq!(companion_title_from_content(None), None);
-        // Ack prefix must match from the start, not mid-string.
-        assert_eq!(
-            companion_title_from_content(Some("Note: Delegation successful. task_id=x.")),
-            None
-        );
     }
 }

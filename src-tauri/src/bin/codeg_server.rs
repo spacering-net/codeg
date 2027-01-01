@@ -188,6 +188,10 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    // Which of the runtimes here this is (mirrors lib.rs setup).
+    if let Err(e) = codeg_lib::runtimes::start(&resolved_data_dir) {
+        tracing::warn!("[SERVER][WARN] this runtime has no lock of its own: {e}");
+    }
 
     // Once the server is about to serve, every way it is asked to end fires
     // this one trigger, and `async_main` then takes the one shutdown path
@@ -404,24 +408,24 @@ async fn async_main(
     // (plan deltas D11).
     extensions.install_process_bridges(Some(chat_channel_manager.explicit_permission_policy()));
     cli_access.attach_extensions(extensions.clone());
-    let (
-        delegation_broker,
-        delegation_tokens,
-        delegation_socket_path,
-        feedback_config,
-        question_config,
-        session_info_config,
-        chat_authoring_config,
-        browser_tools_config,
-        computer_tools_config,
-    ) = {
-        codeg_lib::personal_agent::host::pin_data_dir(data_dir.clone());
-        codeg_lib::app_state::build_delegation_stack(
-            &connection_manager,
-            db.conn.clone(),
-            data_dir.clone(),
-        )
-    };
+    codeg_lib::personal_agent::host::pin_data_dir(data_dir.clone());
+    let codeg_lib::app_state::CollabStack {
+        collab,
+        assistants,
+        tokens: delegation_tokens,
+        socket_path: delegation_socket_path,
+        feedback: feedback_config,
+        question: question_config,
+        session_info: session_info_config,
+        chat_authoring: chat_authoring_config,
+        browser_tools: browser_tools_config,
+        computer_tools: computer_tools_config,
+    } = codeg_lib::app_state::build_collab_stack(
+        &connection_manager,
+        db.conn.clone(),
+        data_dir.clone(),
+        emitter.clone(),
+    );
     // Agent sign-in flows (task B8).
     let sign_in = Arc::new(codeg_lib::agent_auth::SignInService::new(
         codeg_lib::db::AppDatabase {
@@ -473,7 +477,7 @@ async fn async_main(
             codeg_lib::workspace_transfer::WorkspaceTransferManager::new_from_env(),
         ),
         pet_state: pet_state_handle.clone(),
-        delegation_broker: delegation_broker.clone(),
+        collab: collab.clone(),
         delegation_tokens: delegation_tokens.clone(),
         delegation_socket_path: delegation_socket_path.clone(),
         feedback_config: feedback_config.clone(),
@@ -532,12 +536,9 @@ async fn async_main(
         state.system_op_lock.clone(),
     );
 
-    // Apply persisted delegation settings (depth, enabled) before
-    // the listener starts accepting so even the first companion request
-    // sees the operator's configured behavior. Cancellation is handled
-    // out-of-band via MCP `notifications/cancelled` — no broker-side
-    // timeout to apply here.
-    codeg_lib::commands::delegation::apply_persisted_config(&state.db.conn, &delegation_broker)
+    // Apply the persisted collaboration settings before the listener starts
+    // accepting, so even the first companion request sees them.
+    codeg_lib::commands::delegation::apply_persisted_config(&state.db.conn, &collab)
         .await;
     // Same for the live-feedback enable flag, so the first companion launch
     // sees the operator's configured behavior.
@@ -636,7 +637,8 @@ async fn async_main(
     // the lifetime of the process.
     {
         let listener = codeg_lib::acp::delegation::listener::DelegationListener::new(
-            delegation_broker,
+            collab,
+            assistants,
             delegation_tokens,
             Arc::new(codeg_lib::acp::manager::ConnectionManagerParentLookup {
                 manager: Arc::new(state.connection_manager.clone_ref()),
@@ -714,15 +716,11 @@ async fn async_main(
         )
         .await;
 
-    // Spawn the LifecycleSubscriber for cross-connection DB writes. The
-    // broker is supplied so TurnComplete on a delegation child resolves the
-    // parent's pending `delegate_to_agent` tool_use_id and emits
-    // `DelegationCompleted`.
+    // Spawn the LifecycleSubscriber for cross-connection DB writes.
     tokio::spawn(codeg_lib::lifecycle_subscriber_task(
         state.db.conn.clone(),
         state.connection_manager.clone_ref(),
         state.acp_event_bus.clone(),
-        Some(state.delegation_broker.clone()),
     ));
 
     // Spawn the desktop pet state mapper so server-mode browsers viewing
@@ -851,15 +849,28 @@ async fn async_main(
     // setup), once the work a restart interrupted is settled; then those the
     // restart cut off, if the user wants that.
     let connections = state.connection_manager.clone_ref();
+    let runs_tasks = tasks.is_some();
     tokio::spawn(async move {
         if let Some(engine) = automations {
             engine.booted().await;
         }
+        if runs_tasks {
+            let within = std::time::Duration::from_secs(60);
+            codeg_lib::work_task::wait_boot_reconciled(within).await;
+        }
         if let Some(host) = assistants {
             host.booted().await;
         }
+        // The runs of `codeg-cli` are over: none of their agents goes on.
+        if let Some(collab) = connections.collab() {
+            collab.end_cli_runs().await;
+        }
         codeg_acp::sources::stops::start().await;
         codeg_acp::sources::after_restart::start(&connections).await;
+        // And the agents that agents started, for as long as this runs.
+        if let Some(collab) = connections.collab().cloned() {
+            codeg_lib::acp::collab::live::run(collab).await;
+        }
     });
 
     // Config-sync uploader (mirrors lib.rs setup): sleeps a minute, then

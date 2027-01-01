@@ -222,6 +222,45 @@ pub async fn carry_less(
     }
 }
 
+/// The mode an agent of `kind` works in for the conversation `parent_id`: the
+/// one that does the most without asking, but no more than its own agent may
+/// now. While that one asks for everything there is none, and the agent starts
+/// as it does by itself; with `even_then`, one that asks too.
+pub(crate) async fn mode_like(
+    manager: &ConnectionManager,
+    parent_id: i32,
+    kind: AgentType,
+    even_then: bool,
+) -> Option<String> {
+    let level = level_of(manager, parent_id).await?;
+    if level == PermissionLevel::Ask && !even_then {
+        return None;
+    }
+    Some(catalog::record(kind)?.mode_within(level)?.to_owned())
+}
+
+/// Whether the agent of the conversation `parent_id` may do everything, as the
+/// user picked, and one of `kind` has no modes to follow it in: Codeg allows
+/// then what it asks about (`collab::stand_in`).
+pub(crate) async fn may_do_all(
+    manager: &ConnectionManager,
+    parent_id: i32,
+    kind: AgentType,
+) -> bool {
+    let has_modes = catalog::record(kind).is_some_and(|record| {
+        !record.permission_modes.is_empty() || record.full_access_option.is_some()
+    });
+    !has_modes && level_of(manager, parent_id).await == Some(PermissionLevel::Full)
+}
+
+/// How much the agent of `conversation_id` may do without asking now.
+async fn level_of(manager: &ConnectionManager, conversation_id: i32) -> Option<PermissionLevel> {
+    let moves = manager.moves()?;
+    let row = moves.row(conversation_id).await.ok()?;
+    let on = moves.in_use(&row).await.ok()?;
+    Some(moves.level_now(&row, &on).await)
+}
+
 /// How the conversation would go on with each of `targets`: what the menu and
 /// the card show is what [`switch`] then does.
 #[codeg_macros::boxed_async]

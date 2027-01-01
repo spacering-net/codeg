@@ -2064,7 +2064,7 @@ mod tests {
     /// writes it over any unlocked title the row holds, including one the agent
     /// published itself. So it stays prose-only: an attachment-only prompt
     /// reports no title here and is named by the first-prompt SEED instead
-    /// (`acp::manager::delegation_child_title_seed`), which only ever fills a
+    /// (`acp::manager::title_from_prompt`), which only ever fills a
     /// row that has no title at all.
     #[test]
     fn the_parsed_title_is_prose_only_and_never_an_attachment_name() {

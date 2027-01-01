@@ -162,6 +162,18 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             post(handlers::conversations::list_child_conversations),
         )
         .route(
+            "/get_collab_tree",
+            post(handlers::collab::get_collab_tree),
+        )
+        .route(
+            "/get_collab_at_work",
+            post(handlers::collab::get_collab_at_work),
+        )
+        .route(
+            "/stop_collab_agent",
+            post(handlers::collab::stop_collab_agent),
+        )
+        .route(
             "/get_delegation_settings",
             post(handlers::delegation::get_delegation_settings),
         )
@@ -204,6 +216,10 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
         .route(
             "/set_question_settings",
             post(handlers::question::set_question_settings),
+        )
+        .route(
+            "/list_pending_questions",
+            post(handlers::question::list_pending_questions),
         )
         .route(
             "/get_session_info_settings",

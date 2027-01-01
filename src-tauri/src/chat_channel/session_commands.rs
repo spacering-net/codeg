@@ -1064,6 +1064,7 @@ pub async fn handle_cancel(
     };
 
     let mut open = None;
+    let mut anothers = false;
     if let Some(id) = current {
         let on = match conversation_service::get_by_id(db, id).await {
             Ok(conv) => open_connection(db, &conv, conn_mgr).await.ok().flatten(),
@@ -1072,7 +1073,10 @@ pub async fn handle_cancel(
         let bridge = bridge.lock().await;
         open = match on.map(|on| (on.connection_id, on.agent_type)) {
             // The turn there is another chat's to stop; this one only leaves.
-            Some((on, _)) if bridge.is_anothers(&on, id, target, sender_id) => None,
+            Some((on, _)) if bridge.is_anothers(&on, id, target, sender_id) => {
+                anothers = true;
+                None
+            }
             Some(on) => Some(on),
             // What the chat is bound to can be one the conversation has left.
             None => bridge.connection_in(id, target, sender_id).and_then(|on| {
@@ -1082,15 +1086,21 @@ pub async fn handle_cancel(
         };
     }
 
+    // The agents it started may work on though its own session is closed. A
+    // plain cancel of the turn leaves them at work; `/cancel` also unbinds the
+    // conversation from the channel, so they stop with it.
+    let mut ended_agents = false;
+    if let (Some(collab), Some(id)) = (conn_mgr.collab(), current.filter(|_| !anothers)) {
+        if collab.holds_open(id).await {
+            collab.work_is_over(id).await;
+            ended_agents = true;
+        }
+    }
+
     if let (Some(conversation_id), Some((connection_id, kind))) = (current, &open) {
         // Cancel the ACP connection (also CAS-updates the row to Cancelled and
         // emits ConversationStatusChanged when the row is still InProgress).
-        // A plain turn cancel leaves delegated sub-agents running; `/cancel`
-        // also unbinds the session from the channel, so it stops them with the
-        // turn.
-        let stopped = conn_mgr
-            .cancel_with_delegated_children(db, connection_id)
-            .await;
+        let stopped = conn_mgr.stop_work(db, connection_id).await;
         if stopped.is_err() {
             // It waits without a connection: nothing is to go on with it.
             stops::moved_on(conversation_id).await;
@@ -1126,7 +1136,7 @@ pub async fn handle_cancel(
         let _ = sender_context_service::clear_session(db, channel_id, sender_id).await;
     }
 
-    if open.is_none() {
+    if open.is_none() && !ended_agents {
         return RichMessage::info(i18n::no_active_session_to_cancel(lang));
     }
     RichMessage::info(i18n::task_cancelled_body(lang)).with_title(i18n::task_cancelled_title(lang))
@@ -1832,7 +1842,6 @@ async fn send_chat_prompt_linked(
             Some(folder_id),
             Some(conversation_id),
             None,
-            None,
             crate::acp::prompt_admission::PromptSource::chat_channel(),
         )
         .await
@@ -2177,7 +2186,8 @@ mod tests {
                 content_buffer: String::new(),
                 tool_calls: Vec::new(),
                 tool_call_inputs: std::collections::HashMap::new(),
-                delegation_rendered: std::collections::HashSet::new(),
+                agents: Vec::new(),
+                new_agents: Vec::new(),
                 last_flushed: Instant::now(),
                 pending_prompt: None,
                 told_stop: None,
@@ -2460,7 +2470,8 @@ mod tests {
                 content_buffer: String::new(),
                 tool_calls: Vec::new(),
                 tool_call_inputs: std::collections::HashMap::new(),
-                delegation_rendered: std::collections::HashSet::new(),
+                agents: Vec::new(),
+                new_agents: Vec::new(),
                 last_flushed: Instant::now(),
                 pending_prompt: None,
                 told_stop: None,
@@ -2674,6 +2685,21 @@ mod tests {
         assert!(gone.left.try_recv().is_err());
         assert_eq!(gone.bridge.lock().await.all_sessions().count(), 0);
         assert_eq!(gone.status().await, "cancelled");
+    }
+
+    /// Its session is closed, and the agents it started work on.
+    #[tokio::test]
+    async fn a_cancel_stops_the_agents_of_a_conversation_that_is_closed() {
+        use crate::acp::collab::testing::{idle, start_under, works};
+
+        let gone = Gone::to_codex().await;
+        let db = &gone.db.conn;
+        gone.conn_mgr.install_collab(idle(db));
+        let agent = start_under(db, gone.conversation_id, "ui").await;
+        gone.conn_mgr.let_go("conn-now").await.expect("closed");
+        gone.bridge.lock().await.remove("conn-left");
+        assert_eq!(gone.cancel("sender-1").await, i18n::task_cancelled_body(Lang::En));
+        assert!(!works(db, agent).await);
     }
 
     /// `/cancel` after the turn takes back nothing of what became of it.
@@ -2963,7 +2989,8 @@ mod tests {
                 content_buffer: String::new(),
                 tool_calls: Vec::new(),
                 tool_call_inputs: std::collections::HashMap::new(),
-                delegation_rendered: std::collections::HashSet::new(),
+                agents: Vec::new(),
+                new_agents: Vec::new(),
                 last_flushed: Instant::now(),
                 pending_prompt: None,
                 told_stop: None,

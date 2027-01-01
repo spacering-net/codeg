@@ -23,6 +23,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
 use crate::driver::McpServer;
+use crate::drivers::{CODEG_MCP_CALL_LIMIT, CODEG_MCP_SERVER};
 
 // ---------------------------------------------------------------------------
 // Reading
@@ -1701,6 +1702,9 @@ pub enum McpServerConfig {
         env: BTreeMap<String, String>,
         /// Always `session`: no other conversation of the folder gets it.
         isolation: &'static str,
+        /// How long one call may take.
+        #[serde(rename = "timeoutMs", skip_serializing_if = "Option::is_none")]
+        timeout_ms: Option<u64>,
     },
     Http {
         name: String,
@@ -1744,6 +1748,8 @@ impl McpServerConfig {
                 args: args.clone(),
                 env: env.clone(),
                 isolation: "session",
+                timeout_ms: (name == CODEG_MCP_SERVER)
+                    .then_some(CODEG_MCP_CALL_LIMIT.as_millis() as u64),
             },
             McpServer::Http { name, url, headers } => Self::Http {
                 name: name.clone(),
@@ -2646,7 +2652,13 @@ mod tests {
                 issued_at: read(&recorded["issuedAt"]),
                 base: base.as_ref(),
             };
-            assert_eq!(write(&envelope), recorded);
+            let mut written = write(&envelope);
+            // The recorded one says nothing of how long a call may take.
+            if let Some(server) = written.pointer_mut("/payload/mcpServers/0") {
+                let limit = server.as_object_mut().unwrap().remove("timeoutMs");
+                assert_eq!(limit, Some(json!(86_400_000)));
+            }
+            assert_eq!(written, recorded);
         }
     }
 

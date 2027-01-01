@@ -96,7 +96,8 @@ vi.mock("@/hooks/use-connection", () => ({
     backgroundOutstanding: 0,
     asyncTasks: [],
     remoteControl: null,
-    delegatedChildren: [],
+    agentsAtWork: [],
+    agentsMail: false,
   }),
 }))
 

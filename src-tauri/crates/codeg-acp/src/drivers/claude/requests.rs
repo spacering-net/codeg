@@ -1566,6 +1566,36 @@ mod tests {
         rig.transport.close().await;
     }
 
+    /// What `AgentDriver::refuse_once` sends when nobody answered in time.
+    #[tokio::test]
+    async fn a_refusal_with_a_note_never_stops_the_turn() {
+        let rig = rig();
+        let run = json!({
+            "subtype": "can_use_tool",
+            "tool_name": "Bash",
+            "input": { "command": "rm -rf build" },
+            "tool_use_id": "toolu_r1",
+        });
+        for (id, tool_use_id, asked) in [
+            ("r1", "toolu_r1", control_request("r1", run)),
+            ("r2", "toolu_r2", exit_plan("r2", json!([]))),
+            ("r3", "toolu_r3", ask_user("r3", "toolu_r3")),
+        ] {
+            rig.ask(asked).await;
+            let feedback = Some("Nobody was there.".to_string());
+            rig.respond(id, RequestAnswer::Decline { feedback }).unwrap();
+            assert_eq!(
+                rig.answer_to(id).await,
+                json!({
+                    "behavior": "deny",
+                    "message": "Nobody was there.",
+                    "toolUseID": tool_use_id,
+                })
+            );
+        }
+        rig.transport.close().await;
+    }
+
     #[tokio::test]
     async fn an_option_not_offered_is_refused_and_the_request_stays_open() {
         let rig = rig();

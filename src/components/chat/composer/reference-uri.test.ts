@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest"
 
 import {
+  agentPicksOf,
+  buildAgentReferenceUri,
   buildEmbeddedReferenceUri,
   embeddedReferenceUriFor,
   isEmbeddedReferenceUri,
@@ -271,5 +273,42 @@ it("preserves MiniMax Code agent and session references", () => {
     refType: "session",
     id: "minimax_code_session-123",
     meta: { agentType: "minimax_code" },
+  })
+})
+
+describe("what is picked for a mentioned agent", () => {
+  it("goes through its link and back", () => {
+    const picks = [
+      ["provider", "my (own)"],
+      ["model", "openai/gpt-6 [1m]&x=*'!"],
+      ["effort", "high"],
+    ] as const
+    const uri = buildAgentReferenceUri("custom:my-agent", picks)
+    // Nothing that would end or wrap a Markdown link's destination.
+    expect(uri).not.toMatch(/[\s()<>[\]*'!]/)
+    expect(agentPicksOf(uri)).toEqual(picks)
+    expect(parseCodegReferenceUri(uri, "@Mine · High")).toEqual({
+      refType: "agent",
+      id: "custom:my-agent",
+      label: "Mine · High",
+      uri,
+      meta: { agentType: "custom:my-agent" },
+    })
+  })
+
+  it("leaves the link as it was without any", () => {
+    expect(buildAgentReferenceUri("codex")).toBe("codeg://agent/codex")
+    expect(agentPicksOf("codeg://agent/codex")).toEqual([])
+    expect(agentPicksOf("codeg://session/3?model=x")).toEqual([])
+    expect(agentPicksOf(null)).toEqual([])
+  })
+
+  it("reads a written one as the backend does", () => {
+    expect(
+      agentPicksOf("codeg://agent/codex?effort=low&model=gpt+6&effort=high&x=")
+    ).toEqual([
+      ["effort", "high"],
+      ["model", "gpt 6"],
+    ])
   })
 })

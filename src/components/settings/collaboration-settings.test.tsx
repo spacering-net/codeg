@@ -6,7 +6,7 @@ vi.mock("@/lib/api", () => ({
   getDelegationSettings: vi.fn(async () => ({
     enabled: false,
     depth_limit: 1,
-    completed_cache_max_mb: 512,
+    parallel_limit: 8,
     agent_defaults: {},
   })),
   setDelegationSettings: vi.fn(async (v: unknown) => v),

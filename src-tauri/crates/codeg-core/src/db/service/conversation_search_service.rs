@@ -47,7 +47,7 @@ pub const KEY_ENABLED: &str = "conversation_search.enabled";
 
 /// Raised when what is taken from a transcript changes: every conversation is
 /// read again.
-pub const READER_VERSION: i32 = 1;
+pub const READER_VERSION: i32 = 2;
 
 /// The conversations searched. An [`ConversationKind::Ask`] is found only
 /// while the conversation it was asked on is there.

@@ -156,6 +156,8 @@ struct Entry {
     card: Option<oneshot::Sender<CardOutcome>>,
     /// The winning answer, while it is on its way to the driver.
     delivering: Option<Delivering>,
+    /// Its `request.open` isn't out ([`RequestBroker::open_unseen`]).
+    unseen: bool,
 }
 
 struct Delivering {
@@ -217,8 +219,8 @@ pub enum AnswerRoute {
     Shell,
 }
 
-/// The one open of a request whose answer is on its way to the driver: a
-/// delivery reported for an earlier request with the same id settles nothing.
+/// The one open of a request: what is told of an earlier request with the same
+/// id settles nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Claim(u64);
 
@@ -400,20 +402,43 @@ impl RequestBroker {
         let Some(index) = state.find(fence, request_id) else {
             return Err(state.settled.late_answer(fence, request_id));
         };
+        self.claim(&mut state, index, answer, origin, check)
+    }
+
+    /// [`Self::answer`] the one open `claim` of a driver's request, whatever has
+    /// its id by now. `None` when it has an answer already, or went away.
+    pub fn answer_open(
+        &self,
+        claim: Claim,
+        answer: RequestAnswer,
+        origin: AnswerOrigin,
+    ) -> Option<Answered> {
+        let mut state = self.inner.lock();
+        let index = state.open.iter().position(|entry| entry.seq == claim.0)?;
+        self.claim(&mut state, index, answer, origin, |_| Ok(())).ok()
+    }
+
+    /// The first answer that fits the open at `index` wins.
+    fn claim(
+        &self,
+        state: &mut BrokerState,
+        index: usize,
+        answer: RequestAnswer,
+        origin: AnswerOrigin,
+        check: impl FnOnce(&Request) -> Result<(), String>,
+    ) -> Result<Answered, AnswerError> {
         let entry = &mut state.open[index];
+        let (fence, request_id) = (entry.fence, entry.request.request_id.clone());
         if let Some(delivering) = &entry.delivering {
             return Err(AnswerError::AlreadyResolved {
-                request_id: request_id.clone(),
+                request_id,
                 winner: Box::new(delivering.shown.clone()),
             });
         }
         if let Err(reason) =
             fits(&entry.request.payload, &answer).and_then(|()| check(&entry.request))
         {
-            return Err(AnswerError::Invalid {
-                request_id: request_id.clone(),
-                reason,
-            });
+            return Err(AnswerError::Invalid { request_id, reason });
         }
         let shown = Resolution {
             answer: shown_answer(&entry.request.payload, &answer),
@@ -440,15 +465,13 @@ impl RequestBroker {
         if card.send(CardOutcome::Answered(given.clone())).is_err() {
             // The shell stopped waiting for this card: nothing took the answer.
             let cause = CancelCause::Other;
-            self.inner
-                .conclude(&mut state, &entry, Settled::Withdrawn(cause));
+            self.inner.conclude(state, &entry, Settled::Withdrawn(cause));
             return Err(AnswerError::Withdrawn {
                 request_id: entry.request.request_id,
                 cause,
             });
         }
-        self.inner
-            .conclude(&mut state, &entry, Settled::Resolved(shown));
+        self.inner.conclude(state, &entry, Settled::Resolved(shown));
         Ok(Answered {
             request: entry.request,
             answer: given.answer,
@@ -496,6 +519,59 @@ impl RequestBroker {
             .collect()
     }
 
+    /// [`BrokerHandle::open`], naming the open; `None` where that is `false`.
+    pub fn open_request(&self, fence: Fence, request: Request) -> Option<Claim> {
+        let accepted = Arc::new(AtomicBool::new(true));
+        let claim = self.admit_request(fence, request, Some(accepted.clone()))?;
+        self.inner.deliver_all();
+        accepted.load(Ordering::Acquire).then_some(claim)
+    }
+
+    /// [`Self::open_request`], without a word to anyone while it is decided who
+    /// answers it: [`Self::show`] tells of it then. One that is answered first
+    /// is told of with its answer, one that goes away first never.
+    pub fn open_unseen(&self, fence: Fence, request: Request) -> Option<Claim> {
+        self.admit_request(fence, request, None)
+    }
+
+    /// Publish `request.open` of the unseen open `claim`; nothing when it is
+    /// over, or was shown.
+    pub fn show(&self, claim: Claim) {
+        {
+            let mut state = self.inner.lock();
+            let mut open = state.open.iter_mut();
+            let Some(entry) = open.find(|entry| entry.seq == claim.0 && entry.unseen) else {
+                return;
+            };
+            entry.unseen = false;
+            self.inner.post_open(entry, Arc::new(AtomicBool::new(true)));
+        }
+        self.inner.deliver_all();
+    }
+
+    fn admit_request(
+        &self,
+        fence: Fence,
+        request: Request,
+        accepted: Option<Arc<AtomicBool>>,
+    ) -> Option<Claim> {
+        let mut state = self.inner.lock();
+        if !state.accepts(fence) {
+            tracing::debug!(target: "codeg_lib::driver::broker",
+                "request {} not opened: fence {fence:?} is stale (current {:?}, live {})",
+                request.request_id,
+                state.fence,
+                state.live
+            );
+            return None;
+        }
+        if state.position(&request.request_id).is_some() {
+            return None;
+        }
+        let seq = self.inner.admit(&mut state, request, None, accepted);
+        Some(Claim(seq))
+    }
+
     /// Open a card of the shell's own, with no driver behind it: the
     /// workspace-trust and hooks cards (§6) shown before the driver starts.
     /// Its answer comes back through the returned [`ShellCard`].
@@ -514,7 +590,7 @@ impl RequestBroker {
                 return Err(OpenError::AlreadyOpen(request_id));
             }
             self.inner
-                .admit(&mut state, request, Some(tx), accepted.clone())
+                .admit(&mut state, request, Some(tx), Some(accepted.clone()))
         };
         self.inner.deliver_all();
         if !accepted.load(Ordering::Acquire) {
@@ -611,25 +687,7 @@ impl BrokerHandle for RequestBroker {
     /// sink refuse it, it is taken back unseen. Drivers never call it from
     /// there (they don't implement a sink); only shell code could.
     fn open(&self, fence: Fence, request: Request) -> bool {
-        let accepted = Arc::new(AtomicBool::new(true));
-        {
-            let mut state = self.inner.lock();
-            if !state.accepts(fence) {
-                tracing::debug!(target: "codeg_lib::driver::broker",
-                    "request {} not opened: fence {fence:?} is stale (current {:?}, live {})",
-                    request.request_id,
-                    state.fence,
-                    state.live
-                );
-                return false;
-            }
-            if state.position(&request.request_id).is_some() {
-                return false;
-            }
-            self.inner.admit(&mut state, request, None, accepted.clone());
-        }
-        self.inner.deliver_all();
-        accepted.load(Ordering::Acquire)
+        self.open_request(fence, request).is_some()
     }
 
     fn withdraw(&self, fence: Fence, request_id: &RequestId, cause: CancelCause) {
@@ -705,37 +763,45 @@ impl Inner {
         }
     }
 
-    /// Queue `request.open` and keep the request under the current
-    /// generation; returns its open's number. `accepted` is cleared if the
-    /// sink refuses the open.
+    /// Keep the request under the current generation and queue its
+    /// `request.open`; returns its open's number. `accepted` is cleared if the
+    /// sink refuses the open; without it, the open stays unseen.
     fn admit(
         &self,
         state: &mut BrokerState,
         request: Request,
         card: Option<oneshot::Sender<CardOutcome>>,
-        accepted: Arc<AtomicBool>,
+        accepted: Option<Arc<AtomicBool>>,
     ) -> u64 {
         let fence = state.fence;
         let seq = state.next_seq;
         state.next_seq += 1;
         state.settled.forget(fence, &request.request_id);
-        self.post(Outgoing {
-            seq,
-            request_id: request.request_id.clone(),
-            fence,
-            event: AgentEvent::RequestOpen {
-                request: request.clone(),
-            },
-            accepted: Some(accepted),
-        });
-        state.open.push(Entry {
+        let entry = Entry {
             request,
             fence,
             seq,
             card,
             delivering: None,
-        });
+            unseen: accepted.is_none(),
+        };
+        if let Some(accepted) = accepted {
+            self.post_open(&entry, accepted);
+        }
+        state.open.push(entry);
         seq
+    }
+
+    fn post_open(&self, entry: &Entry, accepted: Arc<AtomicBool>) {
+        self.post(Outgoing {
+            seq: entry.seq,
+            request_id: entry.request.request_id.clone(),
+            fence: entry.fence,
+            event: AgentEvent::RequestOpen {
+                request: entry.request.clone(),
+            },
+            accepted: Some(accepted),
+        });
     }
 
     /// End `entry` (already taken out of `open`) as withdrawn.
@@ -773,6 +839,13 @@ impl Inner {
     /// and remember how it ended.
     fn conclude(&self, state: &mut BrokerState, entry: &Entry, settled: Settled) {
         let request_id = entry.request.request_id.clone();
+        if entry.unseen {
+            if matches!(settled, Settled::Withdrawn(_)) {
+                state.settled.record(entry.fence, request_id, settled);
+                return;
+            }
+            self.post_open(entry, Arc::new(AtomicBool::new(true)));
+        }
         let event = match &settled {
             Settled::Resolved(shown) => AgentEvent::RequestResolved {
                 request_id: request_id.clone(),
@@ -1274,6 +1347,34 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn an_unseen_request_is_told_of_when_it_is_shown_or_answered() {
+        let (host, broker) = setup(Fence(1));
+        let open = |id: &str| broker.open_unseen(Fence(1), approval(id, Some("t1"))).unwrap();
+        let shown = open("r1");
+        let gave = open("r2");
+        open("r3");
+        assert!(broker.open_unseen(Fence(1), approval("r1", None)).is_none());
+        assert_eq!(request_events(&host), Vec::new());
+
+        broker.show(shown);
+        broker.show(shown);
+        // Answered first: told of with its answer.
+        let answered = broker.answer_open(gave, pick("allow"), AnswerOrigin::Parent);
+        assert!(broker.settle_delivery(claim(&answered.unwrap()), Delivery::Delivered));
+        // Gone first: never.
+        broker.end_turn(&TurnId::new("t1"));
+        assert_eq!(
+            request_events(&host),
+            vec![
+                opened(approval("r1", Some("t1"))),
+                opened(approval("r2", Some("t1"))),
+                resolved("r2", pick("allow"), AnswerOrigin::Parent),
+                withdrawn("r1", CancelCause::TurnEnded),
+            ]
+        );
     }
 
     #[tokio::test]

@@ -8,7 +8,10 @@ import {
   ResizablePanel,
   ResizablePanelGroup,
 } from "@/components/ui/resizable"
-import type { DelegationCardSource } from "@/hooks/use-delegation-card-model"
+import type {
+  CollabRequest,
+  DelegationRequest,
+} from "@/components/message/session-viewer-host-context"
 import { cn } from "@/lib/utils"
 
 // On a touch screen with a mouse, disabling the panels during a drag
@@ -58,9 +61,11 @@ export const AskPanelContext = createContext<{
 export const AskSourceContext = createContext<number | undefined>(undefined)
 
 /** Only the message navigator opts into the dock. Transcript rows keep
- * their own viewer host, including for nested delegations. */
+ * their own viewer host, including for the agents of an agent. */
+export type NavSubAgent = CollabRequest | DelegationRequest
+
 export const OpenNavSubAgentContext = createContext<
-  ((source: DelegationCardSource) => void) | null
+  ((agent: NavSubAgent) => void) | null
 >(null)
 
 export function AskPanelSlot() {

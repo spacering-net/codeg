@@ -256,6 +256,7 @@ impl EventProjection {
                 stop_reason,
                 failure,
                 agent_type,
+                agents_at_work,
                 ..
             } => Some(ExtensionEvent::TurnCompleted(TurnCompletedEvent {
                 conversation_id: None,
@@ -264,6 +265,7 @@ impl EventProjection {
                 origin: turn_origin(*origin),
                 stop_reason: stop_reason.clone(),
                 failure: failure.clone(),
+                agents_at_work: *agents_at_work,
                 // The bus carries no per-turn token usage (CCR EV-1).
                 usage: None,
             })),
@@ -1813,6 +1815,8 @@ fn answer_origin(origin: &PermissionAnswerOrigin) -> Origin {
         PermissionAnswerOrigin::Extension { instance } => Origin::Extension {
             instance: instance.clone(),
         },
+        // What holds for an agent another agent started.
+        PermissionAnswerOrigin::Unattended | PermissionAnswerOrigin::Parent => Origin::Delegation,
     }
 }
 
@@ -2318,6 +2322,7 @@ mod tests {
             origin: TurnOrigin::Prompt,
             stop_reason: "end_turn".to_owned(),
             failure: None,
+            agents_at_work: false,
             usage: None,
         });
         h.projection.publish(event.clone());
@@ -2458,6 +2463,27 @@ mod tests {
                 }
             })
         );
+    }
+
+    /// Each turn is told, and whether the work goes on after it.
+    #[test]
+    fn events_turn_completed_says_whether_agents_still_work() {
+        for goes_on in [true, false] {
+            let projected = EventProjection::project_envelope(&envelope(
+                "conn-1",
+                AcpEvent::TurnComplete {
+                    origin: TurnCompletionOrigin::Prompt,
+                    agents_at_work: goes_on,
+                    failure: None,
+                    session_id: "s-1".to_owned(),
+                    stop_reason: "end_turn".to_owned(),
+                    agent_type: AgentType::Codex.to_string(),
+                },
+            ));
+            let told = serde_json::to_value(projected.expect("an event")).expect("serialize");
+            let said = told["payload"].get("agentsAtWork").cloned();
+            assert_eq!(said, goes_on.then(|| json!(true)));
+        }
     }
 
     #[tokio::test]
@@ -3511,7 +3537,6 @@ mod tests {
                 conversation_id: 11,
                 folder_id: 4,
                 parent_conversation_id: None,
-                parent_tool_use_id: None,
             },
         ));
         h.services.event_bus.send(tool_call());

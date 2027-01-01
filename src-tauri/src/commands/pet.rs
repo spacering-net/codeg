@@ -199,7 +199,7 @@ pub fn pet_get_current_state_core(handle: &PetStateHandle) -> PetState {
 /// A sub-agent BLOCKED on a permission is the exception, and is kept. Nothing
 /// else surfaces that state: the child is hidden from every tab/picker, and the
 /// parent's row actively mis-reports it as "running". Its only other outlet is
-/// the status badge on the `delegate_to_agent` card inside the parent's
+/// the status badge on the agent's card inside the parent's
 /// transcript — which the user has to already be looking at. Keeping the row
 /// here gives the state a global signal AND a place to answer it: the panel's
 /// permission card posts to `entry.connection_id`, which is connection-scoped
@@ -701,7 +701,7 @@ mod tests {
         i32,
         i32,
     ) {
-        use crate::acp::delegation::spawner::DelegationLink;
+        use crate::acp::delegation::link::DelegationLink;
         use crate::acp::manager::ConnectionManager;
         use crate::acp::types::ConnectionStatus;
         use crate::db::test_helpers;

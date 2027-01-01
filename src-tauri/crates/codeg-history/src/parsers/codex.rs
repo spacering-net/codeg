@@ -10191,9 +10191,12 @@ fn normalize_user_text(raw: &str) -> String {
     // text the person wrote: a record holding nothing but frames (an adapter
     // that stores each ACP text block as its own record) stays empty, so the
     // frame-only filters still drop it and its send id is simply not
-    // recovered (no marker, never a phantom turn).
+    // recovered (no marker, never a phantom turn). So does the frame that says
+    // the message is one between agents.
     if !text.is_empty() {
-        if let Some(frame) = crate::acp::agent_mentions::first_send_ref_frame(&decoded) {
+        use crate::acp::agent_mentions::{delivery_frame, first_send_ref_frame};
+        let kept = [first_send_ref_frame(&decoded), delivery_frame(&decoded)];
+        for frame in kept.into_iter().flatten() {
             text.push_str("\n\n");
             text.push_str(frame);
         }
@@ -12792,6 +12795,23 @@ mod tests {
         let input = "修复 codex 会话标题";
         let got = extract_codex_title_candidate(input, true);
         assert_eq!(got.as_deref(), Some("修复 codex 会话标题"));
+    }
+
+    /// The parser's own clean-up leaves the frame that says whose the message
+    /// is, for the layer that reads it.
+    #[test]
+    fn a_message_between_agents_keeps_its_frame() {
+        use super::normalize_user_text;
+        use crate::acp::agent_mentions::{delivery_in, render_operation_frame};
+
+        let frame = render_operation_frame("cd-1").expect("a frame");
+        let report = "<agent-report from=\"ui\">\nDone.\n</agent-report>";
+        let read = normalize_user_text(&format!("{report}\n{frame}"));
+        assert_eq!(delivery_in(&read).as_deref(), Some("cd-1"));
+        assert_eq!(read, format!("{report}\n\n{frame}"));
+        // Another operation's says nothing about whose it is.
+        let own = render_operation_frame("pa-1").expect("a frame");
+        assert_eq!(normalize_user_text(&format!("go on\n{own}")), "go on");
     }
 
     #[test]
