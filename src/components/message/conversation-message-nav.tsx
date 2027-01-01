@@ -53,7 +53,6 @@ import {
   collabStepStatus,
 } from "@/components/message/collab-status-word"
 import { MessageNavScrollContext } from "@/components/message/message-nav-scroll-context"
-import { NameDot } from "@/components/message/name-dot"
 import { useSessionViewerHost } from "@/components/message/session-viewer-host-context"
 import { useActiveFolder } from "@/contexts/active-folder-context"
 import { useCollabIdentity } from "@/components/message/use-collab-identity"
@@ -998,7 +997,7 @@ function NavDelegation({ source }: { source: DelegationCardSource }) {
 /**
  * A sub-agent as the transcript's activity draws it: its logo in a status ring
  * — turning while it works, amber while it waits on the user, red once it
- * failed — who it is and how it is doing in words, and what it is for under
+ * failed — its name and how it is doing in words, and what it is for under
  * them.
  * Once it has a conversation the whole line opens it, the ↗ at its end saying
  * so; hovering it turns its name and the arrow the accent colour.
@@ -1047,20 +1046,13 @@ function NavSubAgentLine({
       </span>
       <span className="min-w-0 flex-1">
         <span className="flex h-5 min-w-0 items-center gap-1.5 text-xs">
-          {identity.agentType || !name ? (
-            <DelegationIdentityName
-              identity={identity}
-              className={cn(nameClass, name && "max-w-[50%] shrink-0")}
-            />
-          ) : null}
           {name ? (
-            <>
-              {identity.agentType ? <NameDot /> : null}
-              <span dir="auto" className={cn(nameClass, "font-medium")}>
-                {name}
-              </span>
-            </>
-          ) : null}
+            <span dir="auto" className={nameClass}>
+              {name}
+            </span>
+          ) : (
+            <DelegationIdentityName identity={identity} className={nameClass} />
+          )}
           {resumed ? (
             <span
               title={t("resumed")}

@@ -167,20 +167,20 @@ describe("start_agent", () => {
     given({ status: "running" })
     draw([START])
     expect(row()).toHaveTextContent("tests")
-    expect(row()).toHaveTextContent("Codex")
+    // Which agent it is, its logo says.
     expect(row()).toHaveTextContent("Fix the failing tests")
     expect(within(row()).getByText("running")).toBeInTheDocument()
     expect(row()).toHaveAttribute("data-status", "running")
   })
 
-  it("begins with the agent, then its name, title, picks and steps", () => {
+  it("has its name, its title, what was picked and its steps on the line", () => {
     given({ status: "completed", options: "model=gpt-6.3-astra&effort=high" }, [
       { ...DONE, steps: 12 },
     ])
     const input = { ...JSON.parse(START.input!), title: "Get them green" }
     draw([{ ...START, input: JSON.stringify(input) }])
     expect(row()).toHaveTextContent(
-      "Codex·tests·Get them green·gpt-6.3-astra · high · 12 stepsFix the failing tests"
+      "tests·Get them green·gpt-6.3-astra · high · 12 steps"
     )
   })
 
@@ -210,13 +210,13 @@ describe("start_agent", () => {
     )
     given({ status: "running", options: "model=astra&effort=high" })
     draw([START])
-    expect(row()).toHaveTextContent("Codex·tests·ASTRA · HIGH")
+    expect(row()).toHaveTextContent("tests·ASTRA · HIGH")
   })
 
   it("leaves out what it wasn't given", () => {
     given({ status: "running" })
     draw([START])
-    expect(row()).toHaveTextContent("Codex·testsFix the failing tests")
+    expect(row()).toHaveTextContent("testsFix the failing tests")
   })
 
   it("leads into its conversation, and stops it", () => {

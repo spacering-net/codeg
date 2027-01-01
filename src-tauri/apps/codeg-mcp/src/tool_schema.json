@@ -8,7 +8,7 @@
       "properties": {
         "name": {
           "type": "string",
-          "description": "What to call it, e.g. 'api-review'. Must be new."
+          "description": "Short name for its job, e.g. 'api-review'. No ids, hashes or dates; you are told if it is taken."
         },
         "title": {
           "type": "string",

@@ -2978,20 +2978,53 @@ describe("adaptTimelineTurn: what agents say to one another", () => {
       ...over,
     }) as Item
 
-  it("draws a delivery as theirs, not as the user's message", () => {
-    const [message, reply] = adaptTimelineTurn(
+  it("draws a report as a step of the reply it came in", () => {
+    const messages = adaptTimelineTurn(
+      view([say("a0", "On it."), delivered({}), say("a1", "Thanks.")]),
+      CTX
+    )
+    expect(messages).toHaveLength(1)
+    expect(messages[0]).toMatchObject({
+      id: "a0",
+      role: "assistant",
+      content: [
+        { type: "text", text: "On it." },
+        {
+          type: "agent-messages",
+          deliveryId: "cd-1",
+          messages: [{ kind: "report", from: "ui", body: "Built." }],
+        },
+        { type: "text", text: "Thanks." },
+      ],
+    })
+  })
+
+  it("begins the agent's turn with the report that set it off", () => {
+    const messages = adaptTimelineTurn(
       view([delivered({}), say("a1", "Thanks.")]),
       CTX
     )
-    expect(message.role).toBe("system")
-    expect(message.content).toMatchObject([
-      {
-        type: "agent-messages",
-        deliveryId: "cd-1",
-        messages: [{ kind: "report", from: "ui", body: "Built." }],
-      },
+    expect(messages.map(({ id, role }) => [id, role])).toEqual([
+      ["u1", "assistant"],
     ])
-    expect(reply.role).toBe("assistant")
+  })
+
+  it("keeps a task, and a word from the one that started it, apart", () => {
+    const from = (text: string) =>
+      delivered({ content: [{ type: "text", text }] })
+    for (const text of [
+      "Build the page.",
+      '<agent-message from="parent">\nGo on.\n</agent-message>',
+    ]) {
+      const messages = adaptTimelineTurn(
+        view([from(text), say("a1", "Thanks.")]),
+        CTX
+      )
+      expect(messages.map((message) => message.role)).toEqual([
+        "system",
+        "assistant",
+      ])
+    }
   })
 
   it("takes the same words from the user for plain text", () => {

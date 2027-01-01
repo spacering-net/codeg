@@ -8,6 +8,7 @@
  */
 
 import type { Item } from "@/lib/agent-contract"
+import { collabNameKey, COLLAB_PARENT } from "@/lib/collab"
 import { coerceAgentType } from "@/lib/delegation-card"
 import type { AgentType } from "@/lib/types"
 
@@ -44,6 +45,23 @@ export type AgentMessage =
 /** Whether an item in the user's role is one Codeg delivered for an agent. */
 export function isAgentDelivery(item: Item): boolean {
   return item.type === "user_message" && item.source === "collab"
+}
+
+/**
+ * Whether what was delivered is part of the reply it came in: what became of
+ * the agents that reply set to work, and what they say. A task, and what the
+ * one that started this agent says, set it to work themselves, as the user's
+ * message does.
+ */
+export function joinsReply(messages: readonly AgentMessage[]): boolean {
+  return (
+    messages.length > 0 &&
+    messages.every(
+      (message) =>
+        message.kind !== "task" &&
+        !("from" in message && collabNameKey(message.from) === COLLAB_PARENT)
+    )
+  )
 }
 
 const TAGGED =

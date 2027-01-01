@@ -2,13 +2,12 @@
 
 import { memo, useMemo } from "react"
 import { useLocale, useTranslations } from "next-intl"
-import { MapIcon, MessagesSquareIcon, UsersIcon } from "lucide-react"
+import { MapIcon, MessagesSquareIcon } from "lucide-react"
 
 import type { StepStatus } from "@/lib/activity/types"
 import { parseFeedbackCheckOutcome } from "@/lib/feedback-check"
 import { unwrapWholeFence } from "@/lib/fenced-text"
 import { normalizeToolName } from "@/lib/tool-call-normalization"
-import { AgentMessagesPart } from "../../agent-messages-part"
 import { PlanMarkdownCard, usePlanModeMarker } from "../../plan-mode-card"
 import { ActivityRow } from "../activity-row"
 import { DetailBox } from "../detail-box"
@@ -16,7 +15,7 @@ import { useDisclosure } from "../disclosure-store"
 import { RailIcon } from "../rail-icon"
 import { StatusFigure, useStatusText } from "../step-visuals"
 import type { ToolStep } from "./explore-rows"
-import { HostedRow } from "./hosted-row"
+import { AgentMessageRow } from "./agent-message-row"
 
 /** The plan document's first heading or line, for the row's label. */
 function planTitle(markdown: string | null): string | null {
@@ -111,7 +110,7 @@ function formatTime(fmt: Intl.DateTimeFormat, iso: string | null) {
  * Notes the user sent while the agent worked, as the agent picked them up
  * (`check_user_feedback`): `2 notes from you · <first note>`, open by default —
  * the user's own words are worth seeing where the agent read them. What other
- * agents sent meanwhile is a row of its own under it.
+ * agents sent meanwhile has rows of its own under it.
  */
 export const FeedbackRow = memo(function FeedbackRow({
   step,
@@ -135,20 +134,20 @@ export const FeedbackRow = memo(function FeedbackRow({
   const failed = tool.status === "failed"
   const [open, setOpen] = useDisclosure(step.key, { defaultOpen: true })
   const entries = outcome?.entries ?? []
-  const fromAgents = outcome?.fromAgents
-    ? { type: "agent-messages" as const, ...outcome.fromAgents }
-    : null
-  const agentsRow = fromAgents ? (
-    <HostedRow
-      stepKey={`${step.key}:agents`}
-      icon={UsersIcon}
-      status="succeeded"
-      kindLabel={tActivity("kind.agent")}
-    >
-      <AgentMessagesPart part={fromAgents} />
-    </HostedRow>
-  ) : null
-  if (!failed && entries.length === 0) return agentsRow
+  const { deliveryId = null, messages = [] } = outcome?.fromAgents ?? {}
+  const agentsRows = messages.map((message, index) => (
+    <AgentMessageRow
+      key={index}
+      step={{
+        type: "agent-message",
+        key: `${step.key}:agents:${index}`,
+        message,
+        deliveryId,
+        index,
+      }}
+    />
+  ))
+  if (!failed && entries.length === 0) return <>{agentsRows}</>
 
   const notes = (
     <ActivityRow
@@ -215,7 +214,7 @@ export const FeedbackRow = memo(function FeedbackRow({
   return (
     <>
       {notes}
-      {agentsRow}
+      {agentsRows}
     </>
   )
 })

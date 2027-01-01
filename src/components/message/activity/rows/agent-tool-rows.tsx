@@ -16,10 +16,7 @@ import {
   CollabStatusWord,
   collabStepStatus,
 } from "@/components/message/collab-status-word"
-import {
-  DelegationIdentityGlyph,
-  DelegationIdentityName,
-} from "@/components/message/delegation-identity"
+import { DelegationIdentityGlyph } from "@/components/message/delegation-identity"
 import { NameDot } from "@/components/message/name-dot"
 import { useSessionViewerHost } from "@/components/message/session-viewer-host-context"
 import { useTurnAgent } from "@/components/message/turn-agent-context"
@@ -175,10 +172,10 @@ const oneLine = (text: string | null): string | null =>
   text?.replace(/\s+/g, " ").trim() || null
 
 /**
- * An agent at a piece of work: `Codex · api-review · Payment change · GPT-6.3
- * Astra · High · 4 steps  Review the payment…  done · 1m 34s`, and under it what
- * it does now or how its report begins, the way into its conversation and,
- * while it has work left, the stop.
+ * An agent at a piece of work: `api-review · Payment change · GPT-6.3 Astra ·
+ * High · 4 steps  done · 1m 34s`, its logo in the ring, and under it what it
+ * does now or how its report begins, the way into its conversation and, while
+ * it has work left, the stop.
  * What it waits for the user with is answered here too, on the row that had
  * the last word in what it does. The panel holds what it was asked, when the
  * line cuts it short, and the whole report.
@@ -224,6 +221,7 @@ function AgentWorkRow({
   // Those of the turns before the one it is at, and that one's.
   const steps = (run?.steps ?? 0) + (progress?.steps ?? 0)
   const picks = useAgentPicks(lead ? null : agent)
+  // Its title stands for what it was asked, which the panel has.
   const title = lead ? null : oneLine(call.title ?? agent?.title ?? null)
   const meta = [
     ...picks,
@@ -241,7 +239,7 @@ function AgentWorkRow({
   const isParent = collabNameKey(call.name ?? "") === COLLAB_PARENT
 
   const expandable =
-    (line !== null && (lineCut || open)) ||
+    (line !== null && (title !== null || lineCut || open)) ||
     !!wrong ||
     !!report ||
     denied.length > 0
@@ -363,27 +361,15 @@ function AgentWorkRow({
         </DetailBox>
       )}
     >
-      {/* What it was asked gets whatever room the rest leaves, its title and
-          figures give way next, and nothing runs past the line's end. */}
+      {/* Its figures, and the words of one without a title, get whatever room
+          the rest leaves, and nothing runs past the line's end. */}
       <span className="flex min-w-0 items-baseline gap-1.5 overflow-hidden">
         {lead ? (
           <span className="shrink-0 text-activity-secondary">{lead}</span>
         ) : null}
-        {!isParent && identity.agentType ? (
-          <>
-            <DelegationIdentityName
-              identity={identity}
-              className="max-w-[30%] shrink-0 truncate font-semibold text-foreground"
-            />
-            <NameDot />
-          </>
-        ) : null}
         <span
           dir="auto"
-          className={cn(
-            "max-w-[30%] shrink-0 truncate text-foreground",
-            isParent || !identity.agentType ? "font-semibold" : "font-medium"
-          )}
+          className="max-w-[45%] shrink-0 truncate font-semibold text-foreground"
           title={call.name ?? undefined}
         >
           {isParent ? tCollab("parent") : (agent?.name ?? call.name)}
@@ -408,7 +394,7 @@ function AgentWorkRow({
             </span>
           </>
         ) : null}
-        {line ? (
+        {line && !title ? (
           <span
             ref={lineRef}
             dir="auto"

@@ -5,6 +5,7 @@ import type {
   AdaptedPlanPart,
   AdaptedToolCallPart,
 } from "@/lib/adapters/ai-elements-adapter"
+import type { AgentMessage } from "@/lib/agent-messages"
 import type { ToolApproval } from "./approval"
 import type { CommandExit, HeredocCommand } from "./command"
 import type { EditFileChange } from "./edit"
@@ -223,6 +224,17 @@ export type ActivityStep =
       model: ActivityModel
     }
   | { type: "tool-result"; key: string; part: ToolResultPart }
+  | AgentMessageStep
+
+/** One of the messages another agent's delivery brought into the reply. */
+export interface AgentMessageStep {
+  type: "agent-message"
+  key: string
+  message: AgentMessage
+  /** The delivery it came with, and its place there. */
+  deliveryId: string | null
+  index: number
+}
 
 /** A command that moved its process to the background, as the task's row
  *  names it ("Regenerate audit report"). */

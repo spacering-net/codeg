@@ -1018,10 +1018,13 @@ export function isTranscriptLineGroup(group: ResolvedMessageGroup): boolean {
   )
 }
 
-/** Whether `message` is what other agents sent: the user didn't write it, and
- *  the agent takes it up like a message of theirs. */
+/** Whether `message` is what other agents sent that the agent takes up like a
+ *  message of the user's (`joinsReply`: the rest is a step of its reply). */
 function isFromAgents(message: AdaptedMessage): boolean {
-  return message.content.some((part) => part.type === "agent-messages")
+  return (
+    message.role === "system" &&
+    message.content.some((part) => part.type === "agent-messages")
+  )
 }
 
 type CompactionOnlyPart = {

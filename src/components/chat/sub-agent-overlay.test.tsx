@@ -55,9 +55,9 @@ describe("SubAgentOverlay", () => {
     expect(rows).toHaveLength(2)
     expect(rows[0]).toHaveTextContent("running")
     expect(rows[1]).toHaveTextContent("done")
-    // The agent, its name, and what it is for: its title, else its task.
-    expect(rows[0]).toHaveTextContent(/Codex·tests.*Fix the failing tests/)
-    expect(rows[1]).toHaveTextContent(/Codex·review.*Read the change/)
+    // Its name, and what it is for: its title, else its task.
+    expect(rows[0]).toHaveTextContent(/tests.*Fix the failing tests/)
+    expect(rows[1]).toHaveTextContent(/review.*Read the change/)
   })
 
   it("opens an agent's conversation, and stops the one with work left", () => {

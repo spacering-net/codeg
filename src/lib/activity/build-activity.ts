@@ -385,6 +385,25 @@ function collectSteps(
         )
         return
       }
+      case "agent-messages":
+        part.messages.forEach((message, at) => {
+          const key = part.deliveryId
+            ? `agents:${part.deliveryId}:${at}`
+            : `agents:${anchor}:${index}:${at}`
+          const prev = prior(key)
+          steps.push(
+            prev?.type === "agent-message" && sameFields(prev.message, message)
+              ? prev
+              : {
+                  type: "agent-message",
+                  key,
+                  message,
+                  deliveryId: part.deliveryId,
+                  index: at,
+                }
+          )
+        })
+        return
       case "generated-image": {
         const key = `image:${anchor}:${index}`
         const prev = prior(key)

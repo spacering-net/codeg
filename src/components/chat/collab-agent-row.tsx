@@ -5,11 +5,7 @@ import { useTranslations } from "next-intl"
 import { Loader2, Square } from "lucide-react"
 
 import { CollabAgentBadge } from "@/components/message/collab-status-badge"
-import {
-  DelegationIdentityAvatar,
-  DelegationIdentityName,
-} from "@/components/message/delegation-identity"
-import { NameDot } from "@/components/message/name-dot"
+import { DelegationIdentityAvatar } from "@/components/message/delegation-identity"
 import { useCollabIdentity } from "@/components/message/use-collab-identity"
 import { Button } from "@/components/ui/button"
 import { collabAgentIsAtWork, type CollabAgent } from "@/lib/collab"
@@ -40,19 +36,14 @@ export const CollabAgentRow = memo(function CollabAgentRow({
   const stacked = layout === "stacked"
   const name = (
     <span
+      dir="auto"
       className={cn(
-        "flex items-center gap-1 text-foreground",
-        stacked ? "min-w-0" : "max-w-[60%] shrink-0"
+        "truncate font-medium text-foreground",
+        stacked ? "min-w-0" : "max-w-[50%] shrink-0"
       )}
+      title={agent.name}
     >
-      <DelegationIdentityName
-        identity={identity}
-        className="max-w-[60%] shrink-0 truncate font-medium"
-      />
-      <NameDot />
-      <span dir="auto" className="min-w-0 truncate" title={agent.name}>
-        {agent.name}
-      </span>
+      {agent.name}
     </span>
   )
   const purpose = agent.title ?? agent.task

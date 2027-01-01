@@ -6,8 +6,9 @@
 //! last step of its turn, or before the user's next message, which is what
 //! stays in sight once a finished turn folds (`isTurnAnswerPart` in
 //! `ai-elements-adapter.ts`). `visible-answer.json` holds both sides to that.
-//! What agents say to one another is nobody's message; the user's answer that
-//! came to an agent as one is the user's.
+//! What agents say to one another is nobody's message, and a step of the reply
+//! it came in unless it set the agent to work; the user's answer that came to an
+//! agent as one is the user's.
 //! A turn the agent began itself, as when a command it left running ended, has
 //! a reply of its own: the one before it is mostly what was asked for. Steps,
 //! thoughts, plans, notices, failures and what a sub-agent said are nobody's
@@ -20,6 +21,7 @@ use codeg_protocol::agent::{
 };
 use serde_json::Value;
 
+use crate::acp::collab::names::PARENT;
 use crate::db::service::conversation_search_service::NewMessage;
 use crate::moves::delivered;
 use crate::sources::stops::own_text;
@@ -52,6 +54,10 @@ pub(super) fn messages<'t>(items: impl IntoIterator<Item = &'t Item>) -> Vec<New
             ItemBody::UserMessage {
                 source, content, ..
             } => {
+                if *source == UserMessageSource::Collab && joins_reply(content) {
+                    // A step, so what came before it was said on the way.
+                    reply = None;
+                }
                 out.extend(reply.take());
                 let own = match source {
                     UserMessageSource::Agent => String::new(),
@@ -104,6 +110,17 @@ fn own_words(content: &[UserBlock]) -> String {
         .filter(|text| !text.is_empty())
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// Whether the transcript draws what came from other agents as a step of the
+/// reply it came in (`joinsReply` in `agent-messages.ts`): all but what sets
+/// this agent to work.
+fn joins_reply(content: &[UserBlock]) -> bool {
+    let parts = delivered(content);
+    !parts.is_empty()
+        && parts
+            .iter()
+            .all(|part| part.kind != PartKind::Task && part.from != PARENT)
 }
 
 /// What the user answered, of a message that brought it to an agent.
@@ -477,16 +494,19 @@ mod tests {
             collab("c1", 3, report),
             text("a2", 4, "It is built."),
             collab("c2", 5, &both),
+            text("a3", 6, "The first it is."),
+            collab("c3", 7, "<agent-message from=\"parent\">\nGo on.\n</agent-message>"),
+            text("a4", 8, "I went on."),
             // Only a message of an agent's is read by its tags.
-            user("u2", 6, &[report]),
+            user("u2", 9, &[report]),
         ];
         assert_eq!(
             kept(&items),
             [
                 (true, "u1", "build it"),
-                (false, "a1", "The agent is on it."),
-                (false, "a2", "It is built."),
                 (true, "c2", "Which one? The first."),
+                (false, "a3", "The first it is."),
+                (false, "a4", "I went on."),
                 (true, "u2", report),
             ]
             .map(|(from_user, id, body)| (from_user, id.to_owned(), body.to_owned()))

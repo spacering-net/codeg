@@ -303,6 +303,51 @@ beforeEach(() => {
 })
 afterEach(cleanup)
 
+describe("MessageListView: a reply that waited for the agents it started", () => {
+  const report = (n: number): Item => ({
+    id: `report${n}`,
+    turn_id: `t${n}`,
+    status: "completed",
+    type: "user_message",
+    source: "collab",
+    op_id: `cd-${n}`,
+    content: [
+      {
+        type: "text",
+        text: '<agent-report from="ui" agent_type="codex" status="completed">\nBuilt.\n</agent-report>',
+      },
+    ],
+  })
+  const drawn = () =>
+    [...document.querySelectorAll("[data-row]")].map((row) =>
+      row.getAttribute("data-row")
+    )
+
+  it("goes on in its own row, with one footer, whenever a report comes in", async () => {
+    const before = seed(turn("s0", 1))
+    const { rerender } = render(view("claude_code"))
+    const user = userEvent.setup()
+    await user.click(screen.getByRole("button", { name: "folded" }))
+
+    const after = fixtureTranscript(before.turns, [
+      ...before.items,
+      report(2),
+      replyItem("s0:a2", "t2", "It is built.", "completed"),
+      report(3),
+      replyItem("s0:a3", "t3", "The docs too.", "completed"),
+    ])
+    after.session = before.session
+    act(() => seedRuntimeSessions(runtimeSession(CID, { transcript: after })))
+    rerender(view("claude_code"))
+    expect(drawn()).toEqual(["s0:u1", "s0:call1"])
+    expect(screen.getByRole("button", { name: "unfolded" })).toBeInTheDocument()
+    expect(texts("output")).toEqual(["Opus"])
+    // Forked from where it ends.
+    await user.click(screen.getByRole("button", { name: "fork" }))
+    expect(onFork).toHaveBeenCalledExactlyOnceWith("t3")
+  })
+})
+
 describe("MessageListView: a transcript with several agents", () => {
   it("names each reply's model and badges each message as its own agent does", () => {
     seed()

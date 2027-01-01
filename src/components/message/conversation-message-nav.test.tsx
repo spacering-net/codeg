@@ -905,7 +905,7 @@ describe("MessageNavList", () => {
       }
       renderList({ entries: [{ ...entries[1], subAgents: [started] }] })
       const agent = screen.getByTestId("nav-sub-agent")
-      expect(agent).toHaveTextContent("Codex·tests")
+      expect(agent).toHaveTextContent("tests")
       expect(agent).toHaveTextContent("Get the tests green")
       expect(within(agent).getByText("done")).toBeInTheDocument()
       fireEvent.click(agent)

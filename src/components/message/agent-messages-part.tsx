@@ -28,9 +28,9 @@ import {
 import { cn } from "@/lib/utils"
 
 /**
- * What other agents told this one, one after the other: who from, and the
- * words as they wrote them. Not the user's, so no bubble; an answer of the
- * user's to a question asked here is among them, as that.
+ * What other agents told this one to set it to work (`joinsReply`: the rest is
+ * a step of its reply, `AgentMessageRow`), one after the other: who from, and
+ * the words as they wrote them. Not the user's, so no bubble.
  */
 export const AgentMessagesPart = memo(function AgentMessagesPart({
   part,
@@ -68,17 +68,20 @@ function senderIn(
     : null
 }
 
-function AgentMessageCard({
+interface AgentMessageProps {
+  message: AgentMessage
+  deliveryId: string | null
+  /** Its place in the delivery. */
+  index: number
+}
+
+/** Who a message is from, and the way into that conversation. */
+export function useMessageSender({
   message,
   deliveryId,
   index,
-}: {
-  message: AgentMessage
-  deliveryId: string | null
-  index: number
-}) {
+}: AgentMessageProps) {
   const t = useTranslations("Folder.chat.collab")
-  const tList = useTranslations("Folder.chat.messageList")
   const { conversationId } = useTurnAgent()
   const viewerHost = useSessionViewerHost()
   const sender = useCollabSelect(conversationId, (tree) =>
@@ -88,22 +91,36 @@ function AgentMessageCard({
     sender,
     "agentType" in message ? message.agentType : null
   )
+  const name = "from" in message ? message.from : ""
+  return {
+    identity,
+    name:
+      collabNameKey(name) === COLLAB_PARENT
+        ? t("parent")
+        : (sender?.name ?? name),
+    openSession:
+      sender && !sender.deleted && viewerHost
+        ? () =>
+            viewerHost.open({
+              kind: "collab",
+              conversationId: sender.conversation_id,
+            })
+        : null,
+  }
+}
+
+function AgentMessageCard(props: AgentMessageProps) {
+  const { message } = props
+  const t = useTranslations("Folder.chat.collab")
+  const tList = useTranslations("Folder.chat.messageList")
+  const { identity, name, openSession } = useMessageSender(props)
   const { contentRef, contentId, isOverflowing, expanded, toggle } =
     useCollapsibleOverflow<HTMLDivElement>(message)
-
-  const name = "from" in message ? message.from : ""
-  const shownName =
-    collabNameKey(name) === COLLAB_PARENT ? t("parent") : (sender?.name ?? name)
   const agent = (words: ReactNode) =>
-    sender && !sender.deleted && viewerHost ? (
+    openSession ? (
       <button
         type="button"
-        onClick={() =>
-          viewerHost.open({
-            kind: "collab",
-            conversationId: sender.conversation_id,
-          })
-        }
+        onClick={openSession}
         className="rounded-sm font-semibold text-foreground underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         {words}
@@ -127,7 +144,7 @@ function AgentMessageCard({
           <MessageGlyph message={message} identity={identity} />
         </span>
         <span dir="auto" className="min-w-0 truncate">
-          {t.rich(`from.${message.kind}`, { name: shownName, agent })}
+          {t.rich(`from.${message.kind}`, { name, agent })}
         </span>
         {message.kind === "report" && message.status !== "completed" ? (
           <span
@@ -182,7 +199,7 @@ function AgentMessageCard({
   )
 }
 
-function MessageGlyph({
+export function MessageGlyph({
   message,
   identity,
 }: {
@@ -203,7 +220,7 @@ function MessageGlyph({
 }
 
 /** What Codeg adds to a message, in the reader's language. */
-function notesOf(
+export function notesOf(
   message: AgentMessage,
   t: ReturnType<typeof useTranslations<"Folder.chat.collab">>
 ): string[] {

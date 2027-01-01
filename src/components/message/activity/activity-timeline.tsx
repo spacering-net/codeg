@@ -35,6 +35,7 @@ import { AskQuestionResultCard } from "../ask-question-result-card"
 import { CODEG_MCP_TOOL_ICONS, CodegMcpToolCard } from "../codeg-mcp-tool-card"
 import { GoalRunPart, GoalToolCallPart } from "../goal-tool-call"
 import { isCodegMcpWorkbenchTool } from "@/lib/codeg-mcp-tool"
+import { AgentMessageRow } from "./rows/agent-message-row"
 import { AgentRow } from "./rows/agent-row"
 import {
   ListAgentsRow,
@@ -508,6 +509,8 @@ function StepView({
       )
     case "tool-result":
       return <ToolResultRow step={step} />
+    case "agent-message":
+      return <AgentMessageRow step={step} />
     case "tool":
       return <ToolStepView step={step} />
     case "plan":

@@ -72,6 +72,7 @@ import { CODE_MODE_CALLS_META_KEY } from "@/lib/activity/code-mode"
 import { ownContentOf } from "@/lib/adapters/relay-messages"
 import {
   isAgentDelivery,
+  joinsReply,
   parseAgentMessages,
   type AgentMessage,
 } from "@/lib/agent-messages"
@@ -1343,7 +1344,8 @@ function goalRunKeyFromRun(part: AdaptedGoalRunPart): string | null {
  * Parts that ARE the turn's answer rather than the process that produced it:
  * prose, the codex Plan-mode document the user has to read, and a generated
  * image. Everything else (tool calls and results, reasoning, todo plans,
- * delegation and background-task polls) is process and belongs in the capsule.
+ * delegation and background-task polls, what other agents sent) is process and
+ * belongs in the capsule.
  *
  * Written as an exhaustive switch rather than a type set on purpose: a new
  * `AdaptedContentPart` variant then fails to compile here until it is
@@ -1360,7 +1362,6 @@ export function isTurnAnswerPart(part: AdaptedContentPart): boolean {
     case "notice":
     case "segment-boundary":
     case "continuation":
-    case "agent-messages":
       return true
     case "reasoning":
     case "tool-call":
@@ -1369,6 +1370,7 @@ export function isTurnAnswerPart(part: AdaptedContentPart): boolean {
     case "background-task-group":
     case "goal-run":
     case "plan":
+    case "agent-messages":
       return false
   }
 }
@@ -2399,8 +2401,12 @@ function adaptAssistantItem(
     case "delegation":
     case "notice":
       return item.type === "notice" ? [noticePart(item)] : []
+    case "user_message": {
+      if (item.type !== "user_message") return []
+      const part = agentMessagesPart(item, ownContentOf(item.content).content)
+      return part && joinsReply(part.messages) ? [part] : []
+    }
     // Drawn as messages of their own (`adaptTurnItems`).
-    case "user_message":
     case "error":
     case "segment_boundary":
       return []
@@ -2445,6 +2451,21 @@ function itemParts(
   return parts
 }
 
+/** What other agents sent in `item`, of which `content` is left without what
+ *  Codeg put ahead of it; null for a message of the user's. */
+function agentMessagesPart(
+  item: UserMessageItem,
+  content: UserMessageItem["content"]
+): AdaptedAgentMessagesPart | null {
+  if (!isAgentDelivery(item)) return null
+  const messages = parseAgentMessages(
+    content
+      .flatMap((block) => (block.type === "text" ? [block.text] : []))
+      .join("\n")
+  )
+  return { type: "agent-messages", deliveryId: item.op_id ?? null, messages }
+}
+
 /** A user message: its text with the attachments lifted onto the chip row,
  *  and its pictures. What Codeg sent when the conversation went on after a
  *  usage limit is a divider, or nothing; what other agents sent, theirs. */
@@ -2464,19 +2485,13 @@ function adaptUserMessage(
       timestamp: item.at ?? "",
     }
   }
-  if (isAgentDelivery(item)) {
-    const messages = parseAgentMessages(
-      own.content
-        .flatMap((block) => (block.type === "text" ? [block.text] : []))
-        .join("\n")
-    )
-    if (messages.length === 0) return null
+  const fromAgents = agentMessagesPart(item, own.content)
+  if (fromAgents) {
+    if (fromAgents.messages.length === 0) return null
     return {
       id: item.id,
       role: "system",
-      content: [
-        { type: "agent-messages", deliveryId: item.op_id ?? null, messages },
-      ],
+      content: [fromAgents],
       timestamp: item.at ?? "",
     }
   }
@@ -2810,7 +2825,11 @@ function adaptTurnItems(
   }
 
   for (const item of layout.top) {
-    if (item.type === "user_message") {
+    if (
+      item.type === "user_message" &&
+      // What became of the agents it set to work is a step of the reply.
+      itemParts(item, NO_ITEMS, layout, ctx, caches?.parts ?? null).length === 0
+    ) {
       flush()
       const message = cachedMessage(item, ctx.text, messageCache, () =>
         adaptUserMessage(item, ctx.text)
