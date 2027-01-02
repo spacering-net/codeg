@@ -23,7 +23,10 @@ import {
 import {
   computeLineDiff,
   computeMergeHunks,
+  applyToEdited,
   buildResult,
+  hunkRanges,
+  locateInEdited,
   type DiffHunk,
   type MergeHunk,
 } from "./merge-diff"
@@ -132,11 +135,6 @@ export function ThreePaneMergeEditor({
     [base, mergeHunks, appliedHunks]
   )
 
-  // Notify parent of content changes
-  useEffect(() => {
-    onContentChangeRef.current?.(resultContent)
-  }, [resultContent])
-
   // Notify parent of conflict status
   useEffect(() => {
     const hasUnresolved = mergeHunks.some(
@@ -162,17 +160,44 @@ export function ThreePaneMergeEditor({
     })
   }, [])
 
-  // Sync center editor content when result changes
+  // The build the center editor shows, apart from what was typed into it
+  const shownBuildRef = useRef<{
+    content: string
+    hunks: MergeHunk[]
+    applied: Map<string, "left" | "right">
+  }>({ content: base, hunks: mergeHunks, applied: new Map() })
+
+  // Sync center editor content when result changes, and notify the parent
   useEffect(() => {
     const editor = centerEditorRef.current
-    if (!editor) return
+    if (!editor) {
+      onContentChangeRef.current?.(resultContent)
+      return
+    }
+    const shown = shownBuildRef.current
     const currentValue = editor.getValue()
-    if (currentValue !== resultContent) {
+    const nextValue =
+      shown.hunks === mergeHunks && currentValue !== shown.content
+        ? applyToEdited(
+            shown.content,
+            currentValue,
+            mergeHunks,
+            shown.applied,
+            appliedHunks
+          )
+        : resultContent
+    shownBuildRef.current = {
+      content: resultContent,
+      hunks: mergeHunks,
+      applied: appliedHunks,
+    }
+    onContentChangeRef.current?.(nextValue)
+    if (currentValue !== nextValue) {
       const pos = editor.getPosition()
-      editor.setValue(resultContent)
+      editor.setValue(nextValue)
       if (pos) editor.setPosition(pos)
     }
-  }, [resultContent])
+  }, [resultContent, mergeHunks, appliedHunks])
 
   // ---------------------------------------------------------------------------
   // Decorations for left (ours) pane
@@ -250,32 +275,21 @@ export function ThreePaneMergeEditor({
   const applyCenterDecorations = useCallback(
     (editor: MonacoEditorNs.IStandaloneCodeEditor) => {
       const decorations: MonacoEditorNs.IModelDeltaDecoration[] = []
-      const currentLines = resultContent.split("\n")
+      const current = editor.getValue()
+      const currentLines = current.split(/\r?\n/)
 
-      let resultOffset = 0
-      const sortedHunks = [...mergeHunks].sort(
-        (a, b) => a.baseStart - b.baseStart
-      )
-      let lastBaseEnd = 0
-
-      for (const hunk of sortedHunks) {
-        resultOffset += hunk.baseStart - lastBaseEnd
-
+      // What was typed into the pane has moved the hunks
+      for (const { hunk, start, count } of locateInEdited(
+        hunkRanges(mergeHunks, appliedHunks),
+        resultContent,
+        current
+      )) {
         const isApplied = appliedHunks.has(hunk.id)
         const isIgnored = ignoredHunks.has(hunk.id)
 
-        let lineCount: number
-        if (isApplied) {
-          const side = appliedHunks.get(hunk.id)!
-          const diffHunk = side === "left" ? hunk.leftHunk : hunk.rightHunk
-          lineCount = diffHunk ? diffHunk.newLines.length : 0
-        } else {
-          lineCount = hunk.baseCount
-        }
-
-        if (lineCount > 0) {
-          const startLine = resultOffset + 1
-          const endLine = resultOffset + lineCount
+        if (count > 0) {
+          const startLine = start + 1
+          const endLine = start + count
 
           let cssClass: string
           if (isApplied) {
@@ -302,8 +316,8 @@ export function ThreePaneMergeEditor({
         } else if (hunk.type === "conflict" && !isApplied && !isIgnored) {
           // Both sides only insert here, so there is no line to colour: draw
           // a rule where the text would go, below the last line at the end
-          const atEnd = resultOffset >= currentLines.length
-          const line = atEnd ? currentLines.length : resultOffset + 1
+          const atEnd = start >= currentLines.length
+          const line = atEnd ? currentLines.length : start + 1
           // The end column puts it below the last row of a wrapped line
           const column = atEnd ? currentLines[line - 1].length + 1 : 1
           decorations.push({
@@ -322,9 +336,6 @@ export function ThreePaneMergeEditor({
             },
           })
         }
-
-        resultOffset += lineCount
-        lastBaseEnd = hunk.baseStart + hunk.baseCount
       }
 
       if (centerDecorationsRef.current) {
