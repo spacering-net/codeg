@@ -913,30 +913,35 @@ async fn put_notice<C: ConnectionTrait>(
     .await
 }
 
-/// Whoever started `conversation_id`, which is at work, hears of its wait in
-/// `body`: once of what began at `since`. They are told not to look after it,
-/// and would know by nothing else. Returns whom to wake.
+/// Whoever started `conversation_id`, which is at work, hears that it waits for
+/// its usage limit, `how_long`: once in a run, however often the wait is written
+/// anew. They are told not to look after it, and would know by nothing else.
+/// Returns whom to wake.
 pub async fn tell_it_waits<C: ConnectionTrait>(
     conn: &C,
     conversation_id: i32,
-    since: DateTime<Utc>,
-    body: String,
+    how_long: &str,
 ) -> Result<Option<i32>, DbError> {
+    const WAITS: &str = "It has reached its usage limit";
     let own = session(conn, conversation_id).await?;
     let Some(parent) = own.and_then(|own| own.parent_id) else {
+        return Ok(None);
+    };
+    let Some(run) = open_run_of(conn, conversation_id).await? else {
         return Ok(None);
     };
     let told = message::Entity::find()
         .filter(message::Column::ToId.eq(parent))
         .filter(message::Column::AboutId.eq(conversation_id))
         .filter(message::Column::Kind.eq(MessageKind::Notice))
-        .filter(message::Column::CreatedAt.gte(since))
+        .filter(message::Column::Body.starts_with(WAITS))
+        .filter(message::Column::CreatedAt.gte(run.created_at))
         .count(conn)
         .await?;
-    let at_work = open_run_of(conn, conversation_id).await?.is_some();
-    if told > 0 || !at_work || !is_there(conn, parent).await? {
+    if told > 0 || !is_there(conn, parent).await? {
         return Ok(None);
     }
+    let body = format!("{WAITS}, which resets in {how_long}. It goes on by itself then.");
     put_notice(conn, parent, Some(conversation_id), body).await?;
     Ok(Some(parent))
 }
@@ -976,6 +981,43 @@ pub async fn last_message<C: ConnectionTrait>(
         .order_by_desc(message::Column::Id)
         .one(conn)
         .await?)
+}
+
+/// What the sessions of the tree of `root_id` wrote last to each one outside it
+/// since `since`, where that hasn't written back. Nothing that went nowhere, or
+/// that was written before its sender was stopped.
+pub async fn unanswered<C: ConnectionTrait>(
+    conn: &C,
+    root_id: i32,
+    since: DateTime<Utc>,
+) -> Result<Vec<MessageRow>, DbError> {
+    let members = members(conn, root_id).await?;
+    let mut epochs: HashMap<i32, i32> =
+        members.iter().map(|row| (row.conversation_id, row.stop_epoch)).collect();
+    epochs.entry(root_id).or_default();
+    let rows = message::Entity::find()
+        .filter(message::Column::FromId.is_in(epochs.keys().copied()))
+        .filter(message::Column::RootId.ne(root_id))
+        .filter(message::Column::Kind.eq(MessageKind::Message))
+        .filter(message::Column::State.ne(MessageState::Dropped))
+        .filter(message::Column::CreatedAt.gte(since))
+        .order_by_desc(message::Column::Id)
+        .all(conn)
+        .await?;
+    let mut asked: Vec<MessageRow> = Vec::new();
+    for row in rows {
+        let Some(from) = row.from_id.filter(|from| epochs[from] == row.from_epoch) else {
+            continue;
+        };
+        if asked.iter().any(|later| (later.from_id, later.to_id) == (row.from_id, row.to_id)) {
+            continue;
+        }
+        let back = last_message(conn, row.to_id, from).await?;
+        if back.is_none_or(|back| back.id < row.id) {
+            asked.push(row);
+        }
+    }
+    Ok(asked)
 }
 
 #[derive(Debug)]

@@ -19,6 +19,7 @@ use codeg_lib::acp::collab::sessions::Look;
 use codeg_lib::acp::collab::testing::{self, Standing};
 use codeg_lib::acp::collab::{Collab, LiveStarts, Me, Timing};
 use codeg_lib::acp::computer_tools::NoComputerDesktop;
+use codeg_lib::acp::connection::AgentAvailabilityLookup;
 use codeg_lib::acp::delegation::assistants::{AssistantLookup, DelegatableAssistant};
 use codeg_lib::acp::delegation::listener::{
     DelegationListener, GivenTools, ParentSessionLookup, TokenEntry, TokenRegistry,
@@ -147,7 +148,6 @@ impl Reviewer {
             id: 12,
             uid: "u-12".into(),
             name: "Reviewer".into(),
-            persona: "Reviews diffs".into(),
             agent_type: AgentType::Codex,
             agent_instance: None,
             agent_options: Default::default(),
@@ -168,6 +168,13 @@ impl AssistantLookup for Reviewer {
     }
     async fn roster(&self) -> Vec<DelegatableAssistant> {
         vec![Self::get()]
+    }
+}
+
+#[async_trait]
+impl AgentAvailabilityLookup for Reviewer {
+    async fn disabled_agent_wire_slugs(&self) -> Vec<String> {
+        vec!["grok".into()]
     }
 }
 
@@ -194,6 +201,7 @@ impl Host {
                 },
                 data_dir: dir,
                 assistants: Arc::new(Reviewer),
+                availability: Arc::new(Reviewer),
             };
             Collab::new(
                 db.conn.clone(),
@@ -246,7 +254,6 @@ impl Host {
         host.give("tok", parent).await;
         let listener = DelegationListener::new(
             host.collab.clone(),
-            Arc::new(Reviewer),
             host.tokens.clone(),
             host.conversations.clone(),
             Arc::new(Unused),
@@ -289,7 +296,6 @@ impl Host {
             features: CompanionFeatures::parse(Some("delegation,feedback,ask")),
             custom_agents: Vec::new(),
             disabled_agents: Vec::new(),
-            agent_instances: Vec::new(),
             result_schema: Default::default(),
         }
     }
@@ -341,9 +347,9 @@ fn message(said: &Value) -> &str {
     said["message"].as_str().expect("a message")
 }
 
-/// `tools/list` offers the user's assistant, a call that names it makes a
-/// conversation of its own that runs as it, and the agent that started it finds
-/// it by its number, writes to it and stops it.
+/// A call that names nobody there is hears of the user's assistant, one that
+/// names it makes a conversation of its own that runs as it, and the agent that
+/// started it finds it by its number, writes to it and stops it.
 #[tokio::test]
 async fn an_agent_is_started_as_an_assistant_told_listed_and_stopped() {
     let host = Host::new().await;
@@ -357,22 +363,20 @@ async fn an_agent_is_started_as_an_assistant_told_listed_and_stopped() {
     let tools = listed.result.unwrap()["tools"].clone();
     let start = &tools[0];
     assert_eq!(start["name"], "start_agent");
-    assert_eq!(
-        start["inputSchema"]["required"],
-        json!(["title", "task"])
-    );
-    let bot = start["inputSchema"]["properties"]["bot"]["description"].as_str();
-    assert!(
-        bot.unwrap()
-            .contains("u-12: Reviewer [Codex CLI] — Reviews diffs"),
-        "{bot:?}"
-    );
+    assert!(!start.to_string().contains("Reviewer"), "{start}");
+    let brief = |agent: &str| {
+        json!({
+            "title": "Review the diff", "agent_type": agent, "task": "Look for mistakes."
+        })
+    };
+    let unknown = call(&companion, "start_agent", brief("Reviewer")).await;
+    assert_eq!(unknown["isError"], true);
+    let refused = text(&unknown);
+    assert!(refused.starts_with("There is no agent `Reviewer`. There are: claude_code,"));
+    assert!(!refused.contains("grok"), "{refused}");
+    assert!(refused.ends_with(" The user's assistants: bot:u-12 (Reviewer)."), "{refused}");
 
-    // The host also passed an agent, which the assistant goes before.
-    let brief = json!({
-        "title": "Review the diff", "bot": "u-12", "agent_type": "claude_code",
-        "task": "Look for mistakes."
-    });
+    let brief = brief("bot:u-12");
     let began = said(call(&companion, "start_agent", brief).await);
     assert!(message(&began).starts_with("Starting. "), "{began}");
     let child = conversation::Entity::find()

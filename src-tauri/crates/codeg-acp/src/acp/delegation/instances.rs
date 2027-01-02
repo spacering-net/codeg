@@ -21,7 +21,7 @@ use sea_orm::{
 
 use crate::acp::manager::launch_dir_matches;
 use crate::agents::history_group::lexical_normal;
-use crate::db::entities::{agent_instance, conversation, folder};
+use crate::db::entities::{conversation, folder};
 use crate::db::error::DbError;
 use crate::db::service::{agent_instance_service, conversation_source_service};
 use crate::db::AppDatabase;
@@ -29,29 +29,6 @@ use crate::models::agent::AgentType;
 use crate::models::AgentPick;
 use crate::sources::picker::{self, PickFor, PickRequest};
 use crate::sources::start;
-
-/// The interface's provider presets (`src/lib/provider-presets.ts`) that are
-/// paid by use.
-const METERED_PRESETS: &[&str] = &[
-    "anthropic",
-    "openai",
-    "gemini",
-    "xai",
-    "mistral",
-    "deepseek",
-    "moonshot-cn",
-    "moonshot",
-    "bailian",
-    "qwen",
-    "volcengine-ark",
-    "xiaomi-mimo",
-    "openrouter",
-    "siliconflow-cn",
-    "siliconflow",
-    "groq",
-    "together",
-    "fireworks",
-];
 
 /// The source a new child of the conversation `parent_id` starts on: the one
 /// fixed for it, else by the rules of its kind, which can follow a parent of
@@ -155,7 +132,8 @@ pub async fn naming_refusal(
     instance: &AgentInstanceId,
 ) -> Option<String> {
     let row = agent_instance_service::get_row(&db.conn, instance).await;
-    if !instance.is_default() && matches!(row, Ok(None)) {
+    let gone = row.is_ok_and(|row| row.is_none_or(|row| row.removed_at.is_some()));
+    if gone && !instance.is_default() {
         let kind = instance.kind();
         let mut known = vec![kind.as_wire().into_owned()];
         known.extend(nameable_sources(&db.conn, kind).await);
@@ -474,11 +452,11 @@ mod tests {
         by_hand_only(&db.conn, "codex@mine").await;
         let gone = id("codex@gone");
         agent_instance_service::tombstone(&db.conn, &gone).await.unwrap();
-        let refused = naming_refusal(&db, dir.path(), &id("codex@nope")).await;
-        assert_eq!(
-            refused.as_deref(),
-            Some("There is no `codex@nope`. There are: codex, codex@work.")
-        );
+        for named in ["codex@nope", "codex@gone"] {
+            let refused = naming_refusal(&db, dir.path(), &id(named)).await;
+            let there_are = format!("There is no `{named}`. There are: codex, codex@work.");
+            assert_eq!(refused, Some(there_are));
+        }
     }
 
     /// The user keeps such a source for themselves, whoever names it, unless

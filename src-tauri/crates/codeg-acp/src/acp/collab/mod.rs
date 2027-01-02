@@ -656,11 +656,7 @@ impl Collab {
         let Some(until) = until.filter(|_| stop.state == StopState::Waiting) else {
             return;
         };
-        let body = format!(
-            "It has reached its usage limit, which resets in {}. It goes on by itself then.",
-            how_long(now, until)
-        );
-        match svc::tell_it_waits(self.db(), id, stop.created_at, body).await {
+        match svc::tell_it_waits(self.db(), id, &how_long(now, until)).await {
             Ok(Some(parent)) => self.wake(parent),
             Ok(None) => {}
             Err(error) => log("nobody was told that the agent waits", id, &error),
@@ -866,14 +862,52 @@ impl Collab {
     }
 
     /// Whether the work of `conversation_id` isn't over yet, for whoever settles
-    /// it (a task, an automation): something is left in its tree. Never so for
-    /// an agent another one started, whose run waits for its own only.
+    /// it (a task, an automation): something is left in its tree, or it may still
+    /// hear back from a session outside. Never so for an agent another one
+    /// started, whose run waits for its own only.
     #[codeg_macros::boxed_async]
     pub async fn holds_open(&self, conversation_id: i32) -> bool {
         match svc::session(self.db(), conversation_id).await {
             Ok(Some(own)) if own.parent_id.is_some() => false,
-            _ => !self.is_through(conversation_id).await,
+            _ => {
+                !self.is_through(conversation_id).await
+                    || self.may_hear_back(conversation_id).await
+            }
         }
+    }
+
+    /// Whether a session outside the tree of `conversation_id`, its root, still
+    /// has to do with what one of it wrote there: that was told that an answer
+    /// wakes it, and ended its turn on that. Not for ever: the turn that took the
+    /// message in can be somebody else's, and last hours.
+    async fn may_hear_back(&self, conversation_id: i32) -> bool {
+        let within = chrono::Duration::from_std(ANSWER_WITHIN).unwrap_or(LONG_WAIT);
+        let since = Utc::now() - within;
+        let asked = match svc::unanswered(self.db(), conversation_id, since).await {
+            Ok(asked) => asked,
+            Err(error) => {
+                log("whether an answer may come is not known", conversation_id, &error);
+                return false;
+            }
+        };
+        if asked.is_empty() {
+            return false;
+        }
+        let turns: HashMap<i32, _> = self.sessions().in_a_turn().await.into_iter().collect();
+        asked.iter().any(|row| {
+            let Some(there) = row.settled_at else {
+                return true;
+            };
+            let Some(began) = turns.get(&row.to_id) else {
+                return false;
+            };
+            if row.channel == Some(Channel::Turn) {
+                let state = self.state();
+                let begun = state.begun.get(&row.to_id);
+                return begun.is_some_and(|begun| Some(&begun.delivery_id) == row.delivery_id.as_ref());
+            }
+            began.is_none_or(|began| began <= there)
+        })
     }
 
     /// Whether the user stopped `conversation_id` and hasn't written to it since.

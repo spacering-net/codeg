@@ -379,7 +379,8 @@ async fn work_that_waits_for_a_limit_is_not_over() {
     assert_eq!(next.count(ui), 0, "nothing was sent to it again");
 }
 
-/// It was told not to look after them: of a wait for hours it hears, once.
+/// It was told not to look after them: of a wait for hours it hears, once,
+/// though the stop is written anew (a source that couldn't be switched to).
 #[tokio::test]
 async fn whoever_started_an_agent_hears_that_its_limit_resets_only_in_hours() {
     use crate::db::entities::conversation_stop::StopState;
@@ -387,7 +388,7 @@ async fn whoever_started_an_agent_hears_that_its_limit_resets_only_in_hours() {
 
     let rig = Rig::new().await;
     let [soon, late] = [rig.start(rig.root, "soon").await, rig.start(rig.root, "late").await];
-    for (id, minutes) in [(soon, 5), (late, 185)] {
+    for (id, minutes) in [(soon, 5), (late, 185), (late, 190)] {
         let until = chrono::Utc::now() + chrono::Duration::minutes(minutes);
         let stop = conversation_stop_service::NewStop {
             conversation_id: id,
@@ -403,9 +404,9 @@ async fn whoever_started_an_agent_hears_that_its_limit_resets_only_in_hours() {
             unattended: true,
         };
         conversation_stop_service::put(&rig.db.conn, stop).await.unwrap();
-    }
-    for _ in 0..3 {
-        rig.collab.look_around().await;
+        for _ in 0..2 {
+            rig.collab.look_around().await;
+        }
     }
     let told = rig.got(rig.root, 1).await;
     assert!(!told.asks);
@@ -920,7 +921,7 @@ async fn one_runtime_opens_the_agents_and_a_stop_in_the_other_reaches_them() {
         (START, json!({ "title": "b", "agent_type": "codex", "task": "do it" })),
     ] {
         let refused = other.call(rig.root, tool, args).await;
-        assert!(refused.is_error && refused.text.contains("another Codeg"), "{tool}");
+        assert!(refused.is_error && refused.text.starts_with("Another Codeg"), "{tool}");
     }
     assert!(!other.call(rig.root, LIST, json!({})).await.is_error);
     assert!(other.stage.inner().did.is_empty());
@@ -1173,6 +1174,77 @@ async fn a_message_gets_to_another_session_and_its_answer_back() {
     rig.stage.ends(other, "to the user").await;
     rig.collab.user_stops(other).await;
     refused(other, "Not delivered: the user stopped it.").await;
+}
+
+/// Told that an answer wakes it, it ends its turn on that: whoever settles its
+/// work waits as long as the other is at it. To the user it is done.
+#[tokio::test]
+async fn one_that_asked_a_session_elsewhere_is_held_open_for_the_answer() {
+    use crate::db::test_helpers::seed_conversation;
+    use crate::models::agent::AgentType;
+
+    let rig = Rig::new().await;
+    let other = seed_conversation(&rig.db, rig.folder, AgentType::ClaudeCode).await;
+    rig.stage.opens(other);
+    let held = || rig.collab.holds_open(rig.root);
+    // It begins a turn there, then gets into the one that runs.
+    for (n, takes) in [(1, Takes::Nothing), (2, Takes::Steer)] {
+        rig.stage.takes(other, takes);
+        if takes == Takes::Steer {
+            rig.stage.user_begins(other).await;
+        }
+        rig.stage.user_begins(rig.root).await;
+        rig.tells(rig.root, other, "Which port?").await;
+        rig.got(other, 2 * n - 1).await;
+        rig.stage.ends(rig.root, "I asked.").await;
+        assert!(held().await && rig.collab.is_through(rig.root).await, "{n}");
+        rig.tells(other, rig.root, "8080.").await;
+        rig.got(rig.root, n).await;
+        rig.stage.ends(rig.root, "It is 8080.").await;
+        rig.calm().await;
+        assert!(!held().await, "{n}");
+
+        rig.tells(rig.root, other, "And the host?").await;
+        assert!(held().await, "{n}");
+        // Nothing comes back once its turn is over.
+        rig.stage.ends(other, "to the user").await;
+        rig.got(other, 2 * n).await;
+        if takes == Takes::Nothing {
+            // It had waited for that end, and began a turn of its own.
+            rig.stage.ends(other, "to the user").await;
+        }
+        rig.calm().await;
+        assert!(!held().await, "{n}");
+    }
+}
+
+/// An agent is opened again for the answer to what it asked, as long as there is
+/// somebody to report to: a run that is over doesn't begin anew.
+#[tokio::test]
+async fn an_answer_to_an_agent_comes_too_late_once_its_tree_is_over_and_closed() {
+    use crate::db::test_helpers::seed_conversation;
+    use crate::models::agent::AgentType;
+
+    let rig = Rig::new().await;
+    let other = seed_conversation(&rig.db, rig.folder, AgentType::ClaudeCode).await;
+    rig.stage.opens(other);
+    let ui = rig.start(rig.root, "ui").await;
+    rig.tells(ui, other, "Which port?").await;
+    rig.got(other, 1).await;
+    rig.stage.ends(ui, "I asked.").await;
+    rig.root_reads_all().await;
+    rig.calm().await;
+    assert!(rig.collab.is_through(rig.root).await);
+    assert!(rig.collab.holds_open(rig.root).await, "one of it may hear back");
+
+    for id in [ui, rig.root] {
+        rig.stage.go(id);
+    }
+    let args = json!({ "session_id": ui, "message": "8080." });
+    let late = rig.call(other, TELL, args).await;
+    assert!(late.is_error && late.text.contains("it is not open."), "{}", late.text);
+    rig.calm().await;
+    assert_eq!((rig.count(ui), rig.stage.is_open(ui)), (1, false));
 }
 
 #[tokio::test]
