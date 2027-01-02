@@ -49,7 +49,9 @@ use crate::acp::agent_session::AgentSession;
 use tokio::sync::{mpsc, oneshot, RwLock};
 use tokio_util::sync::CancellationToken;
 
-use crate::acp::agent_mentions::{append_agent_routes, append_assistant_routes, delivery_of};
+use crate::acp::agent_mentions::{
+    append_agent_routes, append_assistant_routes, delivery_of, routes_for,
+};
 use crate::acp::cursor_ext::{CursorAskQuestionRequest, CursorCreatePlanRequest};
 use crate::acp::error::AcpError;
 use crate::acp::feedback::NativeSteering;
@@ -4629,7 +4631,7 @@ async fn run_conversation_loop(
                                     // running now is the next, which the
                                     // sender never meant — the idle arm's
                                     // answer, and the caller reroutes it.
-                                    let native_steering = {
+                                    let (native_steering, delegation_enabled) = {
                                         let s = state.read().await;
                                         let wrong_turn = s.turns_completed != admitted_turns_completed
                                             || expect_turns_completed
@@ -4641,8 +4643,12 @@ async fn run_conversation_loop(
                                             let _ = reply.send(Err(AcpError::NoActiveTurn));
                                             continue;
                                         }
-                                        s.native_steering
+                                        (s.native_steering, s.delegation_enabled)
                                     };
+                                    // Who it mentions, as with a prompt.
+                                    let mut frames = routes_for(&blocks, delegation_enabled);
+                                    frames.extend(extension_frames);
+                                    let extension_frames = frames;
                                     // Sent as the loop's dispatch
                                     // (`dispatch::steer`): protocol round-trip
                                     // only, the manager records the note.

@@ -167,7 +167,6 @@ pub fn default_chat_channel_manager() -> ChatChannelManager {
 /// What [`build_collab_stack`] makes.
 pub struct CollabStack {
     pub collab: Collab,
-    pub assistants: Arc<dyn AssistantLookup>,
     pub tokens: Arc<TokenRegistry>,
     pub socket_path: PathBuf,
     pub feedback: crate::acp::feedback::FeedbackRuntimeConfig,
@@ -208,7 +207,8 @@ pub fn build_collab_stack(
     let starts = Arc::new(collab::LiveStarts {
         db: db(),
         data_dir: data_dir.clone(),
-        assistants: assistants.clone(),
+        assistants,
+        availability: agent_availability.clone(),
     });
     let engine = collab::live::install(connection_manager, db(), data_dir, emitter, starts);
     let tokens = Arc::new(TokenRegistry::default());
@@ -247,7 +247,6 @@ pub fn build_collab_stack(
 
     CollabStack {
         collab: engine,
-        assistants,
         tokens,
         socket_path,
         feedback,

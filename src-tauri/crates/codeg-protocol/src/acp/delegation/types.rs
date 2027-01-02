@@ -4,15 +4,17 @@
 //! DB ids are `i32` to match the actual `conversation.id` / `conversation.parent_id`
 //! column types.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
 use crate::agent::AgentInstanceId;
 
-/// Follows a source (`kind@slug`) handed to codeg-mcp in `--agent-instances`
-/// that is paid by use, which its tool then says.
-pub const METERED_TARGET: &str = "=metered";
+/// What `agent_type` has ahead of an assistant's uid, and of the id an old link
+/// names one by.
+pub const BOT_TARGET: &str = "bot:";
+pub const ASSISTANT_TARGET: &str = "assistant:";
 
 /// Per-agent defaults applied to an agent that `start_agent` starts. Mirrors the
 /// two knobs `ConnectionManager::spawn_agent` already accepts:
@@ -113,42 +115,39 @@ pub enum DelegationTarget {
     /// `agent_type` value from before instances) or `kind@slug` (an added
     /// one).
     Agent(AgentInstanceId),
-    /// One of the owner's assistants, by uid (`bot`). Wins over everything
-    /// else the call carries: the assistant decides which agent runs.
+    /// One of the owner's assistants, by uid (`bot:<uid>`): it decides which
+    /// agent runs.
     Bot(String),
-    /// An old link's assistant (`assistant_id`): the collaboration settings'
-    /// assistant, now the owner's assistant converted from it. Wins over any
-    /// `agent_type`.
+    /// An old link's assistant (`assistant:<id>`): the collaboration settings'
+    /// assistant, now the owner's assistant converted from it.
     Assistant(i32),
 }
 
 /// Why a call's arguments name no usable target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DelegationTargetError {
-    /// `bot` is present but not a uid. Carries the raw value.
+    /// What should be an assistant's uid is none. Carries the raw value.
     InvalidBot(String),
-    /// `assistant_id` is present but not a positive 32-bit integer (or a
-    /// string of digits). Carries the raw value, for the refusal message.
+    /// What should be an old link's assistant is no positive 32-bit integer.
+    /// Carries the raw value.
     InvalidAssistantId(String),
-    /// No `bot` or `assistant_id`, and `agent_type` is not an agent instance
-    /// id (`kind` or `kind@slug`): an unknown kind or a malformed slug.
+    /// `agent_type` is not an agent instance id (`kind` or `kind@slug`): an
+    /// unknown kind or a malformed slug.
     InvalidAgentType(String),
-    /// Neither field is present.
+    /// Nobody is named.
     Missing,
 }
 
-/// Read the target out of `start_agent` arguments. THE one parser: the app uses
-/// it to start the agent, and the companion to tell an assistant call from an
-/// agent one — so the two can never disagree about which kind a call is.
+/// Read the target out of `start_agent` arguments.
 ///
-/// `bot` first, then `assistant_id`, then `agent_type`. Either of the first
-/// two decides, valid or not, unless it is null or blank (some models fill in
-/// every field of a call, `""` in those they have nothing for): falling through
-/// would quietly run a call meant for an assistant on a bare agent. `assistant_id`
-/// may be an integer or a string of digits (some hosts stringify every
-/// argument). `agent_type` names an agent instance: `kind` for the kind's
-/// default (so every value from before instances still parses as what it
-/// meant) or `kind@slug` for an added one, `custom:<id>` kinds included.
+/// `agent_type` says it all: `kind` for the kind's default instance (so every
+/// value from before instances still parses as what it meant), `kind@slug` for
+/// an added one, `custom:<id>` kinds included, `bot:<uid>` for an assistant.
+/// An agent whose session began when `bot` and `assistant_id` were arguments
+/// of their own may still give those, which come first, valid or not, unless
+/// they are null or blank (some models fill in every field of a call, `""` in
+/// those they have nothing for): falling through would quietly run a call
+/// meant for an assistant on a bare agent.
 pub fn delegation_target_from_args(
     args: &serde_json::Value,
 ) -> Result<DelegationTarget, DelegationTargetError> {
@@ -175,16 +174,54 @@ pub fn delegation_target_from_args(
     }
     match given("agent_type") {
         None => Err(DelegationTargetError::Missing),
-        Some(serde_json::Value::String(raw)) => raw
-            .parse::<AgentInstanceId>()
-            .map(DelegationTarget::Agent)
-            .map_err(|_| DelegationTargetError::InvalidAgentType(raw.clone())),
+        Some(serde_json::Value::String(raw)) => target_named(raw.trim()),
         Some(other) => Err(DelegationTargetError::InvalidAgentType(other.to_string())),
     }
 }
 
-/// An assistant's uid as codeg writes one (`[0-9a-z]`, at most 64): what a
-/// `bot` argument may be.
+fn target_named(raw: &str) -> Result<DelegationTarget, DelegationTargetError> {
+    if let Some(uid) = raw.strip_prefix(BOT_TARGET) {
+        return match bot_uid_ok(uid) {
+            true => Ok(DelegationTarget::Bot(uid.to_owned())),
+            false => Err(DelegationTargetError::InvalidBot(raw.to_owned())),
+        };
+    }
+    if let Some(id) = raw.strip_prefix(ASSISTANT_TARGET) {
+        return assistant_id_from_value(&id.into()).map(DelegationTarget::Assistant);
+    }
+    raw.parse::<AgentInstanceId>()
+        .map(DelegationTarget::Agent)
+        .map_err(|_| DelegationTargetError::InvalidAgentType(raw.to_owned()))
+}
+
+/// `args` with the link of a mention in `agent_type` taken apart, which is given
+/// whole where nothing said what it stands for: whom it names, and the settings
+/// picked there unless `options` has some.
+pub fn without_link(args: &serde_json::Value) -> Cow<'_, serde_json::Value> {
+    linked(args).map_or(Cow::Borrowed(args), Cow::Owned)
+}
+
+fn linked(args: &serde_json::Value) -> Option<serde_json::Value> {
+    let (_, link) = args.get("agent_type")?.as_str()?.split_once("codeg://")?;
+    let link = link.trim().trim_end_matches(')');
+    let (link, picked) = link.split_once('?').unwrap_or((link, ""));
+    let (what, name) = link.split_once('/')?;
+    let named = match what {
+        "agent" => name.to_owned(),
+        "bot" => format!("{BOT_TARGET}{name}"),
+        "assistant" => format!("{ASSISTANT_TARGET}{name}"),
+        _ => return None,
+    };
+    let mut args = args.clone();
+    let given = args.get("options").and_then(serde_json::Value::as_str);
+    if !picked.is_empty() && given.is_none_or(|options| options.trim().is_empty()) {
+        args["options"] = picked.into();
+    }
+    args["agent_type"] = named.into();
+    Some(args)
+}
+
+/// An assistant's uid as codeg writes one (`[0-9a-z]`, at most 64).
 fn bot_uid_ok(uid: &str) -> bool {
     !uid.is_empty()
         && uid.len() <= 64
@@ -285,6 +322,46 @@ mod target_tests {
                 delegation_target_from_args(&json!({"bot": blank, "agent_type": blank})),
                 Err(DelegationTargetError::Missing)
             );
+        }
+    }
+
+    #[test]
+    fn the_agent_type_names_an_assistant_too() {
+        let named = |raw: &str| delegation_target_from_args(&json!({ "agent_type": raw }));
+        assert_eq!(named("bot:9f2c"), Ok(DelegationTarget::Bot("9f2c".into())));
+        assert_eq!(named("assistant:7"), Ok(DelegationTarget::Assistant(7)));
+        for bad in ["bot:", "bot:No Uid", "bot"] {
+            assert!(named(bad).is_err(), "{bad}");
+        }
+        assert!(named("assistant:x").is_err());
+    }
+
+    #[test]
+    fn the_link_of_a_mention_stands_for_what_it_links() {
+        for (given, plain) in [
+            (
+                json!({ "agent_type": "codeg://agent/codex?model=a%2Fb&effort=high", "task": "x" }),
+                json!({ "agent_type": "codex", "options": "model=a%2Fb&effort=high", "task": "x" }),
+            ),
+            (
+                json!({ "agent_type": "[@Codex](codeg://agent/codex?model=a)", "options": "model=b" }),
+                json!({ "agent_type": "codex", "options": "model=b" }),
+            ),
+            (json!({ "agent_type": "codeg://bot/9f2c" }), json!({ "agent_type": "bot:9f2c" })),
+            (
+                json!({ "agent_type": "codeg://assistant/7" }),
+                json!({ "agent_type": "assistant:7" }),
+            ),
+        ] {
+            assert_eq!(*without_link(&given), plain);
+        }
+        for plain in [
+            json!({ "agent_type": "codex" }),
+            json!({ "agent_type": "codeg://session/7" }),
+            json!({ "task": "see codeg://agent/codex" }),
+            json!(null),
+        ] {
+            assert!(matches!(without_link(&plain), Cow::Borrowed(_)), "{plain}");
         }
     }
 

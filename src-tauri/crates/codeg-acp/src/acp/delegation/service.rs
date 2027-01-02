@@ -261,7 +261,6 @@ pub fn current() -> Option<Arc<DelegationService>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::acp::delegation::assistants::{AssistantLookup, DelegatableAssistant};
     use crate::acp::delegation::listener::{ParentSessionLookup, TokenRegistry};
     use async_trait::async_trait;
 
@@ -269,19 +268,6 @@ mod tests {
     /// ping arm answers before any of them is consulted, which is the point of
     /// these tests — so every method is unreachable in practice.
     struct Stub;
-
-    #[async_trait]
-    impl AssistantLookup for Stub {
-        async fn by_uid(&self, _uid: &str) -> Option<DelegatableAssistant> {
-            None
-        }
-        async fn by_legacy_id(&self, _legacy_id: i32) -> Option<DelegatableAssistant> {
-            None
-        }
-        async fn roster(&self) -> Vec<DelegatableAssistant> {
-            Vec::new()
-        }
-    }
 
     #[async_trait]
     impl ParentSessionLookup for Stub {
@@ -510,7 +496,6 @@ mod tests {
         let db = crate::db::test_helpers::fresh_in_memory_db().await;
         let listener = DelegationListener::new(
             crate::acp::collab::testing::idle(&db.conn),
-            Arc::new(Stub),
             Arc::new(TokenRegistry::default()),
             Arc::new(Stub),
             Arc::new(Stub),

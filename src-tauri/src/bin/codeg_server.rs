@@ -411,7 +411,6 @@ async fn async_main(
     codeg_lib::personal_agent::host::pin_data_dir(data_dir.clone());
     let codeg_lib::app_state::CollabStack {
         collab,
-        assistants,
         tokens: delegation_tokens,
         socket_path: delegation_socket_path,
         feedback: feedback_config,
@@ -638,7 +637,6 @@ async fn async_main(
     {
         let listener = codeg_lib::acp::delegation::listener::DelegationListener::new(
             collab,
-            assistants,
             delegation_tokens,
             Arc::new(codeg_lib::acp::manager::ConnectionManagerParentLookup {
                 manager: Arc::new(state.connection_manager.clone_ref()),

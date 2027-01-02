@@ -1425,7 +1425,6 @@ mod tauri_app {
                     crate::personal_agent::host::pin_data_dir(effective_data_dir.clone());
                     let crate::app_state::CollabStack {
                         collab,
-                        assistants,
                         tokens,
                         socket_path,
                         feedback: feedback_config,
@@ -1525,7 +1524,6 @@ mod tauri_app {
 
                     let listener = crate::acp::delegation::listener::DelegationListener::new(
                         collab,
-                        assistants,
                         tokens,
                         std::sync::Arc::new(
                             crate::acp::manager::ConnectionManagerParentLookup {

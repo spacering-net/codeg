@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use codeg_protocol::agent::AgentInstanceId;
 use sea_orm::sea_query::Expr;
 use sea_orm::{
@@ -21,7 +21,6 @@ use serde::{Deserialize, Serialize};
 use super::{conversation_service, conversation_stop_service};
 use crate::acp::delegation::link::AssistantLink;
 use crate::db::begin_write;
-use crate::db::entities::automation_run::{self, AutomationRunStatus};
 use crate::db::entities::collab_message::{
     self as message, Channel, Dropped, MessageKind, MessageState,
 };
@@ -29,7 +28,6 @@ use crate::db::entities::collab_run::{self as run, RunState};
 use crate::db::entities::collab_session as session;
 use crate::db::entities::conversation::{self, ConversationKind};
 use crate::db::entities::pending_question::{self, QuestionState};
-use crate::db::entities::work_task;
 use crate::db::error::DbError;
 use crate::models::agent::AgentType;
 
@@ -173,46 +171,22 @@ async fn ensure_session<C: ConnectionTrait>(
     Ok(row.insert(conn).await?)
 }
 
-/// Those of `ids` that are the user's own to talk in: not deleted, no agent's,
-/// and none that Codeg runs itself, for a task, an automation, an assistant or
-/// the command line.
-pub async fn users_own<C: ConnectionTrait>(
+/// Those of `ids` that take messages from anybody: what somebody talks in or
+/// Codeg runs by itself. No agent's, which is reached through its tree, nor the
+/// one a personal assistant talks in, whose messages its engine brings.
+pub async fn open_to_all<C: ConnectionTrait>(
     conn: &C,
     ids: &[i32],
 ) -> Result<Vec<conversation::Model>, DbError> {
-    let mut rows = conversation::Entity::find()
+    Ok(conversation::Entity::find()
         .filter(conversation::Column::Id.is_in(ids.iter().copied()))
         .filter(conversation::Column::DeletedAt.is_null())
-        .filter(conversation::Column::Source.is_null())
         .filter(
             conversation::Column::Kind
                 .is_in([ConversationKind::Regular, ConversationKind::Chat]),
         )
         .all(conn)
-        .await?;
-    if rows.is_empty() {
-        return Ok(rows);
-    }
-    let left: Vec<i32> = rows.iter().map(|row| row.id).collect();
-    let automated: Vec<Option<i32>> = automation_run::Entity::find()
-        .filter(automation_run::Column::ConversationId.is_in(left.iter().copied()))
-        .filter(automation_run::Column::Status.eq(AutomationRunStatus::Running))
-        .select_only()
-        .column(automation_run::Column::ConversationId)
-        .into_tuple()
-        .all(conn)
-        .await?;
-    let tasks: Vec<Option<i32>> = work_task::Entity::find()
-        .filter(work_task::Column::ConversationId.is_in(left))
-        .filter(work_task::Column::DeletedAt.is_null())
-        .select_only()
-        .column(work_task::Column::ConversationId)
-        .into_tuple()
-        .all(conn)
-        .await?;
-    let run: HashSet<i32> = automated.into_iter().chain(tasks).flatten().collect();
-    rows.retain(|row| !run.contains(&row.id));
-    Ok(rows)
+        .await?)
 }
 
 /// Every conversation of the tree of `root_id`, the root included, the oldest
@@ -937,6 +911,34 @@ async fn put_notice<C: ConnectionTrait>(
         },
     )
     .await
+}
+
+/// Whoever started `conversation_id`, which is at work, hears of its wait in
+/// `body`: once of what began at `since`. They are told not to look after it,
+/// and would know by nothing else. Returns whom to wake.
+pub async fn tell_it_waits<C: ConnectionTrait>(
+    conn: &C,
+    conversation_id: i32,
+    since: DateTime<Utc>,
+    body: String,
+) -> Result<Option<i32>, DbError> {
+    let own = session(conn, conversation_id).await?;
+    let Some(parent) = own.and_then(|own| own.parent_id) else {
+        return Ok(None);
+    };
+    let told = message::Entity::find()
+        .filter(message::Column::ToId.eq(parent))
+        .filter(message::Column::AboutId.eq(conversation_id))
+        .filter(message::Column::Kind.eq(MessageKind::Notice))
+        .filter(message::Column::CreatedAt.gte(since))
+        .count(conn)
+        .await?;
+    let at_work = open_run_of(conn, conversation_id).await?.is_some();
+    if told > 0 || !at_work || !is_there(conn, parent).await? {
+        return Ok(None);
+    }
+    put_notice(conn, parent, Some(conversation_id), body).await?;
+    Ok(Some(parent))
 }
 
 /// The sender of `row`, when it asked for something and is still to hear what

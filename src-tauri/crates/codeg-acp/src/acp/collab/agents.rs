@@ -7,14 +7,15 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use codeg_extension::hooks::{ConversationCreateKind, Origin};
 use codeg_protocol::acp::delegation::types::{
-    delegation_target_from_args, DelegationTarget, DelegationTargetError,
+    delegation_target_from_args, DelegationTarget, DelegationTargetError, BOT_TARGET,
 };
 use codeg_protocol::agent::PickReason;
 use serde_json::Value;
 
 use super::tools::{copy_name, Caller, Launch, Starts};
 use super::{log, options, worktree, CollabConfig};
-use crate::acp::connection::session_host;
+use crate::acp::connection::{session_host, AgentAvailabilityLookup};
+use crate::acp::custom_registry;
 use crate::acp::delegation::assistants::AssistantLookup;
 use crate::acp::delegation::instances::{folder_at, naming_refusal, source_of_child};
 use crate::acp::delegation::link::AssistantLink;
@@ -25,12 +26,14 @@ use codeg_core::commands::ext_workspace::{
 };
 use crate::db::service::{conversation_source_service, folder_service};
 use crate::db::AppDatabase;
+use crate::models::agent::BUILTIN_AGENT_TYPES;
 use crate::models::AgentPick;
 
 pub struct LiveStarts {
     pub db: AppDatabase,
     pub data_dir: PathBuf,
     pub assistants: Arc<dyn AssistantLookup>,
+    pub availability: Arc<dyn AgentAvailabilityLookup>,
 }
 
 impl LiveStarts {
@@ -46,10 +49,10 @@ impl LiveStarts {
                 return Err(self.no_assistant(&raw).await);
             }
             Err(DelegationTargetError::InvalidAgentType(raw)) => {
-                return Err(format!("There is no agent type `{raw}`."));
+                return Err(format!("There is no agent `{raw}`. {}", self.offered().await));
             }
             Err(DelegationTargetError::Missing) => {
-                return Err("`agent_type` is missing.".to_owned());
+                return Err(format!("`agent_type` is missing. {}", self.offered().await));
             }
         };
         let (asked, found) = match target {
@@ -72,13 +75,28 @@ impl LiveStarts {
     }
 
     async fn no_assistant(&self, asked: &str) -> String {
-        let all = self.assistants.roster().await;
-        if all.is_empty() {
-            return format!("There is no assistant `{asked}`.");
+        format!("There is no assistant `{asked}`. {}", self.offered().await)
+    }
+
+    /// Who can be started now, as a call names them: the tool's own list is from
+    /// the session's start, and has no assistants.
+    async fn offered(&self) -> String {
+        let disabled = self.availability.disabled_agent_wire_slugs().await;
+        let customs = custom_registry::all();
+        let kinds: Vec<String> = BUILTIN_AGENT_TYPES
+            .iter()
+            .chain(&customs)
+            .map(|kind| kind.as_wire().into_owned())
+            .filter(|kind| !disabled.contains(kind))
+            .collect();
+        let mut said = format!("There are: {}.", kinds.join(", "));
+        let assistants = self.assistants.roster().await;
+        if !assistants.is_empty() {
+            let names = assistants.iter().map(|a| format!("{BOT_TARGET}{} ({})", a.uid, a.name));
+            let names: Vec<String> = names.collect();
+            said.push_str(&format!(" The user's assistants: {}.", names.join(", ")));
         }
-        let names: Vec<String> =
-            all.iter().map(|a| format!("{} (`bot: {}`)", a.name, a.uid)).collect();
-        format!("There is no assistant `{asked}`. There are: {}.", names.join(", "))
+        said
     }
 
     /// The folder it works in, by the directory asked for, else the caller's.
@@ -213,5 +231,81 @@ impl Starts for LiveStarts {
         self.assistants
             .record_delegation(&uid, conversation_id, completed)
             .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::acp::delegation::assistants::DelegatableAssistant;
+    use crate::db::test_helpers::fresh_in_memory_db;
+    use crate::models::agent::AgentType;
+    use crate::models::personal_agent_bots::BotAvatar;
+
+    struct One;
+
+    #[async_trait]
+    impl AssistantLookup for One {
+        async fn by_uid(&self, uid: &str) -> Option<DelegatableAssistant> {
+            self.roster().await.into_iter().find(|a| a.uid == uid)
+        }
+
+        async fn by_legacy_id(&self, _: i32) -> Option<DelegatableAssistant> {
+            None
+        }
+
+        async fn roster(&self) -> Vec<DelegatableAssistant> {
+            vec![DelegatableAssistant {
+                id: 1,
+                uid: "9f2c".to_owned(),
+                name: "Reviewer".to_owned(),
+                agent_type: AgentType::Codex,
+                agent_instance: None,
+                agent_options: Default::default(),
+                instructions: String::new(),
+                avatar: BotAvatar::default_for("9f2c"),
+                legacy_id: None,
+            }]
+        }
+    }
+
+    #[async_trait]
+    impl AgentAvailabilityLookup for One {
+        async fn disabled_agent_wire_slugs(&self) -> Vec<String> {
+            vec!["codex".to_owned()]
+        }
+    }
+
+    /// Nothing said so ahead of time: the refusal is where an agent learns whom
+    /// it can name.
+    #[tokio::test]
+    async fn one_that_names_nobody_there_is_hears_who_there_is() {
+        let starts = LiveStarts {
+            db: fresh_in_memory_db().await,
+            data_dir: PathBuf::new(),
+            assistants: Arc::new(One),
+            availability: Arc::new(One),
+        };
+        let named = |args: Value| {
+            let starts = &starts;
+            async move { starts.named(&args).await }
+        };
+        let (pick, assistant) = named(json!({ "agent_type": "bot:9f2c" })).await.unwrap();
+        assert_eq!(pick.agent, AgentType::Codex);
+        assert_eq!(assistant.unwrap().name, "Reviewer");
+        for (args, why) in [
+            (json!({ "agent_type": "Reviewer" }), "There is no agent `Reviewer`."),
+            (json!({ "agent_type": "bot:gone" }), "There is no assistant `gone`."),
+            (json!({}), "`agent_type` is missing."),
+        ] {
+            let Err(refused) = named(args).await else {
+                panic!("{why}");
+            };
+            let there_are = format!("{why} There are: claude_code, open_code, ");
+            assert!(refused.starts_with(&there_are), "{refused}");
+            assert!(refused.ends_with(" The user's assistants: bot:9f2c (Reviewer)."), "{refused}");
+        }
     }
 }

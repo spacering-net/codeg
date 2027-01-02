@@ -34,12 +34,11 @@ use crate::acp::delegation::transport::{
     BrokerComputerAppsRequest, BrokerComputerCaptureRequest, BrokerComputerLaunchRequest,
     BrokerComputerSnapshotRequest,
     BrokerComputerVerifyRequest, BrokerComputerWindowsRequest, BrokerCommitFeedbackRequest,
-    BrokerFeedbackRequest, BrokerListAssistantsRequest, BrokerMessage,
+    BrokerFeedbackRequest, BrokerMessage,
     BrokerCreateAutomationRequest, BrokerCreateWorkTaskRequest, BrokerResponse,
     BrokerResultSchemaRequest, BrokerSessionRequest, BrokerSubmitResultRequest,
     BrokerTaskCompleteRequest, BrokerTaskProgressRequest,
 };
-use crate::acp::delegation::assistants::{AssistantLookup, AssistantRosterEntry};
 use crate::acp::feedback::{PendingFeedback, SessionFeedbackAccess};
 use crate::acp::question::SessionQuestionAccess;
 #[cfg(unix)]
@@ -156,8 +155,6 @@ pub struct TokenStats {
 pub struct DelegationListener {
     /// The agents that agents start.
     pub collab: Collab,
-    /// Who may be started as an assistant, for the companion's schema.
-    pub assistants: Arc<dyn AssistantLookup>,
     pub tokens: Arc<TokenRegistry>,
     pub parent_lookup: Arc<dyn ParentSessionLookup>,
     /// Pulls pending live-feedback notes for the `check_user_feedback` tool.
@@ -203,7 +200,6 @@ impl DelegationListener {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         collab: Collab,
-        assistants: Arc<dyn AssistantLookup>,
         tokens: Arc<TokenRegistry>,
         parent_lookup: Arc<dyn ParentSessionLookup>,
         feedback: Arc<dyn SessionFeedbackAccess>,
@@ -217,7 +213,6 @@ impl DelegationListener {
     ) -> Arc<Self> {
         Arc::new(Self {
             collab,
-            assistants,
             tokens,
             parent_lookup,
             feedback,
@@ -468,9 +463,6 @@ impl DelegationListener {
             // nothing more.
             BrokerMessage::Ping => BrokerResponse {
                 outcome: serde_json::json!({ "ok": true }),
-            },
-            BrokerMessage::ListAssistants(req) => BrokerResponse {
-                outcome: self.process_list_assistants(req).await,
             },
             // At once, or within the few seconds `tell_agent` gives a message
             // to arrive.
@@ -1294,29 +1286,6 @@ impl DelegationListener {
         };
         crate::acp::pa_bridge::call_tool(&entry.parent_connection_id, &req.tool, arguments).await
     }
-
-    /// The roster for the companion's schema. A bad token gets an error
-    /// payload rather than a dropped connection: the companion must always get
-    /// an answer from a listener that understands the message.
-    async fn process_list_assistants(&self, req: BrokerListAssistantsRequest) -> serde_json::Value {
-        if self.tokens.lookup(&req.token).await.is_none() {
-            return serde_json::json!({ "assistants": [], "error": "invalid token" });
-        }
-        let roster = crate::acp::delegation::assistants::roster_for_companion(
-            self.roster().await,
-            req.bots,
-        );
-        serde_json::json!({ "assistants": roster })
-    }
-
-    async fn roster(&self) -> Vec<AssistantRosterEntry> {
-        self.assistants
-            .roster()
-            .await
-            .iter()
-            .map(AssistantRosterEntry::from)
-            .collect()
-    }
 }
 
 /// Serialize an answer into a [`BrokerResponse`] as it is.
@@ -1953,7 +1922,6 @@ mod tests {
     /// and stand-ins for the rest. A test puts in what it is about.
     struct Parts {
         collab: Collab,
-        assistants: Arc<dyn AssistantLookup>,
         tokens: Arc<TokenRegistry>,
         parent_lookup: Arc<dyn ParentSessionLookup>,
         feedback: Arc<dyn SessionFeedbackAccess>,
@@ -1973,7 +1941,6 @@ mod tests {
         fn over(db: &AppDatabase, tokens: Arc<TokenRegistry>) -> Self {
             Self {
                 collab: testing::idle(&db.conn),
-                assistants: Arc::new(StubAssistants(Vec::new())),
                 tokens,
                 parent_lookup: Arc::new(StaticParentLookup(Some(1))),
                 feedback: Arc::new(StubFeedback::default()),
@@ -1989,7 +1956,6 @@ mod tests {
         fn listener(self) -> Arc<DelegationListener> {
             DelegationListener::new(
                 self.collab,
-                self.assistants,
                 self.tokens,
                 self.parent_lookup,
                 self.feedback,
@@ -3761,117 +3727,10 @@ mod tests {
         assert_eq!(act.outcome["error"], "computer_no_such_target");
         assert!(computer.calls.lock().await.is_empty());
     }
-    // ── Assistants ──────────────────────────────────────────────────────────
-
-    /// In-memory assistants: only those listed are usable, the way the
-    /// database lookup leaves deleted / hidden ones out.
-    struct StubAssistants(Vec<crate::acp::delegation::assistants::DelegatableAssistant>);
-
-    #[async_trait]
-    impl crate::acp::delegation::assistants::AssistantLookup for StubAssistants {
-        async fn by_uid(
-            &self,
-            uid: &str,
-        ) -> Option<crate::acp::delegation::assistants::DelegatableAssistant> {
-            self.0.iter().find(|a| a.uid == uid).cloned()
-        }
-        async fn by_legacy_id(
-            &self,
-            legacy_id: i32,
-        ) -> Option<crate::acp::delegation::assistants::DelegatableAssistant> {
-            self.0.iter().find(|a| a.legacy_id == Some(legacy_id)).cloned()
-        }
-        async fn roster(&self) -> Vec<crate::acp::delegation::assistants::DelegatableAssistant> {
-            self.0.clone()
-        }
-    }
-
-    /// Assistant row `id` (uid `u-<id>`), converted from the collaboration
-    /// settings' assistant `legacy_id` when given.
-    fn assistant_info(
-        id: i32,
-        name: &str,
-        legacy_id: Option<i32>,
-    ) -> crate::acp::delegation::assistants::DelegatableAssistant {
-        crate::acp::delegation::assistants::DelegatableAssistant {
-            id,
-            uid: format!("u-{id}"),
-            name: name.into(),
-            persona: format!("{name} description"),
-            agent_type: AgentType::Codex,
-            agent_instance: None,
-            agent_options: crate::acp::delegation::types::AgentDelegationDefaults {
-                mode_id: None,
-                config_values: [("model".to_string(), "gpt-5.5".to_string())].into(),
-            },
-            instructions: "Cite line numbers.".into(),
-            avatar: crate::models::personal_agent_bots::BotAvatar::default_for("u"),
-            legacy_id,
-        }
-    }
-
     #[tokio::test]
     async fn a_ping_is_answered_without_a_token() {
         let listener = Parts::new(Arc::default()).await.listener();
         assert_eq!(serve(listener, BrokerMessage::Ping).await, json!({ "ok": true }));
-    }
-
-    #[tokio::test]
-    async fn the_roster_is_served_to_a_known_companion_only() {
-        let mut parts = Parts::new(ask_tokens(None).await).await;
-        parts.assistants = Arc::new(StubAssistants(vec![
-            assistant_info(7, "Reviewer", Some(3)),
-            assistant_info(8, "Writer", None),
-        ]));
-        let listener = parts.listener();
-        let roster = serve(
-            listener.clone(),
-            BrokerMessage::ListAssistants(BrokerListAssistantsRequest {
-                token: "tok".into(),
-                bots: true,
-            }),
-        )
-        .await;
-        assert_eq!(
-            roster,
-            json!({"assistants": [{
-                "id": 3,
-                "uid": "u-7",
-                "name": "Reviewer",
-                "description": "Reviewer description",
-                "agent_type": "codex"
-            }, {
-                "id": 0,
-                "uid": "u-8",
-                "name": "Writer",
-                "description": "Writer description",
-                "agent_type": "codex"
-            }]})
-        );
-        // A companion from before uids is sent only those it can name, by
-        // the id it knows them by.
-        let old = serve(
-            listener.clone(),
-            BrokerMessage::ListAssistants(BrokerListAssistantsRequest {
-                token: "tok".into(),
-                bots: false,
-            }),
-        )
-        .await;
-        assert_eq!(old["assistants"].as_array().unwrap().len(), 1);
-        assert_eq!(old["assistants"][0]["id"], 3);
-        // A bad token still gets an answer — never a dropped connection, which
-        // a companion could mistake for a listener that predates the message.
-        let refused = serve(
-            listener,
-            BrokerMessage::ListAssistants(BrokerListAssistantsRequest {
-                token: "nope".into(),
-                bots: true,
-            }),
-        )
-        .await;
-        assert_eq!(refused["assistants"], json!([]));
-        assert_eq!(refused["error"], "invalid token");
     }
 
     /// Records what reaches the result-tool access, and answers as a run's

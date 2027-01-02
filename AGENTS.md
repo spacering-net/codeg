@@ -119,14 +119,14 @@ INSTA_UPDATE=auto cargo test --features test-utils                     # 根包�
 
 1. **会话编号是地址，标题只用来认**，可以重复；没有名字，别的写法都不收。
 2. **报告只交给派它的会话**：它最后一次工具调用之后的文字，做完自动送回，没有轮询、没有抄送。「做完」指它停下了，而且它叫起来的（它派出的，和它用消息叫起来的同级）也都停下了。
-3. **其它都是一次性的消息**，要回就再发一条。能发给任何打开着的普通会话，不看权限，做不做由收到的会话自己判断；看板、自动化、助手、命令行跑的会话不收。
+3. **其它都是一次性的消息**，要回就再发一条。能发给任何打开着的会话，不管是谁在跑、也不看权限，做不做由收到的会话自己判断；只有助手自己聊天的那条会话除外，它的消息由助手的引擎送。
 
-给智能体看的话（工具说明、返回、`render.rs`）是拿真实的 Claude Code 和 Codex 试出来的，改措辞前先想清楚；`src/lib/agent-tools.ts` 靠其中几个开头词判断状态。Claude Code 自带的 `ListAgents` 按整台电脑列会话（别的 Codeg 的也在内），给了 `list_agents` 的会话里用 deny 规则拿掉它（`drivers/claude/launch.rs`）。旧的五个委派工具只在历史解析和旧卡片里还认得：
+给智能体看的话（工具说明、返回、`render.rs`）是拿真实的 Claude Code 和 Codex 试出来的，改措辞前先想清楚。**工具定义里只写对任何智能体、任何宿主都成立的事**：助手、账号、计费、@ 链接、看板这些不写进去——跟一次调用的结果有关的写在返回和报错里，跟用户那条消息有关的写在 @ 附带的说明里（`agent_mentions.rs`），偏好和花费归设置。`src/lib/agent-tools.ts` 靠其中几个开头词判断状态。Claude Code 自带的 `ListAgents` 按整台电脑列会话（别的 Codeg 的也在内），给了 `list_agents` 的会话里用 deny 规则拿掉它（`drivers/claude/launch.rs`）。旧的五个委派工具只在历史解析和旧卡片里还认得：
 
 - **以数据库为准，四张表**：`collab_session`（会话在哪棵树）、`collab_run`（一轮：从交代到报告）、`collab_message`（智能体之间的每条消息）、`pending_question`（没答的提问，工具调用返回后还在）。只由 `codeg-core` 的 `collab_service.rs`、`pending_question_service.rs` 写；先写库，再动连接。
 - **一棵树一个进程负责**：桌面和服务器可能共用一个数据库，谁负责由 `codeg-core/src/runtimes.rs` 的文件锁判断；别的进程只写库，负责的那个每 2 秒看一次。
 - **投递**：每次送出有编号（`cd-…`），先领取再送，编号写在正文后的操作帧里，历史靠它认出这不是用户说的话。说不准送没送到时，派活和消息不重发，报告、通知和用户的回答再送一次。
-- **还有没有事没完**：`AcpEvent::AgentsAtWork` 是状态不是增量，已接进连接的 `background_work()` 和释放判断；看板、自动化、`codeg-cli run` 这类要结算的地方问 `Collab::is_through`。
+- **还有没有事没完**：`AcpEvent::AgentsAtWork` 是状态不是增量，已接进连接的 `background_work()` 和释放判断；看板、自动化、`codeg-cli run` 这类要结算的地方问 `Collab::holds_open`。
 - **断开不等于停工**：`ConnectionManager::disconnect` 连下级一起停，`let_go` 只放开连接，`cancel` 只停这个回合，`stop_work` 停整项工作。
 
 **智能体的固定资料**（协议、最低与推荐版本、主目录变量、账号方式、登录方式、能力、设置分区）在 `codeg-core/src/agents/catalog/data/*.json`，读这里，不要新写按 `AgentType` 的 `match`。

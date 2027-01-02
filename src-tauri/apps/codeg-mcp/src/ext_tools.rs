@@ -176,7 +176,6 @@ mod tests {
             features: CompanionFeatures::parse(Some(features)),
             custom_agents: Vec::new(),
             disabled_agents: Vec::new(),
-            agent_instances: Vec::new(),
             result_schema: Default::default(),
         }
     }
@@ -276,7 +275,6 @@ mod tests {
     async fn ext_tools_companion_lists_bound_tools_after_the_builtin_ones() {
         let dir = tempfile::tempdir_in("/tmp").unwrap();
         let (sock, seen) = fake_parent(&dir, |msg| match msg {
-            BrokerMessage::ListAssistants(_) => Some(json!({ "assistants": [] })),
             BrokerMessage::ListExtensionTools(req) => {
                 assert_eq!(req.token, "tok");
                 Some(bound_tools())
@@ -324,7 +322,6 @@ mod tests {
     async fn ext_tools_companion_hides_extension_tools_without_the_feature_word() {
         let dir = tempfile::tempdir_in("/tmp").unwrap();
         let (sock, seen) = fake_parent(&dir, |msg| match msg {
-            BrokerMessage::ListAssistants(_) => Some(json!({ "assistants": [] })),
             BrokerMessage::ListExtensionTools(_) => Some(bound_tools()),
             _ => None,
         });

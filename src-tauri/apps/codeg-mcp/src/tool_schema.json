@@ -1,37 +1,14 @@
 [
   {
     "name": "start_agent",
-    "description": "Start another coding agent on a task, in a session of its own. It sees the task, not this chat. When it finishes, its report is sent to you automatically, also after your turn has ended. Formerly delegate_to_agent.",
+    "description": "Start another agent on a task, in a session of its own. It sees the task, not this chat. When it finishes, its report is sent to you automatically, also after your turn has ended. Formerly delegate_to_agent.",
     "inputSchema": {
       "type": "object",
       "required": ["agent_type", "title", "task"],
       "properties": {
         "agent_type": {
           "type": "string",
-          "enum": [
-            "claude_code",
-            "codex",
-            "open_code",
-            "gemini",
-            "cline",
-            "open_claw",
-            "hermes",
-            "code_buddy",
-            "kimi_code",
-            "pi",
-            "grok",
-            "cursor",
-            "deepseek",
-            "qoder",
-            "antigravity",
-            "kiro",
-            "zcode",
-            "trae",
-            "command_code",
-            "minimax_code",
-            "copilot"
-          ],
-          "description": "Agent to run it. For a codeg://agent/<agent_type> mention, use that value."
+          "description": "Agent to run it: {agents}. For one the user mentioned, the value given with the mention."
         },
         "title": {
           "type": "string",
@@ -43,7 +20,7 @@
         },
         "options": {
           "type": "string",
-          "description": "Settings the user asked for, e.g. model=gpt-6&effort=high. Copy a mention's options as they are. Omit it when the user named none."
+          "description": "Settings the user asked for, e.g. model=<name>&effort=high. Omit it when the user named none."
         },
         "working_dir": {
           "type": "string",

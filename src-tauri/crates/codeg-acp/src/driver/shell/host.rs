@@ -101,7 +101,9 @@ use super::{
     DriverRequests, HistoryArrival, HistoryAt, HistorySource, LiveSession, NativeFileCheck,
     ReloadHistoryError, ReloadReply, RespondError, SessionOrder, Signal, Take,
 };
-use crate::acp::agent_mentions::{append_agent_routes, append_assistant_routes, delivery_of};
+use crate::acp::agent_mentions::{
+    append_agent_routes, append_assistant_routes, delivery_of, routes_for,
+};
 use crate::acp::connection::{
     hosted, ConnectionCommand, GoalControlAction, SetterOutcome, SetterReply, SteerOutcome,
     GOAL_CONTROL_FAILED_ERROR_CODE,
@@ -1635,12 +1637,16 @@ impl<'a> Host<'a> {
                     let _ = reply.send(Ok(SteerOutcome::Submitted));
                     return Next::Dispatch(resend_as_prompt(shell, input, op_id, recorded));
                 };
+                let state = Arc::clone(&self.state);
                 Next::Dispatch(
                     async move {
+                        // Who it mentions, as with a prompt; one that goes out
+                        // as the next prompt gets that there.
+                        let routes = routes_for(&blocks, state.read().await.delegation_enabled);
                         let dispatch = Dispatch {
                             op_id: op_id.clone(),
                             turn: turn.clone(),
-                            input: input.clone(),
+                            input: input.iter().cloned().chain(routes).collect(),
                         };
                         let result = match driver.steering() {
                             Some(steering) => steering.steer(fence, dispatch).await,

@@ -5,6 +5,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::acp::types::PromptInputBlock;
+use codeg_protocol::acp::delegation::types::{ASSISTANT_TARGET, BOT_TARGET};
 use codeg_protocol::models::agent::{is_valid_custom_agent_id, BUILTIN_AGENT_TYPES};
 
 // Reserved at every Codeg prompt ingress before any routing frame is appended.
@@ -49,7 +50,7 @@ const ASSISTANT_ROUTES_LINE_PREFIX: &str =
 /// assistants one prompt may route: past this many the routes continue in
 /// another frame. Chosen so even the longest uids keep a frame inside
 /// [`MAX_ROUTE_FRAME_BYTES`] (pinned by a test).
-const MAX_ASSISTANT_ROUTES_PER_FRAME: usize = 200;
+const MAX_ASSISTANT_ROUTES_PER_FRAME: usize = 160;
 
 /// The assistant brief: an assistant's name and standing instructions, appended
 /// to the delegated child's first prompt (and to each resume prompt). Carries a
@@ -383,13 +384,21 @@ impl FrameDescriptor {
     }
 }
 
-/// One routed assistant — nothing but its uid, or an old link's id: what
-/// `start_agent` takes. The frame's bytes are its identity.
+/// One routed assistant, by its uid or an old link's id, as `start_agent` takes
+/// it ([`BOT_TARGET`], [`ASSISTANT_TARGET`]). The frame's bytes are its
+/// identity.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-enum AssistantRoute {
-    Bot { bot: String },
-    Id { assistant_id: i32 },
+#[serde(deny_unknown_fields)]
+struct AssistantRoute {
+    agent_type: String,
+}
+
+impl AssistantRoute {
+    fn is_valid(&self) -> bool {
+        let named = |prefix: &str| self.agent_type.strip_prefix(prefix);
+        named(BOT_TARGET).is_some_and(|uid| !uid.is_empty())
+            || named(ASSISTANT_TARGET).is_some_and(|id| id.parse::<i32>().is_ok_and(|id| id >= 1))
+    }
 }
 
 /// The same in a frame of [`OLD_ASSISTANT_ROUTE_FRAME_VERSION`].
@@ -492,12 +501,13 @@ pub fn append_assistant_routes(blocks: &mut Vec<PromptInputBlock>, delegation_en
     // The owner's assistants by uid, then old links by id.
     let routes: Vec<AssistantRoute> = visible_bot_reference_uids(blocks)
         .into_iter()
-        .map(|bot| AssistantRoute::Bot { bot })
+        .map(|uid| format!("{BOT_TARGET}{uid}"))
         .chain(
             visible_assistant_reference_ids(blocks)
                 .into_iter()
-                .map(|assistant_id| AssistantRoute::Id { assistant_id }),
+                .map(|id| format!("{ASSISTANT_TARGET}{id}")),
         )
+        .map(|agent_type| AssistantRoute { agent_type })
         .collect();
     for chunk in routes.chunks(MAX_ASSISTANT_ROUTES_PER_FRAME) {
         let descriptor =
@@ -511,6 +521,19 @@ pub fn append_assistant_routes(blocks: &mut Vec<PromptInputBlock>, delegation_en
     }
 }
 
+/// The frames that go behind `blocks`, a message into a running turn, for whom it
+/// mentions: as behind a prompt. None for what an agent wrote to another, in
+/// which nobody is mentioned.
+pub fn routes_for(blocks: &[PromptInputBlock], delegation_enabled: bool) -> Vec<PromptInputBlock> {
+    if !delegation_enabled || delivery_of(blocks).is_some() {
+        return Vec::new();
+    }
+    let mut routed = blocks.to_vec();
+    append_agent_routes(&mut routed, true);
+    append_assistant_routes(&mut routed, true);
+    routed.split_off(blocks.len())
+}
+
 /// Exactly three newline-terminated lines, like the agent frame. Editing the
 /// wording orphans every frame already in a transcript, so it must bump
 /// [`ASSISTANT_ROUTE_FRAME_VERSION`] (pinned by a test).
@@ -522,9 +545,8 @@ fn render_assistant_routes_body(descriptor: &FrameDescriptor, routes: &[Assistan
         "{descriptor}\n\
 {ASSISTANT_ROUTES_LINE_PREFIX}{routes}\n\
 When you hand any of this work to a linked assistant, use the `start_agent` \
-tool from the `codeg-mcp` server with the values of the matching route and \
-without `agent_type`: do not use your own sub-agent, task or spawn mechanism \
-for it.\n"
+tool from the `codeg-mcp` server with the values of the matching route: do not \
+use your own sub-agent, task or spawn mechanism for it.\n"
     )
 }
 
@@ -565,11 +587,7 @@ fn parse_assistant_routes_body(candidate: &str) -> Option<()> {
     let rendered = match descriptor.version {
         ASSISTANT_ROUTE_FRAME_VERSION => {
             let routes: Vec<AssistantRoute> = serde_json::from_str(routes_json).ok()?;
-            let named = |route: &AssistantRoute| match route {
-                AssistantRoute::Bot { bot } => !bot.is_empty(),
-                AssistantRoute::Id { assistant_id } => *assistant_id >= 1,
-            };
-            if routes.is_empty() || !routes.iter().all(named) {
+            if routes.is_empty() || !routes.iter().all(AssistantRoute::is_valid) {
                 return None;
             }
             render_assistant_routes_body(&descriptor, &routes)
@@ -2295,8 +2313,9 @@ mod tests {
         );
         assert_eq!(blocks.len(), 2, "one assistant frame, no agent frame");
         let frame = text(&blocks[1]);
-        assert!(frame.contains(r#"[{"bot":"9f2c"},{"assistant_id":3},{"assistant_id":12}]"#));
-        assert!(frame.contains("with the values of the matching route and without `agent_type`"));
+        assert!(frame.contains(
+            r#"[{"agent_type":"bot:9f2c"},{"agent_type":"assistant:3"},{"agent_type":"assistant:12"}]"#
+        ));
         assert_eq!(strip_internal_frames(frame), "");
     }
 
@@ -2324,6 +2343,23 @@ mod tests {
         }
     }
 
+    /// What is put into a running turn is told of those it mentions like a prompt,
+    /// and what an agent wrote of none.
+    #[test]
+    fn a_message_into_a_turn_has_its_routes_behind_it() {
+        let said = |text: &str| vec![PromptInputBlock::Text { text: text.into() }];
+        let prompt = "[@Codex](codeg://agent/codex) and [@Scout](codeg://bot/9f2c)";
+        let frames = routes_for(&said(prompt), true);
+        assert_eq!(frames.len(), 2);
+        assert!(text(&frames[0]).contains(r#"{"agent_type":"codex"}"#));
+        assert!(text(&frames[1]).contains(r#"{"agent_type":"bot:9f2c"}"#));
+        assert!(routes_for(&said(prompt), false).is_empty());
+        assert!(routes_for(&said("go on"), true).is_empty());
+        let mut delivery = said(prompt);
+        delivery.extend(said(&render_operation_frame("cd-1").unwrap()));
+        assert!(routes_for(&delivery, true).is_empty());
+    }
+
     /// The links exactly as the composer writes them for names it has to
     /// escape (`reference-text.ts`: backslash before every inline-significant
     /// ASCII punctuation mark) — each still routes, by its own id.
@@ -2337,9 +2373,10 @@ mod tests {
             "[@名前 🦊](codeg://assistant/7)",
         ));
         assert_eq!(blocks.len(), 2);
-        assert!(text(&blocks[1]).contains(
-            r#"[{"assistant_id":3},{"assistant_id":4},{"assistant_id":5},{"assistant_id":6},{"assistant_id":7}]"#
-        ));
+        for id in 3..=7 {
+            let route = format!("{{\"agent_type\":\"assistant:{id}\"}}");
+            assert!(text(&blocks[1]).contains(&route), "{route}");
+        }
     }
 
     #[test]
@@ -2348,7 +2385,7 @@ mod tests {
         let blocks = routed(visible);
         assert_eq!(blocks.len(), 3);
         assert!(text(&blocks[1]).contains(r#"{"agent_type":"codex"}"#));
-        assert!(text(&blocks[2]).contains(r#"{"assistant_id":3}"#));
+        assert!(text(&blocks[2]).contains(r#"{"agent_type":"assistant:3"}"#));
         let joined = format!("{}\n{}\n{}", text(&blocks[0]), text(&blocks[1]), text(&blocks[2]));
         assert_eq!(strip_internal_frames(&joined), visible);
         assert!(contains_only_internal_frames(&format!(
@@ -2363,8 +2400,8 @@ mod tests {
         // The longest uid is the widest a route gets; a full frame of them must
         // still fit the byte limit, or the parsers could not strip it.
         let widest: Vec<AssistantRoute> = (0..MAX_ASSISTANT_ROUTES_PER_FRAME)
-            .map(|_| AssistantRoute::Bot {
-                bot: "f".repeat(64),
+            .map(|_| AssistantRoute {
+                agent_type: format!("{BOT_TARGET}{}", "f".repeat(64)),
             })
             .collect();
         let body = render_assistant_routes_body(
@@ -2383,7 +2420,7 @@ mod tests {
         assert_eq!(blocks.len(), 3, "the routes continue in a second frame");
         let routed_ids: usize = blocks[1..]
             .iter()
-            .map(|b| text(b).matches("\"assistant_id\"").count())
+            .map(|b| text(b).matches("\"assistant:").count())
             .sum();
         assert_eq!(routed_ids, total, "every assistant is routed");
         for frame in &blocks[1..] {
@@ -2399,8 +2436,8 @@ mod tests {
         assert_eq!(ASSISTANT_BRIEF_FRAME_VERSION, 1);
         let routes = routed("[@Reviewer](codeg://assistant/3)");
         assert!(text(&routes[1]).ends_with(
-            "without `agent_type`: do not use your own sub-agent, task or spawn mechanism for \
-             it.\n\u{1e}"
+            "with the values of the matching route: do not use your own sub-agent, task or spawn \
+             mechanism for it.\n\u{1e}"
         ));
         let brief = render_assistant_brief("Reviewer", "Be terse.").unwrap();
         assert!(brief.contains(
@@ -2463,7 +2500,7 @@ mod tests {
 
         let routes = routed("[@Reviewer](codeg://assistant/3)");
         let frame = text(&routes[1]);
-        let zero = frame.replace("\"assistant_id\":3", "\"assistant_id\":0");
+        let zero = frame.replace("assistant:3", "assistant:0");
         assert_eq!(strip_internal_frames(&zero), zero);
         let other_kind = frame.replace(
             "codeg_internal_assistant_routes",

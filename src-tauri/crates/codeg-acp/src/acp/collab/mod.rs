@@ -49,7 +49,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use codeg_protocol::agent::AgentInstanceId;
+use codeg_protocol::agent::{AgentInstanceId, OutReason};
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 use tokio::sync::Notify;
 
@@ -57,6 +57,7 @@ use crate::acp::delegation::types::DelegationAgentDefaults;
 use crate::acp::types::{AcpEvent, AgentAtWork};
 use crate::db::entities::collab_message::{Channel, MessageState};
 use crate::db::entities::conversation;
+use crate::db::entities::conversation_stop::{self, StopState};
 use crate::db::service::collab_service::{self as svc, Claimed, MessageRow, TreeClaim};
 use crate::db::service::{conversation_stop_service, folder_service, pending_question_service};
 use crate::models::agent::AgentType;
@@ -90,6 +91,9 @@ pub use worktree::remove_if_untouched;
 /// How many agents of a conversation may run at once, when nobody set it.
 pub const DEFAULT_PARALLEL: usize = 20;
 pub const MAX_PARALLEL: usize = 64;
+
+/// A wait for a usage limit that whoever started the agent hears of.
+const LONG_WAIT: chrono::Duration = chrono::Duration::minutes(10);
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CollabConfig {
@@ -361,11 +365,6 @@ impl Collab {
         }
     }
 
-    /// The sources `start_agent` may name besides the kinds themselves.
-    pub(crate) async fn named_sources(&self, disabled: &[String]) -> Vec<String> {
-        crate::acp::delegation::instances::delegate_instance_targets(self.db(), disabled).await
-    }
-
     /// Whether the tree of `root_id` is this runtime's to run, taking it when
     /// nobody else does. One taken from a runtime that is gone is settled
     /// first (`restart`).
@@ -599,15 +598,16 @@ impl Collab {
                 self.sessions().note_moved(root_id, step.at).await;
             }
             // It shows nothing until its limit resets, which can take hours.
-            let waits_for_limit = self.waits_for_limit(id).await;
-            if waits_for_limit {
+            let stop = self.rests_on(id).await;
+            if let Some(stop) = &stop {
                 self.sessions().note_moved(root_id, Utc::now()).await;
+                self.tell_of_long_wait(stop).await;
             }
             standing.push(Standing {
                 conversation_id: id,
                 connection_id: self.sessions().connection_of(id).await,
                 waits_for_user: step.is_some_and(|step| step.waits_for_user.is_some()),
-                waits_for_limit,
+                waits_for_limit: stop.is_some(),
             });
             self.drain(id).await;
             self.settle_if_through(id).await;
@@ -638,9 +638,33 @@ impl Collab {
     }
 
     async fn waits_for_limit(&self, conversation_id: i32) -> bool {
-        conversation_stop_service::rests(self.db(), conversation_id)
-            .await
-            .unwrap_or(false)
+        self.rests_on(conversation_id).await.is_some()
+    }
+
+    /// What keeps `conversation_id` from going on, while nobody acts on it.
+    async fn rests_on(&self, conversation_id: i32) -> Option<conversation_stop::Model> {
+        let stop = conversation_stop_service::get(self.db(), conversation_id).await;
+        stop.ok().flatten().filter(|stop| stop.state != StopState::Taken)
+    }
+
+    /// Whoever started the agent of `stop` may rather give the work to another
+    /// than wait this long.
+    async fn tell_of_long_wait(&self, stop: &conversation_stop::Model) {
+        let (id, now) = (stop.conversation_id, Utc::now());
+        let limit = conversation_stop_service::reason_of(stop) == OutReason::UsageLimit;
+        let until = stop.until.filter(|until| limit && *until - now > LONG_WAIT);
+        let Some(until) = until.filter(|_| stop.state == StopState::Waiting) else {
+            return;
+        };
+        let body = format!(
+            "It has reached its usage limit, which resets in {}. It goes on by itself then.",
+            how_long(now, until)
+        );
+        match svc::tell_it_waits(self.db(), id, stop.created_at, body).await {
+            Ok(Some(parent)) => self.wake(parent),
+            Ok(None) => {}
+            Err(error) => log("nobody was told that the agent waits", id, &error),
+        }
     }
 
     /// Wake whoever has something waiting in the tree of `root_id`.

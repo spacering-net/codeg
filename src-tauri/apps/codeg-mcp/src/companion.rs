@@ -36,7 +36,6 @@ use codeg_protocol::acp::chat_authoring::{
     NewAutomationSpec, NewWorkTaskSpec, MAX_PROMPT_CHARS, MAX_TITLE_CHARS,
     MAX_WORK_TASK_ATTACHMENTS,
 };
-use codeg_protocol::acp::delegation::assistants::{roster_for_schema, AssistantRosterEntry};
 use codeg_protocol::acp::delegation::transport::{
     client_agent_tool_round_trip, client_ask_passed_on, client_ask_round_trip,
     client_browser_act_round_trip, client_browser_capture_round_trip,
@@ -48,8 +47,8 @@ use codeg_protocol::acp::delegation::transport::{
     client_computer_snapshot_round_trip, client_computer_verify_round_trip,
     client_computer_windows_round_trip, client_create_automation_round_trip,
     client_create_work_task_round_trip, client_feedback_round_trip,
-    client_list_assistants_round_trip, client_result_schema_round_trip, client_session_round_trip,
-    client_submit_result_round_trip, client_task_complete_round_trip,
+    client_result_schema_round_trip, client_session_round_trip, client_submit_result_round_trip,
+    client_task_complete_round_trip,
     client_task_progress_round_trip, AgentToolAnswer, AskAnswer, BrokerAgentToolRequest,
     BrokerAskPassedOnRequest, BrokerAskRequest, BrokerBrowserActRequest,
     BrokerBrowserCaptureRequest, BrokerBrowserConsoleRequest, BrokerBrowserEvalRequest,
@@ -58,13 +57,12 @@ use codeg_protocol::acp::delegation::transport::{
     BrokerComputerCaptureRequest, BrokerComputerClipboardRequest, BrokerComputerLaunchRequest,
     BrokerComputerSnapshotRequest, BrokerComputerVerifyRequest, BrokerComputerWindowsRequest,
     BrokerCreateAutomationRequest, BrokerCreateWorkTaskRequest, BrokerFeedbackRequest,
-    BrokerListAssistantsRequest, BrokerResponse, BrokerResultSchemaRequest, BrokerSessionRequest,
+    BrokerResponse, BrokerResultSchemaRequest, BrokerSessionRequest,
     BrokerSubmitResultRequest, BrokerTaskCompleteRequest, BrokerTaskProgressRequest, ThreadReply,
 };
-use codeg_protocol::acp::delegation::types::METERED_TARGET;
 use codeg_protocol::acp::question::parse_questions;
 use codeg_protocol::acp::session_info::MAX_SESSION_MESSAGES;
-use codeg_protocol::agent::AgentInstanceId;
+use codeg_protocol::models::agent::BUILTIN_AGENT_TYPES;
 use codeg_protocol::models::automation::AutomationAction;
 
 /// Upper bound on telling the parent that the agent has what it was handed.
@@ -374,27 +372,14 @@ pub struct CompanionContext {
     pub token: String,
     /// Tool groups this launch exposes (see [`CompanionFeatures`]).
     pub features: CompanionFeatures,
-    /// Extra `agent_type` slugs (`custom:<id>` wire forms) appended to
-    /// `start_agent`'s enum at `tools/list` time. The embedded schema
-    /// only knows the built-in agents; the parent passes the custom agents
-    /// registered (and enabled) at injection time via `--custom-agents`.
-    /// Empty when the parent has none (or predates the flag) — the schema is
-    /// then served byte-identical to the embedded file.
+    /// The custom agents (`custom:<id>`) registered and enabled as the session
+    /// began, passed via `--custom-agents`: `start_agent` names them behind the
+    /// built-in ones ([`name_the_agents`]).
     pub custom_agents: Vec<String>,
-    /// Built-in `agent_type` slugs removed from `start_agent`'s enum at
-    /// `tools/list` time — the agents the user has disabled in settings,
-    /// passed via `--disabled-agents`. Subtracting companion-side keeps the
-    /// embedded schema the single source of truth for the builtin list and
-    /// its order. Empty when nothing is disabled (or the parent predates the
-    /// flag). Disabled customs never appear here: the parent just leaves them
-    /// out of `custom_agents`.
+    /// The built-in agents the user has disabled in settings, passed via
+    /// `--disabled-agents`, which `start_agent` leaves out. Disabled customs
+    /// never appear here: the parent just leaves them out of `custom_agents`.
     pub disabled_agents: Vec<String>,
-    /// Added agent instances (`kind@slug`, DESIGN §5) appended to
-    /// `start_agent`'s enum at `tools/list` time, passed via
-    /// `--agent-instances`: the enabled, undeleted ones the user lets agents use
-    /// by themselves, at injection time, with [`METERED_TARGET`] after one that
-    /// is paid by use. Empty when the parent has none (or predates the flag).
-    pub agent_instances: Vec<String>,
     /// The schema `submit_result` takes, asked of the parent once (see
     /// [`ResultSchemaProbe`]).
     pub result_schema: ResultSchemaProbe,
@@ -454,10 +439,6 @@ fn submit_result_tool(schema: Value) -> Value {
         "inputSchema": schema,
     })
 }
-
-/// Upper bound on asking the parent for the user's assistants at `tools/list`
-/// time. The schema is served without a roster when it runs out.
-const ROSTER_BUDGET: Duration = Duration::from_secs(2);
 
 /// The calls in flight, by [`request_id_key`], each with what calls it off.
 /// Keyed by a string form of the JSON-RPC `id` so we can compare against the
@@ -612,12 +593,7 @@ pub async fn dispatch_line(
             if ctx.features.personal_agent {
                 offer_for_on_ask(&mut tools);
             }
-            remove_disabled_agents_from_start_enum(&mut tools, &ctx.disabled_agents);
-            append_custom_agents_to_start_enum(&mut tools, &ctx.custom_agents);
-            append_agent_instances_to_start_enum(&mut tools, &ctx.agent_instances);
-            if ctx.features.allows_tool("start_agent") {
-                offer_assistants_in_start_schema(ctx, &mut tools).await;
-            }
+            name_the_agents(&mut tools, &ctx.disabled_agents, &ctx.custom_agents);
             // Not in the embedded schema: its input schema is the run's own.
             if ctx.features.result {
                 if let (Some(schema), Some(list)) = (
@@ -657,212 +633,30 @@ pub async fn dispatch_line(
     }
 }
 
-/// Remove the parent-declared disabled agents from `start_agent`'s
-/// `agent_type` enum, so only targets the user can actually launch are
-/// advertised. Same defensive posture as the append below: a missing tool /
-/// property / enum array leaves the tools untouched, and a slug the embedded
-/// list doesn't contain is a no-op — a parent/companion version skew can
-/// narrow the enum, never corrupt it.
-fn remove_disabled_agents_from_start_enum(tools: &mut Value, disabled_agents: &[String]) {
-    if disabled_agents.is_empty() {
-        return;
-    }
-    let Some(arr) = tools.as_array_mut() else {
-        return;
-    };
-    let Some(variants) = arr
-        .iter_mut()
-        .find(|t| t.get("name").and_then(|v| v.as_str()) == Some("start_agent"))
-        .and_then(|t| t.pointer_mut("/inputSchema/properties/agent_type/enum"))
-        .and_then(|e| e.as_array_mut())
-    else {
-        return;
-    };
-    variants.retain(|variant| {
-        variant
-            .as_str()
-            .map(|slug| !disabled_agents.iter().any(|d| d == slug))
-            .unwrap_or(true)
-    });
-}
-
-/// Append the parent-provided custom-agent slugs to `start_agent`'s
-/// `agent_type` enum. The embedded schema stays the single source of truth
-/// for the built-in list (and its order); customs are appended after it,
-/// de-duplicated, so a stale double-send can never corrupt the schema. A
-/// missing tool / property / enum array (feature-filtered list, or a future
-/// schema shape change) leaves the tools untouched rather than erroring —
-/// serving the narrower built-in enum is strictly better than serving no
-/// tools at all.
-fn append_custom_agents_to_start_enum(tools: &mut Value, custom_agents: &[String]) {
-    if custom_agents.is_empty() {
-        return;
-    }
-    let Some(arr) = tools.as_array_mut() else {
-        return;
-    };
-    let Some(variants) = arr
-        .iter_mut()
-        .find(|t| t.get("name").and_then(|v| v.as_str()) == Some("start_agent"))
-        .and_then(|t| t.pointer_mut("/inputSchema/properties/agent_type/enum"))
-        .and_then(|e| e.as_array_mut())
-    else {
-        return;
-    };
-    for slug in custom_agents {
-        if !variants.iter().any(|v| v.as_str() == Some(slug)) {
-            variants.push(Value::String(slug.clone()));
-        }
-    }
-}
-
-/// Sentence appended to `agent_type`'s description once an added instance is
-/// offered.
-pub(crate) const AGENT_INSTANCE_SENTENCE: &str =
-    " `<agent_type>@<account>` runs it on that added account of the agent.";
-
-/// Goes before the offered instances that are paid by use, at the end of
-/// `agent_type`'s description.
-pub(crate) const METERED_INSTANCES_SENTENCE: &str =
-    " Pay per use, every run costs the user money: ";
-
-/// Append the parent-provided added instances (`kind@slug`, `--agent-instances`)
-/// to `start_agent`'s `agent_type` enum, after the built-ins and
-/// customs, and say what they mean in its description. Runs after the
-/// disabled subtraction and the custom append, and takes only an instance
-/// whose kind is still in the enum — a disabled or unregistered agent's
-/// accounts are never offered. Same posture as the edits above: a value that
-/// is not an added instance id is skipped, duplicates are dropped, and a
-/// missing tool / property / enum leaves the tools untouched.
-fn append_agent_instances_to_start_enum(tools: &mut Value, agent_instances: &[String]) {
-    if agent_instances.is_empty() {
-        return;
-    }
-    let Some(agent_type) = tools
+/// Name the agents in `start_agent`'s `agent_type`, which are the host's: the
+/// built-in ones but those in `disabled`, then `custom`. In its description and
+/// as no `enum`: what a mention gives for the agent is none of them, and some
+/// hosts refuse a value an `enum` doesn't have.
+fn name_the_agents(tools: &mut Value, disabled: &[String], custom: &[String]) {
+    let start = tools
         .as_array_mut()
-        .and_then(|arr| {
-            arr.iter_mut()
-                .find(|t| t.get("name").and_then(|v| v.as_str()) == Some("start_agent"))
-        })
-        .and_then(|t| t.pointer_mut("/inputSchema/properties/agent_type"))
+        .and_then(|tools| tools.iter_mut().find(|tool| tool["name"] == "start_agent"));
+    let Some(Value::String(description)) = start
+        .and_then(|tool| tool.pointer_mut("/inputSchema/properties/agent_type/description"))
     else {
         return;
     };
-    let Some(variants) = agent_type.get_mut("enum").and_then(Value::as_array_mut) else {
-        return;
-    };
-    let mut appended = false;
-    let mut metered = Vec::new();
-    for raw in agent_instances {
-        let by_use = raw.strip_suffix(METERED_TARGET);
-        let Ok(id) = by_use.unwrap_or(raw).parse::<AgentInstanceId>() else {
-            continue;
-        };
-        if id.is_default() {
-            continue;
-        }
-        let kind = id.kind().as_wire();
-        let wire = id.to_string();
-        let kind_offered = variants.iter().any(|v| v.as_str() == Some(&*kind));
-        if kind_offered && !variants.iter().any(|v| v.as_str() == Some(wire.as_str())) {
-            if by_use.is_some() {
-                metered.push(wire.clone());
-            }
-            variants.push(Value::String(wire));
-            appended = true;
+    let mut names: Vec<String> = BUILTIN_AGENT_TYPES
+        .iter()
+        .map(|agent| agent.as_wire().into_owned())
+        .filter(|name| !disabled.contains(name))
+        .collect();
+    for name in custom {
+        if !names.contains(name) {
+            names.push(name.clone());
         }
     }
-    if !appended {
-        return;
-    }
-    if let Some(Value::String(description)) = agent_type.get_mut("description") {
-        if !description.contains(AGENT_INSTANCE_SENTENCE) {
-            description.push_str(AGENT_INSTANCE_SENTENCE);
-            if !metered.is_empty() {
-                description.push_str(METERED_INSTANCES_SENTENCE);
-                description.push_str(&metered.join(", "));
-                description.push('.');
-            }
-        }
-    }
-}
-
-/// Extend `start_agent` to take `bot` when the user has assistants, with who
-/// they are. When the parent doesn't answer in time, without: a call by uid
-/// needs no roster, and `tools/list` is asked once a session.
-async fn offer_assistants_in_start_schema(ctx: &CompanionContext, tools: &mut Value) {
-    let roster = tokio::time::timeout(ROSTER_BUDGET, fetch_assistant_roster(ctx))
-        .await
-        .ok()
-        .flatten();
-    if roster.as_ref().is_some_and(Vec::is_empty) {
-        return;
-    }
-    describe_assistants_in_start_schema(tools, roster.as_deref());
-}
-
-async fn fetch_assistant_roster(ctx: &CompanionContext) -> Option<Vec<AssistantRosterEntry>> {
-    let req = BrokerListAssistantsRequest {
-        token: ctx.token.clone(),
-        bots: true,
-    };
-    let resp = client_list_assistants_round_trip(&ctx.socket_path, &req)
-        .await
-        .ok()?;
-    if resp.outcome.get("error").is_some() {
-        return None;
-    }
-    serde_json::from_value(resp.outcome.get("assistants")?.clone()).ok()
-}
-
-/// Prefix put on `agent_type`'s description once `bot` exists.
-pub(crate) const AGENT_TYPE_UNLESS_BOT: &str = "Required unless `bot` is given. ";
-
-/// `bot`'s description, before the roster sentence.
-pub(crate) const BOT_DESCRIPTION: &str = "The uid of one of the user's assistants, from a \
-`codeg://bot/<uid>` mention. It brings its own agent, settings and instructions: leave out \
-`agent_type` and `options`.";
-
-/// Rewrite `start_agent` to take `bot`: `agent_type` is no longer required
-/// (that one of the two is given is checked by the parent — `oneOf` at the
-/// schema root is refused by some hosts), and the new property is declared with
-/// the roster when there is one. Same defensive posture as the enum edits
-/// above: a missing tool or schema shape leaves the tools untouched.
-fn describe_assistants_in_start_schema(
-    tools: &mut Value,
-    roster: Option<&[AssistantRosterEntry]>,
-) {
-    let Some(schema) = tools
-        .as_array_mut()
-        .and_then(|arr| {
-            arr.iter_mut()
-                .find(|t| t.get("name").and_then(|v| v.as_str()) == Some("start_agent"))
-        })
-        .and_then(|tool| tool.get_mut("inputSchema"))
-        .and_then(Value::as_object_mut)
-    else {
-        return;
-    };
-    let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) else {
-        return;
-    };
-    if let Some(Value::String(description)) = properties
-        .get_mut("agent_type")
-        .and_then(|p| p.get_mut("description"))
-    {
-        description.insert_str(0, AGENT_TYPE_UNLESS_BOT);
-    }
-    let mut description = BOT_DESCRIPTION.to_string();
-    if let Some(roster) = roster {
-        description.push_str(&roster_for_schema(roster));
-    }
-    properties.insert(
-        "bot".to_string(),
-        json!({ "type": "string", "description": description }),
-    );
-    if let Some(required) = schema.get_mut("required").and_then(Value::as_array_mut) {
-        required.retain(|name| name != "agent_type");
-    }
+    *description = description.replace("{agents}", &names.join(", "));
 }
 
 /// Build the spawned-call descriptor for a `tools/call` (or, when the
@@ -4425,7 +4219,6 @@ mod tests {
             features,
             custom_agents: Vec::new(),
             disabled_agents: Vec::new(),
-            agent_instances: Vec::new(),
             result_schema: Default::default(),
         }
     }
@@ -4464,14 +4257,10 @@ mod tests {
         let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
         assert_eq!(names, ["start_agent", "tell_agent", "list_agents", "stop_agent"]);
         let schema = |tool: usize| &tools[tool]["inputSchema"];
-        let embedded: Value = serde_json::from_str(TOOL_SCHEMA_JSON).unwrap();
-        assert_eq!(
-            embedded[0]["inputSchema"]["required"],
-            json!(["agent_type", "title", "task"])
-        );
-        // Nobody says who the assistants are, so one may be named in its place.
-        assert_eq!(schema(0)["required"], json!(["title", "task"]));
-        for text in ["title", "task", "options", "working_dir", "worktree"] {
+        assert_eq!(schema(0)["required"], json!(["agent_type", "title", "task"]));
+        let takes = ["agent_type", "title", "task", "options", "working_dir", "worktree"];
+        assert_eq!(schema(0)["properties"].as_object().unwrap().len(), takes.len());
+        for text in takes {
             assert_eq!(schema(0)["properties"][text]["type"], "string", "{text}");
         }
         assert_eq!(schema(1)["required"], json!(["session_id", "message"]));
@@ -4482,17 +4271,44 @@ mod tests {
         }
         assert_eq!(schema(2)["properties"]["cursor"]["type"], "string");
         assert!(schema(2).get("required").is_none());
-        // Every built-in agent can be started, in the embedded order.
-        let agents = schema(0)["properties"]["agent_type"]["enum"]
-            .as_array()
-            .unwrap();
-        let builtin = codeg_protocol::models::agent::BUILTIN_AGENT_TYPES;
-        assert_eq!(agents.len(), builtin.len());
-        for agent in builtin {
-            assert!(agents
-                .iter()
-                .any(|a| a.as_str() == Some(agent.as_wire().as_ref())));
-        }
+    }
+
+    /// The agents `start_agent` names on `ctx`.
+    async fn named_agents(ctx: &CompanionContext) -> Vec<String> {
+        let line = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
+        let resp = unwrap_respond(dispatch_line(ctx, Arc::new(InflightCalls::new()), line).await);
+        let tools = resp.result.unwrap()["tools"].clone();
+        let tools = tools.as_array().unwrap();
+        let start = tools.iter().find(|tool| tool["name"] == "start_agent").unwrap();
+        let agent_type = &start["inputSchema"]["properties"]["agent_type"];
+        // What a mention gives is none of them: nothing may hold it back.
+        assert!(agent_type.get("enum").is_none());
+        let description = agent_type["description"].as_str().unwrap();
+        let names = description.strip_prefix("Agent to run it: ").unwrap();
+        let (names, _) = names.split_once(". ").unwrap();
+        names.split(", ").map(str::to_owned).collect()
+    }
+
+    /// Those the user has, and nothing of their accounts, assistants or costs.
+    #[tokio::test]
+    async fn the_agents_are_the_built_in_ones_but_the_disabled_and_the_custom_ones() {
+        let builtin: Vec<String> =
+            BUILTIN_AGENT_TYPES.iter().map(|agent| agent.as_wire().into_owned()).collect();
+        assert_eq!(named_agents(&ctx()).await, builtin);
+
+        let mut ctx = ctx();
+        ctx.disabled_agents = vec!["codex".into(), "grok".into(), "not-an-agent".into()];
+        // Sent twice, or a built-in one: named once.
+        ctx.custom_agents = vec![
+            "custom:goose".into(),
+            "custom:amp".into(),
+            "custom:goose".into(),
+            "pi".into(),
+        ];
+        let mut expected = builtin;
+        expected.retain(|name| name != "codex" && name != "grok");
+        expected.extend(["custom:goose".to_owned(), "custom:amp".to_owned()]);
+        assert_eq!(named_agents(&ctx).await, expected);
     }
 
     /// An agent at the depth limit writes to others and starts none.
@@ -4508,236 +4324,6 @@ mod tests {
             let resp = unwrap_respond(dispatch_with_features(features, &line).await);
             assert!(resp.error.unwrap().message.contains("unknown tool"));
         }
-    }
-
-    #[tokio::test]
-    async fn custom_agents_extend_the_agent_types_after_the_builtins() {
-        let mut ctx = ctx();
-        // The duplicate and the already-built-in slug exercise the de-dup: a
-        // parent that double-sends (or somehow lists a builtin) must not
-        // produce a corrupted enum.
-        ctx.custom_agents = vec![
-            "custom:goose".into(),
-            "custom:amp".into(),
-            "custom:goose".into(),
-            "codex".into(),
-            "minimax_code".into(),
-        ];
-        let line = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
-        let resp = unwrap_respond(dispatch_line(&ctx, Arc::new(InflightCalls::new()), line).await);
-        let tools = resp.result.unwrap()["tools"].clone();
-        let start = tools
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|t| t["name"] == "start_agent")
-            .cloned()
-            .unwrap();
-        let agents = start["inputSchema"]["properties"]["agent_type"]["enum"]
-            .as_array()
-            .unwrap()
-            .clone();
-        let builtin_count = codeg_protocol::models::agent::BUILTIN_AGENT_TYPES.len();
-        assert_eq!(agents.len(), builtin_count + 2);
-        // Builtins keep the embedded order and come first.
-        assert_eq!(agents[0], "claude_code");
-        assert_eq!(agents[builtin_count], "custom:goose");
-        assert_eq!(agents[builtin_count + 1], "custom:amp");
-    }
-
-    // Disabled builtins are subtracted from the enum (the user's settings
-    // toggles must narrow the advertised targets), the remaining builtins keep
-    // the embedded order, enabled customs still append after them, and a slug
-    // the embedded list doesn't know is a harmless no-op — version skew can
-    // narrow the enum, never corrupt it.
-    #[tokio::test]
-    async fn disabled_agents_are_subtracted_from_the_agent_types() {
-        let mut ctx = ctx();
-        ctx.disabled_agents = vec![
-            "codex".into(),
-            "grok".into(),
-            "minimax_code".into(),
-            "not-an-agent".into(),
-        ];
-        ctx.custom_agents = vec!["custom:goose".into()];
-        let line = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
-        let resp = unwrap_respond(dispatch_line(&ctx, Arc::new(InflightCalls::new()), line).await);
-        let tools = resp.result.unwrap()["tools"].clone();
-        let start = tools
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|t| t["name"] == "start_agent")
-            .cloned()
-            .unwrap();
-        let agents = start["inputSchema"]["properties"]["agent_type"]["enum"]
-            .as_array()
-            .unwrap()
-            .clone();
-        assert_eq!(
-            agents.len(),
-            codeg_protocol::models::agent::BUILTIN_AGENT_TYPES.len() - 3 + 1
-        );
-        assert!(!agents.contains(&serde_json::json!("codex")));
-        assert!(!agents.contains(&serde_json::json!("grok")));
-        assert!(!agents.contains(&serde_json::json!("minimax_code")));
-        // Survivors keep the embedded order, customs still come last.
-        assert_eq!(agents[0], "claude_code");
-        assert_eq!(agents[1], "open_code");
-        assert_eq!(agents[agents.len() - 1], "custom:goose");
-    }
-
-    // An empty disabled list (the parent omitted `--disabled-agents`) leaves
-    // the schema byte-identical to the embedded builtin set — the exact
-    // behavior every pre-flag parent relies on.
-    #[tokio::test]
-    async fn empty_disabled_list_serves_the_embedded_builtin_enum_unchanged() {
-        let line = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
-        let resp = unwrap_respond(dispatch_for_test(line).await);
-        let tools = resp.result.unwrap()["tools"].clone();
-        let start = tools
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|t| t["name"] == "start_agent")
-            .cloned()
-            .unwrap();
-        let agents = start["inputSchema"]["properties"]["agent_type"]["enum"]
-            .as_array()
-            .unwrap()
-            .clone();
-        assert_eq!(
-            agents.len(),
-            codeg_protocol::models::agent::BUILTIN_AGENT_TYPES.len()
-        );
-        assert_eq!(agents[0], "claude_code");
-        assert_eq!(agents[14], "antigravity");
-        assert_eq!(agents[15], "kiro");
-        assert_eq!(agents[16], "zcode");
-        assert_eq!(agents[17], "trae");
-        assert_eq!(agents[18], "command_code");
-        assert_eq!(agents[19], "minimax_code");
-        assert_eq!(agents[20], "copilot");
-    }
-
-    /// `start_agent`'s `agent_type` property after a `tools/list` on `ctx`.
-    async fn listed_agent_type(ctx: &CompanionContext) -> Value {
-        let line = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
-        let resp = unwrap_respond(dispatch_line(ctx, Arc::new(InflightCalls::new()), line).await);
-        let tools = resp.result.unwrap()["tools"].clone();
-        tools
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|t| t["name"] == "start_agent")
-            .unwrap()["inputSchema"]["properties"]["agent_type"]
-            .clone()
-    }
-
-    // Added instances append after the builtins and customs, canonical and
-    // de-duplicated; anything that is not an added instance of an offered kind
-    // (a plain kind, a bad slug, an unknown kind, an unoffered custom) is
-    // skipped — the enum narrows, never corrupts.
-    #[tokio::test]
-    async fn agent_instances_extend_the_agent_types_after_the_customs() {
-        let mut ctx = ctx();
-        ctx.custom_agents = vec!["custom:goose".into()];
-        ctx.agent_instances = vec![
-            "codex@work".into(),
-            "custom:goose@alt".into(),
-            "codex@work".into(),
-            "codex".into(),
-            "codex@Bad".into(),
-            "nope@work".into(),
-            "custom:amp@alt".into(),
-        ];
-        let agent_type = listed_agent_type(&ctx).await;
-        let agents = agent_type["enum"].as_array().unwrap().clone();
-        let builtin_count = codeg_protocol::models::agent::BUILTIN_AGENT_TYPES.len();
-        assert_eq!(agents.len(), builtin_count + 3);
-        assert_eq!(agents[0], "claude_code");
-        assert_eq!(agents[builtin_count], "custom:goose");
-        assert_eq!(agents[builtin_count + 1], "codex@work");
-        assert_eq!(agents[builtin_count + 2], "custom:goose@alt");
-        let description = agent_type["description"].as_str().unwrap();
-        assert!(description.ends_with(AGENT_INSTANCE_SENTENCE), "{description}");
-        assert_eq!(description.matches("@<account>").count(), 1, "{description}");
-    }
-
-    // One that is paid by use is offered under its id, and named as such.
-    #[tokio::test]
-    async fn an_instance_that_is_paid_by_use_is_said_to_be() {
-        let mut ctx = ctx();
-        ctx.disabled_agents = vec!["gemini".into()];
-        ctx.agent_instances = vec![
-            "codex@work".into(),
-            "codex@api=metered".into(),
-            "gemini@api=metered".into(),
-            "claude_code@deepseek=metered".into(),
-        ];
-        let agent_type = listed_agent_type(&ctx).await;
-        let agents = agent_type["enum"].as_array().unwrap().clone();
-        assert_eq!(
-            agents[agents.len() - 3..],
-            [json!("codex@work"), json!("codex@api"), json!("claude_code@deepseek")]
-        );
-        let description = agent_type["description"].as_str().unwrap();
-        let said = format!("{METERED_INSTANCES_SENTENCE}codex@api, claude_code@deepseek.");
-        assert!(description.ends_with(&said), "{description}");
-    }
-
-    // A disabled agent's added instances go with it: the parent already
-    // leaves them out, and the companion drops any whose kind is not offered.
-    #[tokio::test]
-    async fn a_disabled_agents_instances_are_not_offered() {
-        let mut ctx = ctx();
-        ctx.disabled_agents = vec!["codex".into()];
-        ctx.agent_instances = vec!["codex@work".into(), "claude_code@team".into()];
-        let agent_type = listed_agent_type(&ctx).await;
-        let agents = agent_type["enum"].as_array().unwrap().clone();
-        assert!(!agents.contains(&json!("codex")));
-        assert!(!agents.contains(&json!("codex@work")));
-        assert_eq!(agents[agents.len() - 1], "claude_code@team");
-        assert_eq!(
-            agents.len(),
-            codeg_protocol::models::agent::BUILTIN_AGENT_TYPES.len() - 1 + 1
-        );
-    }
-
-    // Nothing offered (none passed, or none valid): the enum and description
-    // are served as they were.
-    #[tokio::test]
-    async fn no_offered_instance_leaves_the_agent_type_as_it_was() {
-        let plain = listed_agent_type(&ctx()).await;
-        let mut ctx = ctx();
-        ctx.disabled_agents = vec!["codex".into()];
-        ctx.agent_instances = vec!["codex@work".into(), "codex@Bad".into()];
-        let mut narrowed = listed_agent_type(&ctx).await;
-        assert!(!narrowed["description"]
-            .as_str()
-            .unwrap()
-            .contains(AGENT_INSTANCE_SENTENCE));
-        // The same as without the instances, codex aside.
-        narrowed["enum"]
-            .as_array_mut()
-            .unwrap()
-            .insert(1, json!("codex"));
-        assert_eq!(narrowed, plain);
-    }
-
-    #[test]
-    fn appending_instances_to_a_list_without_the_tool_is_a_no_op() {
-        let mut tools = json!([{ "name": "tell_agent", "inputSchema": {} }]);
-        let before = tools.clone();
-        append_agent_instances_to_start_enum(&mut tools, &["codex@work".to_string()]);
-        assert_eq!(tools, before);
-        let mut no_enum = json!([{
-            "name": "start_agent",
-            "inputSchema": { "properties": { "agent_type": { "type": "string" } } }
-        }]);
-        let before = no_enum.clone();
-        append_agent_instances_to_start_enum(&mut no_enum, &["codex@work".to_string()]);
-        assert_eq!(no_enum, before);
     }
 
     #[tokio::test]
@@ -6553,7 +6139,6 @@ mod tests {
             features: FEEDBACK_ONLY,
             custom_agents: Vec::new(),
             disabled_agents: Vec::new(),
-            agent_instances: Vec::new(),
             result_schema: Default::default(),
         };
         let inflight = Arc::new(InflightCalls::new());
@@ -6639,7 +6224,6 @@ mod tests {
             features: FEEDBACK_ONLY,
             custom_agents: Vec::new(),
             disabled_agents: Vec::new(),
-            agent_instances: Vec::new(),
             result_schema: Default::default(),
         };
         let inflight = Arc::new(InflightCalls::new());
@@ -7738,8 +7322,8 @@ mod tests {
     /// largest tools once a session goes over it: issue #1363's assistant lost
     /// `dispatch`, `plan_create`, `routine_create` and twenty more that way.
     /// What each kind of session is served, with the most it is likely to carry
-    /// at runtime (custom agents, sources, the assistants, the schema of
-    /// `submit_result`), has to stay well inside it. Over the cap: say less in
+    /// at runtime (custom agents, the schema of `submit_result`), has to stay
+    /// well inside it. Over the cap: say less in
     /// the descriptions, don't raise it.
     #[cfg(unix)]
     #[tokio::test]
@@ -7750,17 +7334,6 @@ mod tests {
                                   computer_launch,computer_clipboard";
         let dir = tempfile::tempdir_in("/tmp").unwrap();
         let (sock, _) = fake_listener(&dir, |msg| match msg {
-            BrokerMessage::ListAssistants(_) => {
-                let assistants: Vec<Value> = (0..12)
-                    .map(|n| {
-                        json!({
-                            "id": 0, "uid": format!("{n:032x}"), "name": "Release manager",
-                            "description": "x".repeat(200), "agent_type": "claude_code"
-                        })
-                    })
-                    .collect();
-                Some(json!({ "assistants": assistants }))
-            }
             BrokerMessage::ResultSchema(_) => {
                 let properties: serde_json::Map<String, Value> = (0..20)
                     .map(|n| {
@@ -7781,7 +7354,6 @@ mod tests {
         ] {
             let mut ctx = result_ctx(&sock, &features);
             ctx.custom_agents = (0..12).map(|n| format!("custom:agent-{n}")).collect();
-            ctx.agent_instances = (0..20).map(|n| format!("codex@account-{n}=metered")).collect();
             let tools = listed(&ctx).await;
             for name in [own, "ask_user_question", "browser_eval", "submit_result"] {
                 assert!(tools.iter().any(|t| t["name"] == name), "{who}: {name}");
@@ -8538,71 +8110,6 @@ mod tests {
         // A parent that isn't there.
         let gone = drive(&self::ctx(), &agent_call("list_agents", json!({}))).await;
         assert_eq!(gone.response.unwrap().error.unwrap().code, -32603);
-    }
-
-    #[cfg(unix)]
-    async fn start_schema(ctx: &CompanionContext) -> Value {
-        let tools = listed(ctx).await;
-        let start = tools.iter().find(|t| t["name"] == "start_agent");
-        start.cloned().unwrap()
-    }
-
-    #[cfg(unix)]
-    fn embedded_start_schema() -> Value {
-        let tools: Vec<Value> = serde_json::from_str(TOOL_SCHEMA_JSON).unwrap();
-        let start = tools.iter().find(|t| t["name"] == "start_agent");
-        start.cloned().unwrap()
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn bot_is_offered_with_the_users_assistants() {
-        use codeg_protocol::acp::delegation::transport::BrokerMessage;
-        let dir = tempfile::tempdir_in("/tmp").unwrap();
-        let (sock, _) = fake_listener(&dir, |msg| match msg {
-            BrokerMessage::ListAssistants(req) => {
-                assert_eq!(req.token, "tok");
-                assert!(req.bots);
-                Some(json!({ "assistants": [{
-                    "id": 0, "uid": "u3", "name": "Reviewer",
-                    "description": "Reviews diffs", "agent_type": "codex"
-                }] }))
-            }
-            _ => None,
-        });
-        let start = start_schema(&ctx_on(&sock)).await;
-        let input = &start["inputSchema"];
-        assert_eq!(input["required"], json!(["title", "task"]));
-        let bot = input["properties"]["bot"]["description"].as_str().unwrap();
-        assert!(bot.starts_with(BOT_DESCRIPTION), "{bot}");
-        assert!(bot.contains("u3: Reviewer [Codex CLI] — Reviews diffs"), "{bot}");
-        assert!(input["properties"]["agent_type"]["description"]
-            .as_str()
-            .unwrap()
-            .starts_with(AGENT_TYPE_UNLESS_BOT));
-        assert_eq!(start["description"], embedded_start_schema()["description"]);
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn bot_is_not_offered_without_assistants_but_is_when_nobody_answers() {
-        use codeg_protocol::acp::delegation::transport::BrokerMessage;
-        let dir = tempfile::tempdir_in("/tmp").unwrap();
-        let (sock, _) = fake_listener(&dir, |msg| match msg {
-            BrokerMessage::ListAssistants(_) => Some(json!({ "assistants": [] })),
-            _ => None,
-        });
-        assert_eq!(start_schema(&ctx_on(&sock)).await, embedded_start_schema());
-
-        // A busy parent: the list is asked for once a session, and a call by
-        // uid needs no roster.
-        let quiet = tempfile::tempdir_in("/tmp").unwrap();
-        let (sock, _) = fake_listener(&quiet, |_| None);
-        let start = start_schema(&ctx_on(&sock)).await;
-        assert_eq!(
-            start["inputSchema"]["properties"]["bot"]["description"],
-            BOT_DESCRIPTION
-        );
     }
 
     // -- submit_result (the `result` group) -----------------------------------

@@ -1,21 +1,20 @@
 //! The owner's assistants as the delegation layer looks them up
 //! ([`AssistantLookup`]): read from the live database and the data dir,
 //! through the personal agent's own rules for which work an assistant runs
-//! on and what its persona says. The ACP layer cannot see the personal agent,
+//! on. The ACP layer cannot see the personal agent,
 //! so it is here, and startup hands it to what starts agents.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use codeg_protocol::acp::delegation::assistants::ROSTER_DESCRIPTION_CAP;
 
 use crate::acp::delegation::assistants::{AssistantLookup, DelegatableAssistant};
 use crate::db::AppDatabase;
 use crate::models::personal_agent_bots::BotAvatar;
 
 /// `AssistantLookup` over the live database (and the data dir, where
-/// their personas are).
+/// their logs are).
 pub struct DbAssistantLookup {
     pub db: Arc<AppDatabase>,
     pub data_dir: PathBuf,
@@ -30,15 +29,10 @@ impl DbAssistantLookup {
             return None;
         }
         let work = crate::personal_agent::dispatch::usable_work(&self.db, &row).await?;
-        let soul = crate::personal_agent::workdir::soul_text(&self.data_dir, &row);
         Some(DelegatableAssistant {
             id: row.id,
             uid: row.uid.clone()?,
             name: crate::personal_agent::messages::display_name(&row),
-            persona: crate::personal_agent::team::persona_head(
-                &soul,
-                ROSTER_DESCRIPTION_CAP,
-            ),
             agent_type: work.agent_type,
             agent_instance: work.pick().fixed,
             agent_options: work.agent_options,

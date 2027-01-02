@@ -733,8 +733,7 @@ where
     };
     // Registered-and-enabled custom agents become extra `start_agent`
     // targets; disabled BUILT-INS are subtracted companion-side
-    // (`--disabled-agents`) so the embedded schema stays the single source of
-    // truth for the builtin list and its order. Either flag is omitted when
+    // (`--disabled-agents`). Either flag is omitted when
     // empty, which also keeps an older codeg-mcp binary — one that rejects
     // unknown flags at startup — working for installations needing neither.
     let (custom_slugs, disabled_builtins) = delegate_target_args(&disabled);
@@ -785,17 +784,6 @@ where
         args.push("--disabled-agents".to_string());
         args.push(disabled_builtins.join(","));
     }
-    // The added instances (`kind@slug`) an agent may name of the kinds offered
-    // above, read now; omitted when there are none, like the two flags above.
-    let agent_instances = if flags.delegation {
-        injection.collab.named_sources(&disabled).await
-    } else {
-        Vec::new()
-    };
-    if !agent_instances.is_empty() {
-        args.push("--agent-instances".to_string());
-        args.push(agent_instances.join(","));
-    }
     server = server.args(args);
     servers.push(McpServer::Stdio(server));
     Some(CompanionInjection {
@@ -811,9 +799,9 @@ where
 }
 
 /// Split the delegate-target adjustments into the two companion flags:
-/// custom agents to APPEND to `start_agent`'s enum (the registered set
-/// minus the disabled ones), and disabled built-ins for the companion to
-/// SUBTRACT from its embedded list. Disabled customs need no subtraction
+/// custom agents `start_agent` names besides the built-in ones (the registered
+/// set minus the disabled ones), and disabled built-ins for the companion to
+/// leave out. Disabled customs need no subtraction
 /// entry — they are simply never appended. The subtraction list is sorted so
 /// the arg string is deterministic regardless of settings-row order.
 pub(super) fn delegate_target_args(disabled_wire_slugs: &[String]) -> (Vec<String>, Vec<String>) {

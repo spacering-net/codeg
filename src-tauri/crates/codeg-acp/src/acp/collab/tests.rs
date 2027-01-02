@@ -6,6 +6,7 @@ mod stage;
 
 use std::time::Duration;
 
+use sea_orm::{ActiveModelTrait, Set};
 use serde_json::json;
 
 use super::sessions::Takes;
@@ -376,6 +377,45 @@ async fn work_that_waits_for_a_limit_is_not_over() {
     next.stage.ends(ui, "Done after all.").await;
     assert!(next.got(rig.root, 1).await.text.contains("Done after all."));
     assert_eq!(next.count(ui), 0, "nothing was sent to it again");
+}
+
+/// It was told not to look after them: of a wait for hours it hears, once.
+#[tokio::test]
+async fn whoever_started_an_agent_hears_that_its_limit_resets_only_in_hours() {
+    use crate::db::entities::conversation_stop::StopState;
+    use codeg_protocol::agent::{AgentInstanceId, OutReason};
+
+    let rig = Rig::new().await;
+    let [soon, late] = [rig.start(rig.root, "soon").await, rig.start(rig.root, "late").await];
+    for (id, minutes) in [(soon, 5), (late, 185)] {
+        let until = chrono::Utc::now() + chrono::Duration::minutes(minutes);
+        let stop = conversation_stop_service::NewStop {
+            conversation_id: id,
+            attempt_id: "turn/1".to_owned(),
+            instance: AgentInstanceId::default_for(crate::models::agent::AgentType::Codex),
+            reason: OutReason::UsageLimit,
+            until: Some(until),
+            state: StopState::Waiting,
+            failure: None,
+            input: None,
+            evidence: None,
+            owner: None,
+            unattended: true,
+        };
+        conversation_stop_service::put(&rig.db.conn, stop).await.unwrap();
+    }
+    for _ in 0..3 {
+        rig.collab.look_around().await;
+    }
+    let told = rig.got(rig.root, 1).await;
+    assert!(!told.asks);
+    let begins = format!(
+        "<codeg-notice session_id=\"{late}\" title=\"late\">\n\
+         It has reached its usage limit, which resets in 3h"
+    );
+    assert!(told.text.starts_with(&begins), "{}", told.text);
+    rig.calm().await;
+    assert_eq!(rig.sent(MessageKind::Notice).await.len(), 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -1054,11 +1094,12 @@ async fn an_answer_no_agent_writes_that_fast_was_written_before_it_read() {
     }
 }
 
-/// Any session of the user's that is open, whatever it may do itself: what
-/// comes of it is for that one to judge.
+/// Any session that is open, whoever runs it and whatever it may do itself:
+/// what comes of it is for that one to judge. But the one an assistant talks in
+/// has no way for it.
 #[tokio::test]
-async fn a_message_gets_to_another_session_of_the_users_and_its_answer_back() {
-    use crate::db::entities::conversation::SOURCE_CLI;
+async fn a_message_gets_to_another_session_and_its_answer_back() {
+    use crate::db::entities::conversation::{self, ConversationKind, SOURCE_CLI};
     use crate::db::test_helpers::seed_conversation;
     use crate::models::agent::AgentType;
 
@@ -1067,7 +1108,14 @@ async fn a_message_gets_to_another_session_of_the_users_and_its_answer_back() {
     let other = seed_conversation(&rig.db, rig.folder, AgentType::ClaudeCode).await;
     let run = seed_conversation(&rig.db, rig.folder, AgentType::ClaudeCode).await;
     conversation_service::set_source(&rig.db.conn, run, SOURCE_CLI).await.unwrap();
-    rig.stage.opens(run);
+    let assistant = seed_conversation(&rig.db, rig.folder, AgentType::ClaudeCode).await;
+    let personal = conversation::ActiveModel {
+        id: Set(assistant),
+        kind: Set(ConversationKind::Personal),
+        ..Default::default()
+    };
+    personal.update(&rig.db.conn).await.unwrap();
+    rig.stage.opens(assistant);
     let refused = |to: i32, why: &'static str| {
         let args = json!({ "session_id": to, "message": "I changed the schema." });
         let rig = &rig;
@@ -1077,16 +1125,28 @@ async fn a_message_gets_to_another_session_of_the_users_and_its_answer_back() {
         }
     };
     refused(other, "Not delivered: it is not open.").await;
-    refused(run, "Codeg runs it").await;
+    refused(assistant, "Not delivered: it takes no messages from other sessions.").await;
 
-    rig.stage.opens(other);
-    rig.stage.takes(other, Takes::Steer);
     for id in [other, run] {
+        rig.stage.opens(id);
+        rig.stage.takes(id, Takes::Steer);
+    }
+    for id in [other, run, assistant] {
         rig.stage.user_begins(id).await;
     }
     let listed = rig.lists(ui, json!({})).await;
-    let line = format!("\nOther sessions at work:\n  {other} · untitled · claude_code · running");
-    assert!(listed.ends_with(&line), "{listed}");
+    let at_work = |id: i32| format!("\n  {id} · untitled · claude_code · running");
+    let both = format!("\nOther sessions at work:{}{}", at_work(other), at_work(run));
+    assert!(listed.ends_with(&both), "{listed}");
+    // One that Codeg runs is through once what came for it is answered for.
+    rig.tells(ui, run, "I changed the schema.").await;
+    rig.got(run, 1).await;
+    rig.stage.ends(run, "noted").await;
+    rig.tells(ui, run, "And the docs.").await;
+    rig.got(run, 2).await;
+    rig.stage.ends(run, "noted").await;
+    rig.calm().await;
+    assert!(rig.collab.is_through(run).await);
     let said = rig.tells(ui, other, "I changed the schema.").await;
     assert!(said.starts_with("Delivered. If it answers"), "{said}");
     let got = rig.got(other, 1).await;

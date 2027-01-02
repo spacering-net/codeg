@@ -448,11 +448,6 @@ pub enum BrokerMessage {
     ComputerAct(BrokerComputerActRequest),
     ComputerLaunch(BrokerComputerLaunchRequest),
     ComputerClipboard(BrokerComputerClipboardRequest),
-    /// Who `start_agent` may start as an assistant right now, for the
-    /// companion's `tools/list` schema roster. Answered
-    /// `{"assistants": [AssistantRosterEntry, ...]}` — always answered, with an
-    /// empty list when the lookup fails.
-    ListAssistants(BrokerListAssistantsRequest),
     /// Liveness probe, carrying no `token`: the answer, `{"ok": true}`, reveals
     /// nothing beyond "the socket is being served". Sent by codeg's own
     /// service-status check (`acp::delegation::service`). Answering it end to end
@@ -464,7 +459,7 @@ pub enum BrokerMessage {
     /// extensions plan), for the companion's `tools/list`. Answered with an
     /// [`ExtensionToolList`]: an empty list for an unknown token, a launch
     /// that was bound no tools, or a caller whose agent hosts its own tools —
-    /// never an error, like [`Self::ListAssistants`].
+    /// never an error.
     ListExtensionTools(BrokerListExtensionToolsRequest),
     /// One call of an extension tool by its model-facing name. Answered with
     /// an [`ExtensionToolCallOutcome`]. The host may take up to its own call
@@ -569,17 +564,6 @@ pub enum ExtensionToolCallOutcome {
     /// tools, or an activation that is no longer the one the tool was bound
     /// to ("the extension was disabled; start a new session").
     Refused { reason: String },
-}
-
-/// See [`BrokerMessage::ListAssistants`].
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BrokerListAssistantsRequest {
-    pub token: String,
-    /// The companion names assistants by uid (`bot`). One from before them
-    /// leaves it out, and is sent only the assistants it can name by
-    /// `assistant_id`.
-    #[serde(default)]
-    pub bots: bool,
 }
 
 /// The wrapped outcome the main process returns over the same socket. What
@@ -999,14 +983,6 @@ pub async fn client_computer_act_round_trip(
 /// it is not checked on.
 pub async fn client_ping(socket_path: &str) -> io::Result<BrokerResponse> {
     raw_round_trip(socket_path, &BrokerMessage::Ping).await
-}
-
-/// Fetch the assistant roster (see [`BrokerMessage::ListAssistants`]).
-pub async fn client_list_assistants_round_trip(
-    socket_path: &str,
-    req: &BrokerListAssistantsRequest,
-) -> io::Result<BrokerResponse> {
-    message_round_trip(socket_path, &BrokerMessage::ListAssistants(req.clone())).await
 }
 
 /// Fetch this launch's extension tools and read back the serialized

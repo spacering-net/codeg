@@ -66,7 +66,7 @@ fn the_internal_suffix_goes_last_after_every_routing_frame() {
     assert_eq!(texts.len(), 4);
     assert_eq!(texts[0], visible);
     assert!(texts[1].contains(r#""agent_type":"codex""#));
-    assert!(texts[2].contains(r#"{"assistant_id":3}"#));
+    assert!(texts[2].contains(r#"{"agent_type":"assistant:3"}"#));
     assert_eq!(texts[3], brief, "the brief is the very last block");
 
     // Delegation off: no routing — but a brief still reaches the child.

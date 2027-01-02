@@ -97,8 +97,7 @@ pub fn refusal(named: &[(String, String)], picked: &Picks) -> Option<String> {
         .iter()
         .find(|pair| !IN_WORDS.contains(&pair.0.as_str()) && !picked.contains(*pair))?;
     Some(format!(
-        "`{key}={value}` was not picked by the user. Only what they pick on the agent's mention \
-         can set `{key}`: leave it out."
+        "`{key}` is the user's to set, and they did not set it to `{value}`: leave it out."
     ))
 }
 

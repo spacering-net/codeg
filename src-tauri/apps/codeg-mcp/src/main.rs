@@ -21,10 +21,7 @@
 //! `--custom-agents` optionally carries the `custom:<id>` slugs registered
 //! in the parent, so `start_agent`'s schema can offer them as targets;
 //! `--disabled-agents` optionally names the built-ins to drop from that
-//! schema so only agents enabled in settings are advertised;
-//! `--agent-instances` optionally carries the added agent instances an agent
-//! may name (`kind@slug`, `=metered` after one that is paid by use), offered as
-//! targets too.
+//! schema so only agents enabled in settings are advertised.
 //! Everything heavyweight — JSON-RPC dispatch, UDS round-trip, MCP tool
 //! schema, cancellation tracking — lives in
 //! the `codeg_mcp` library (`companion`, `relay`, `parent_watcher`) and
@@ -65,20 +62,13 @@ struct Args {
     /// delegation-only).
     features: Option<String>,
     /// Comma-joined `custom:<id>` slugs of the custom ACP agents registered
-    /// in the parent at injection time, appended to `start_agent`'s
-    /// `agent_type` enum. Omitted when the parent has none (the embedded
-    /// builtin-only schema is served unchanged).
+    /// in the parent at injection time, which `start_agent` names behind the
+    /// built-in ones. Omitted when the parent has none.
     custom_agents: Option<String>,
     /// Comma-joined wire slugs of the built-in agents the user has disabled
-    /// in settings, removed from `start_agent`'s `agent_type` enum so
-    /// only launchable targets are advertised. Omitted when nothing is
+    /// in settings, which `start_agent` leaves out. Omitted when nothing is
     /// disabled (disabled customs are simply left out of `--custom-agents`).
     disabled_agents: Option<String>,
-    /// Comma-joined added agent instances (`kind@slug`) enabled at injection
-    /// time, appended to `start_agent`'s `agent_type` enum after the
-    /// built-ins and customs — only those whose kind is still offered.
-    /// Omitted when there are none.
-    agent_instances: Option<String>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -88,7 +78,6 @@ fn parse_args() -> Result<Args, String> {
     let mut features = None;
     let mut custom_agents = None;
     let mut disabled_agents = None;
-    let mut agent_instances = None;
 
     let mut iter = std::env::args().skip(1);
     while let Some(arg) = iter.next() {
@@ -136,15 +125,9 @@ fn parse_args() -> Result<Args, String> {
                         .ok_or_else(|| "--disabled-agents requires a value".to_string())?,
                 );
             }
-            "--agent-instances" => {
-                agent_instances = Some(
-                    iter.next()
-                        .ok_or_else(|| "--agent-instances requires a value".to_string())?,
-                );
-            }
             "--help" | "-h" => {
                 println!(
-                    "codeg-mcp --parent-connection-id <uuid> --socket-path <path> --token <secret> [--parent-pid <pid>] [--features delegation,agents,feedback,ask,sessions,tasks,result] [--custom-agents custom:<id>,...] [--disabled-agents <agent>,...] [--agent-instances <agent>@<account>,...]"
+                    "codeg-mcp --parent-connection-id <uuid> --socket-path <path> --token <secret> [--parent-pid <pid>] [--features delegation,agents,feedback,ask,sessions,tasks,result] [--custom-agents custom:<id>,...] [--disabled-agents <agent>,...]"
                 );
                 std::process::exit(0);
             }
@@ -158,7 +141,6 @@ fn parse_args() -> Result<Args, String> {
         features,
         custom_agents,
         disabled_agents,
-        agent_instances,
     })
 }
 
@@ -193,7 +175,6 @@ async fn main() -> ExitCode {
         features: CompanionFeatures::parse(args.features.as_deref()),
         custom_agents: parse_csv(args.custom_agents.as_deref()),
         disabled_agents: parse_csv(args.disabled_agents.as_deref()),
-        agent_instances: parse_csv(args.agent_instances.as_deref()),
         result_schema: Default::default(),
     };
 

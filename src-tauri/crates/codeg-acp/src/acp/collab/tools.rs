@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use codeg_protocol::acp::delegation::types::without_link;
 use codeg_protocol::agent::{AgentInstanceId, PickReason};
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use serde_json::{json, Value};
@@ -220,7 +221,7 @@ impl Collab {
     async fn answer(&self, caller: &Caller, tool: &str, args: &Value) -> Said {
         let root_id = svc::root_of(self.db(), caller.conversation_id).await.map_err(failed)?;
         if tool != LIST && !self.runs(root_id).await {
-            let why = "These agents are run by another Codeg on this computer now. Go on there.";
+            let why = "Another Codeg on this computer runs these agents now: nothing was done.";
             return Err(why.to_owned());
         }
         let enabled = self.config().enabled;
@@ -238,6 +239,8 @@ impl Collab {
     }
 
     async fn start(&self, caller: &Caller, args: &Value) -> Said {
+        let args = without_link(args);
+        let args = args.as_ref();
         let title = text_of(args, "title").ok_or("`title` is missing.")?;
         let task = text_of(args, "task").ok_or("`task` is missing.")?;
         let worktree = copy_name(args)?;
@@ -364,8 +367,8 @@ impl Collab {
     async fn out_of_reach(&self, id: i32) -> Result<Option<&'static str>, DbError> {
         let row = svc::session(self.db(), id).await?;
         let root_id = row.as_ref().map_or(id, |row| row.root_id);
-        if svc::users_own(self.db(), &[root_id]).await?.is_empty() {
-            return Ok(Some("Codeg runs it for a task, an automation, an assistant or a command."));
+        if svc::open_to_all(self.db(), &[root_id]).await?.is_empty() {
+            return Ok(Some("it takes no messages from other sessions."));
         }
         if row.as_ref().is_some_and(|row| row.paused_at.is_some()) {
             return Ok(Some(STOPPED));
@@ -718,7 +721,7 @@ impl Collab {
                             "waiting for its usage limit, which resets in {}",
                             how_long(now, until)
                         ),
-                        None => "waiting for the user to choose how it goes on".to_owned(),
+                        None => "waiting for the user".to_owned(),
                     });
                 }
                 let quiet = step.filter(|step| now - step.at > QUIET);
@@ -757,7 +760,7 @@ impl Collab {
         })
     }
 
-    /// How one of the user's own stands.
+    /// How one stands that no agent started.
     async fn stands_outside(&self, row: &SessionRow) -> String {
         let id = row.conversation_id;
         let step = self.sessions().last_step(id).await;
@@ -771,7 +774,7 @@ impl Collab {
         }
     }
 
-    /// The user's own sessions that are in a turn here, outside the tree of
+    /// The sessions that are in a turn here, outside the tree of
     /// `own`: those in the same directory first, where what one does matters
     /// most to the other.
     async fn others(
@@ -791,7 +794,7 @@ impl Collab {
             .collect();
         let ids: Vec<i32> = turns.keys().copied().collect();
         let mut out = Vec::new();
-        for there in svc::users_own(self.db(), &ids).await? {
+        for there in svc::open_to_all(self.db(), &ids).await? {
             let id = there.id;
             let folder = folder_service::get_folder_by_id(self.db(), there.folder_id).await?;
             let elsewhere = folder.map(|folder| folder.path).filter(|dir| dir != here);

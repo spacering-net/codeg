@@ -2,33 +2,28 @@
 //! name, whether one can run a child right now, and which one a child
 //! conversation is on (written with the child row itself).
 //!
-//! What the agent names itself it picks by itself: a source with "Use
-//! automatically" off is neither offered nor taken, unless the user chose it
-//! for what that agent runs in the background.
+//! An agent isn't told of them; it names one when the user did. A source with
+//! "Use automatically" off isn't taken, unless the user chose it for what that
+//! agent runs in the background.
 //!
 //! A target is `kind` (by the rules) or `kind@slug` (a source beside the
 //! kind's own settings). The own settings are checked where the kind is (a
 //! disabled agent fails to launch); only the others are looked up here.
 
-use std::collections::{BTreeMap, HashSet};
 use std::path::{Component, Path};
 
-use codeg_protocol::acp::delegation::types::METERED_TARGET;
 use codeg_protocol::agent::{
-    AgentInstanceId, BackgroundRule, Billing, NoSource, PickOutcome, PickReason, Picked, SourceType,
+    AgentInstanceId, BackgroundRule, NoSource, PickOutcome, PickReason, Picked,
 };
 use sea_orm::{
     ColumnTrait, ConnectionTrait, DatabaseConnection, DbErr, EntityTrait, QueryFilter, QueryOrder,
 };
 
 use crate::acp::manager::launch_dir_matches;
-use crate::agents::catalog;
 use crate::agents::history_group::lexical_normal;
 use crate::db::entities::{agent_instance, conversation, folder};
 use crate::db::error::DbError;
-use crate::db::service::{
-    agent_instance_service, conversation_source_service, model_provider_service,
-};
+use crate::db::service::{agent_instance_service, conversation_source_service};
 use crate::db::AppDatabase;
 use crate::models::agent::AgentType;
 use crate::models::AgentPick;
@@ -152,14 +147,20 @@ pub(crate) async fn folder_at(
         .find(|row| launch_dir_matches(Some(&dir), &row.path)))
 }
 
-/// Why an agent may not name `instance` itself; `None` when it may. A read that
-/// fails refuses: running on one that may be switched off is worse than not
-/// running.
+/// Why an agent may not name `instance`; `None` when it may. A read that fails
+/// refuses: running on one that may be switched off is worse than not running.
 pub async fn naming_refusal(
     db: &AppDatabase,
     data_dir: &Path,
     instance: &AgentInstanceId,
 ) -> Option<String> {
+    let row = agent_instance_service::get_row(&db.conn, instance).await;
+    if !instance.is_default() && matches!(row, Ok(None)) {
+        let kind = instance.kind();
+        let mut known = vec![kind.as_wire().into_owned()];
+        known.extend(nameable_sources(&db.conn, kind).await);
+        return Some(format!("There is no `{instance}`. There are: {}.", known.join(", ")));
+    }
     match picker::is_automatic(db, data_dir, instance).await {
         Ok(true) => return None,
         Ok(false) => {}
@@ -175,10 +176,11 @@ pub async fn naming_refusal(
     if chosen {
         return None;
     }
-    let name = start::name_of(&db.conn, instance).await;
+    let kind = instance.kind();
     Some(format!(
-        "\"Use automatically\" is off for the connection {name} ({instance}): only the user can \
-         choose it, in the settings"
+        "Only the user can choose `{instance}`, in the settings. `{kind}` alone runs on what they \
+         set up for it.",
+        kind = kind.as_wire()
     ))
 }
 
@@ -227,83 +229,22 @@ pub async fn conversation_of_session<C: ConnectionTrait>(
     Ok(rows.into_iter().nth(own.unwrap_or(0)))
 }
 
-/// The sources `start_agent` may name (`kind@slug`), appended to its
-/// `agent_type` enum through `--agent-instances`: enabled, used automatically
-/// and not removed, of a kind that is offered itself — a built-in not in
-/// `disabled_wire_slugs`, or a registered custom agent not in it; each kind's
-/// in its list's order. One known to be paid by use has [`METERED_TARGET`]
-/// after it. A read that fails lists none: the list only narrows what the
-/// agent is told, and the spawn-time refusals ([`naming_refusal`],
-/// [`source_of_child`]) stay the hard gate.
-pub async fn delegate_instance_targets(
-    conn: &DatabaseConnection,
-    disabled_wire_slugs: &[String],
-) -> Vec<String> {
-    let rows = match agent_instance_service::list_rows(conn, None, false).await {
-        Ok(rows) => rows,
-        Err(e) => {
-            tracing::warn!(target: "codeg_lib::acp::delegation::instances",
-                "[delegation] reading the sources failed ({e}); none offered this launch"
-            );
-            return Vec::new();
-        }
-    };
-    let disabled: HashSet<&str> = disabled_wire_slugs.iter().map(String::as_str).collect();
-    let customs: HashSet<AgentType> = crate::acp::custom_registry::all().into_iter().collect();
-    let mut targets = Vec::new();
-    for row in rows.iter().filter(|row| row.enabled && row.auto_use) {
-        let Ok(id) = row.id.parse::<AgentInstanceId>() else {
-            continue;
-        };
-        let kind = id.kind();
-        let offered = !disabled.contains(&*kind.as_wire())
-            && (!kind.is_custom() || customs.contains(&kind));
-        if id.is_default() || !offered {
-            continue;
-        }
-        let mut target = id.to_string();
-        if is_metered(conn, kind, row).await {
-            target.push_str(METERED_TARGET);
-        }
-        targets.push(target);
-    }
-    targets
-}
-
-/// Whether `row` is known to be paid by use: a key of `kind`'s own vendor, or
-/// a provider that charges so.
-async fn is_metered(
-    conn: &DatabaseConnection,
-    kind: AgentType,
-    row: &agent_instance::Model,
-) -> bool {
-    match agent_instance_service::source_type_of(row) {
-        SourceType::Login => {
-            let env: BTreeMap<String, String> = row
-                .env_json
-                .as_deref()
-                .and_then(|raw| serde_json::from_str(raw).ok())
-                .unwrap_or_default();
-            catalog::own_key(kind)
-                .and_then(|form| env.get(&form.env))
-                .is_some_and(|key| !key.trim().is_empty())
-        }
-        SourceType::Provider => {
-            let Some(id) = row.model_provider_id else {
-                return false;
-            };
-            let Ok(Some(provider)) = model_provider_service::get_by_id(conn, id).await else {
-                return false;
-            };
-            match provider.billing.as_deref().and_then(Billing::parse) {
-                Some(billing) => billing == Billing::Metered,
-                None => provider
-                    .preset_id
-                    .is_some_and(|preset| METERED_PRESETS.contains(&preset.as_str())),
-            }
-        }
-        SourceType::Own | SourceType::BuiltIn => false,
-    }
+/// The sources of `kind` an agent may name (`kind@slug`), in its list's order:
+/// enabled, used automatically and not removed. What is set up, whether it can
+/// run now or not; none when that can't be read.
+async fn nameable_sources(conn: &DatabaseConnection, kind: AgentType) -> Vec<String> {
+    let rows = agent_instance_service::list_rows(conn, Some(kind), false).await;
+    let rows = rows.unwrap_or_else(|error| {
+        tracing::warn!(target: "codeg_lib::acp::delegation::instances",
+            %error, "[delegation] the sources were not read");
+        Vec::new()
+    });
+    rows.iter()
+        .filter(|row| row.enabled && row.auto_use)
+        .filter_map(|row| row.id.parse::<AgentInstanceId>().ok())
+        .filter(|id| !id.is_default())
+        .map(|id| id.to_string())
+        .collect()
 }
 
 #[cfg(test)]
@@ -314,11 +255,8 @@ mod tests {
     use super::*;
     use crate::acp::delegation::link::DelegationLink;
     use crate::db::service::agent_instance_service::{InstancePatch, NewInstance};
-    use crate::db::service::agent_setting_service::ProviderBindingColumns;
-    use crate::db::service::model_provider_service::ProviderFields;
     use crate::db::service::{conversation_service, folder_service};
     use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
-    use crate::models::model_provider::ProviderProtocol;
 
     fn id(raw: &str) -> AgentInstanceId {
         raw.parse().expect("a valid id")
@@ -525,27 +463,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_offered_sources_are_those_the_rules_may_use_of_the_kinds_offered() {
+    async fn one_that_names_a_source_there_is_none_of_hears_which_there_are() {
         let db = fresh_in_memory_db().await;
-        add(&db.conn, AgentType::Codex, "work").await;
-        add(&db.conn, AgentType::Codex, "off").await;
-        add(&db.conn, AgentType::Codex, "gone").await;
-        add(&db.conn, AgentType::Codex, "mine").await;
+        let dir = tempfile::tempdir().unwrap();
+        for slug in ["work", "off", "gone", "mine"] {
+            add(&db.conn, AgentType::Codex, slug).await;
+        }
         add(&db.conn, AgentType::ClaudeCode, "team").await;
         disable(&db.conn, "codex@off").await;
         by_hand_only(&db.conn, "codex@mine").await;
-        agent_instance_service::tombstone(&db.conn, &id("codex@gone"))
-            .await
-            .unwrap();
-
+        let gone = id("codex@gone");
+        agent_instance_service::tombstone(&db.conn, &gone).await.unwrap();
+        let refused = naming_refusal(&db, dir.path(), &id("codex@nope")).await;
         assert_eq!(
-            delegate_instance_targets(&db.conn, &[]).await,
-            ["claude_code@team", "codex@work"].map(String::from)
-        );
-        // Claude Code switched off: its sources go with it.
-        assert_eq!(
-            delegate_instance_targets(&db.conn, &["claude_code".to_string()]).await,
-            ["codex@work".to_string()]
+            refused.as_deref(),
+            Some("There is no `codex@nope`. There are: codex, codex@work.")
         );
     }
 
@@ -566,7 +498,7 @@ mod tests {
         };
         assert_eq!(named("codex@work").await, None);
         let mine = named("codex@mine").await.expect("refused");
-        assert!(mine.contains("codex@mine") && mine.contains("only the user"), "{mine}");
+        assert!(mine.starts_with("Only the user can choose `codex@mine`"), "{mine}");
 
         let policy = SourcePolicy {
             background: BackgroundRule::Fixed {
@@ -578,81 +510,4 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(named("codex@mine").await, None);
-    }
-
-    /// Said where it is known: a vendor's key, a provider the user marked, or
-    /// a preset that only sells by use.
-    #[tokio::test]
-    async fn an_offered_source_that_is_paid_by_use_says_so() {
-        let db = fresh_in_memory_db().await;
-        let (codex, grok) = (AgentType::Codex, AgentType::Grok);
-        let var = catalog::own_key(grok).expect("a key of its vendor").env.clone();
-        let key = BTreeMap::from([(var, "sk-test-only".to_owned())]);
-        agent_instance_service::create(&db.conn, NewInstance::key(grok, "a-key", key))
-            .await
-            .unwrap();
-        add(&db.conn, grok, "b-login").await;
-        for (slug, preset_id, billing) in [
-            ("b-marked", None, Some(Billing::Metered)),
-            ("c-preset", Some("deepseek"), None),
-            ("d-plan", Some("deepseek"), Some(Billing::Plan)),
-            ("e-either", Some("zhipu"), None),
-            ("f-unknown", None, None),
-        ] {
-            let fields = ProviderFields {
-                name: slug.to_owned(),
-                preset_id: preset_id.map(str::to_owned),
-                billing,
-                ..Default::default()
-            };
-            let provider = model_provider_service::create(&db.conn, fields).await.unwrap();
-            let binding = ProviderBindingColumns {
-                provider_id: Some(provider.id),
-                protocol: Some(ProviderProtocol::OpenaiResponses.as_str().to_owned()),
-                model: None,
-            };
-            let new = NewInstance::provider(codex, slug, binding);
-            agent_instance_service::create(&db.conn, new).await.unwrap();
-        }
-        assert_eq!(
-            delegate_instance_targets(&db.conn, &[]).await,
-            [
-                "codex@b-marked=metered",
-                "codex@c-preset=metered",
-                "codex@d-plan",
-                "codex@e-either",
-                "codex@f-unknown",
-                "grok@a-key=metered",
-                "grok@b-login",
-            ]
-            .map(String::from)
-        );
-    }
-
-    #[test]
-    fn the_presets_paid_by_use_are_the_interfaces() {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../src/lib/provider-presets.ts"
-        );
-        let source = std::fs::read_to_string(path).expect("read provider-presets.ts");
-        let metered: Vec<&str> = source
-            .split("\n    id: \"")
-            .skip(1)
-            .filter(|preset| preset.contains("\n    billing: \"metered\""))
-            .filter_map(|preset| preset.split('"').next())
-            .collect();
-        assert_eq!(metered, METERED_PRESETS);
-    }
-
-    #[tokio::test]
-    async fn an_unregistered_custom_agents_sources_are_not_offered() {
-        let db = fresh_in_memory_db().await;
-        let kind = AgentType::custom("b3-never-registered").unwrap();
-        let alt = NewInstance::key(kind, "alt", Default::default());
-        agent_instance_service::create(&db.conn, alt)
-            .await
-            .expect("added");
-        assert!(delegate_instance_targets(&db.conn, &[]).await.is_empty());
-    }
-}
+    }}
