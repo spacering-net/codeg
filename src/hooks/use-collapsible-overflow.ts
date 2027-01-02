@@ -29,9 +29,9 @@ function remember(contentKey: unknown, overflowing: boolean) {
 
 /**
  * Whether the block is as tall as its height cap lets it be. One that isn't
- * hides nothing, though its content may reach past it: an avatar's mark hangs
- * a pixel or two below the line it is in. A block clamped another way
- * (`line-clamp-*`) has no such cap to go by.
+ * hides nothing, though its content may reach past it: the drawing of an
+ * assistant's face is larger than the face, for it to move in (`FACE_ROOM`). A
+ * block clamped another way (`line-clamp-*`) has no such cap to go by.
  */
 function isAtItsCap(el: HTMLElement): boolean {
   const cap = parseFloat(getComputedStyle(el).maxHeight)

@@ -52,14 +52,15 @@ describe("CollapsibleUserMessage", () => {
   })
 
   it("has no toggle for a line that something reaches past", () => {
-    // An assistant's avatar hangs below its line; the cap is far off.
-    restoreMetrics = mockClampLayout(27, 24)
+    // The room round an assistant's face, as a browser lays it out; the cap is
+    // far off.
+    restoreMetrics = mockClampLayout(27, 20)
     const style = vi
       .spyOn(window, "getComputedStyle")
       .mockReturnValue({ maxHeight: "240px" } as CSSStyleDeclaration)
     const offsetHeight = vi
       .spyOn(HTMLElement.prototype, "offsetHeight", "get")
-      .mockReturnValue(24)
+      .mockReturnValue(20)
 
     render(
       <NextIntlClientProvider locale="en" messages={enMessages}>
