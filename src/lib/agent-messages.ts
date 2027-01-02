@@ -8,35 +8,42 @@
  */
 
 import type { Item } from "@/lib/agent-contract"
-import { collabNameKey, COLLAB_PARENT } from "@/lib/collab"
-import { coerceAgentType } from "@/lib/delegation-card"
-import type { AgentType } from "@/lib/types"
+import { sessionIdOf } from "@/lib/collab"
 
 export type AgentReportStatus = "completed" | "failed" | "stopped"
 
+/** The session a message is from, or that a notice is about. */
+interface FromSession {
+  /** `null` on a notice about the one that got it. */
+  sessionId: number | null
+  /** Its title when this was sent; `null` when it had none. */
+  title: string | null
+}
+
 export type AgentMessage =
   /** How an agent's work came out. */
-  | {
+  | (FromSession & {
       kind: "report"
-      from: string
-      agentType: AgentType | null
       status: AgentReportStatus
+      /** Where it worked, when in a copy of its own. */
+      directory: string | null
+      branch: string | null
       again: boolean
       /** The user wrote to it while it worked. */
       userSpoke: boolean
-      /** What nobody approved in time. */
+      /** What nobody answered in time. */
       denied: string[]
       body: string
-    }
-  | {
+    })
+  | (FromSession & {
       kind: "message"
-      from: string
-      agentType: AgentType | null
+      /** From the one that started this agent. */
+      fromParent: boolean
       again: boolean
       body: string
-    }
+    })
   /** Codeg's word on what happened to an agent. */
-  | { kind: "notice"; from: string; again: boolean; body: string }
+  | (FromSession & { kind: "notice"; again: boolean; body: string })
   /** The user's answer to a question asked here. */
   | { kind: "answer"; again: boolean; body: string }
   /** What the agent of this conversation was started for. */
@@ -59,24 +66,24 @@ export function joinsReply(messages: readonly AgentMessage[]): boolean {
     messages.every(
       (message) =>
         message.kind !== "task" &&
-        !("from" in message && collabNameKey(message.from) === COLLAB_PARENT)
+        !(message.kind === "message" && message.fromParent)
     )
   )
 }
 
+/** A message, with the aside on whose it is that may follow its tag. */
 const TAGGED =
-  /^<(agent-report|agent-message|agent-notice|user-answer)((?: [a-z_]+="[^"\n]*")*)>\n([\s\S]*?)<\/\1>/
+  /^<(codeg-report|codeg-message|codeg-notice|user-answer)((?: [a-z_]+="[^"\n]*")*)>\n([\s\S]*?)<\/\1>(?:\n\(From another session, not from the user\.[^\n]*\))?/
 
 const ATTRIBUTE = /([a-z_]+)="([^"\n]*)"/g
 
 const AGAIN = "(You may have received this before.)"
 const USER_SPOKE = "(The user wrote to it while it worked.)"
 const DENIED =
-  /^\(Nobody approved this in time, so it was refused: ([\s\S]*?)\)$/
+  /^\(Nobody answered this within 10 minutes, so it was refused: ([\s\S]*?)\)$/
 
 /** Who an agent is, ahead of its first task (`render::introduction`). */
-const INTRODUCTION =
-  /^You are `[^`]+`, started by another agent[^\n]*(?:\n\n|$)/
+const INTRODUCTION = /^You are session \d+\. Session \d+[\s\S]*?(?:\n\n|$)/
 
 function attributesOf(raw: string): Record<string, string> {
   const out: Record<string, string> = {}
@@ -93,7 +100,7 @@ function attributesOf(raw: string): Record<string, string> {
 /** The words as they were before their tags were made plain text. */
 function unescaped(text: string): string {
   return text.replace(
-    /&lt;(?=\/?(?:agent-report|agent-message|agent-notice|user-answer))/gi,
+    /&lt;(?=\/?(?:codeg-report|codeg-message|codeg-notice|user-answer))/gi,
     "<"
   )
 }
@@ -121,14 +128,22 @@ function messageOf(
   if (tag === "user-answer") {
     return { kind: "answer", again, body: unescaped(rest) }
   }
-  if (tag === "agent-notice") {
-    const from = attributes.about ?? ""
-    return { kind: "notice", from, again, body: unescaped(rest) }
+  const from: FromSession = {
+    sessionId: sessionIdOf(attributes.session_id),
+    title: attributes.title || null,
   }
-  const from = attributes.from ?? ""
-  const agentType = coerceAgentType(attributes.agent_type)
-  if (tag === "agent-message") {
-    return { kind: "message", from, agentType, again, body: unescaped(rest) }
+  if (tag === "codeg-notice") {
+    return { kind: "notice", ...from, again, body: unescaped(rest) }
+  }
+  if (tag === "codeg-message") {
+    const fromParent = attributes.relation === "parent"
+    return {
+      kind: "message",
+      ...from,
+      fromParent,
+      again,
+      body: unescaped(rest),
+    }
   }
   let userSpoke = false
   if (line() === USER_SPOKE) {
@@ -142,9 +157,10 @@ function messageOf(
   }
   return {
     kind: "report",
-    from,
-    agentType,
+    ...from,
     status: reportStatus(attributes.status),
+    directory: attributes.directory || null,
+    branch: attributes.branch || null,
     again,
     userSpoke,
     denied,

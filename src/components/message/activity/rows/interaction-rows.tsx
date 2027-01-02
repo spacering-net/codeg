@@ -134,16 +134,13 @@ export const FeedbackRow = memo(function FeedbackRow({
   const failed = tool.status === "failed"
   const [open, setOpen] = useDisclosure(step.key, { defaultOpen: true })
   const entries = outcome?.entries ?? []
-  const { deliveryId = null, messages = [] } = outcome?.fromAgents ?? {}
-  const agentsRows = messages.map((message, index) => (
+  const agentsRows = (outcome?.fromAgents ?? []).map((message, index) => (
     <AgentMessageRow
       key={index}
       step={{
         type: "agent-message",
         key: `${step.key}:agents:${index}`,
         message,
-        deliveryId,
-        index,
       }}
     />
   ))

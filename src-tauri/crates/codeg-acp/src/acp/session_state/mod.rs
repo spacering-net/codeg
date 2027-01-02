@@ -318,6 +318,15 @@ pub struct SessionState {
     /// Size is human-bounded (one entry per note the user types this turn).
     pub feedback: Vec<FeedbackItem>,
 
+    /// Who waits to hear whether the agent refuses after all what was put into
+    /// its turn, by its id: a delivery of `acp::collab`, which is no note of
+    /// the user's. Not turn-scoped: the refusal may come after the turn.
+    /// Backend-internal.
+    pub(crate) steer_refusals: std::collections::HashMap<String, tokio::sync::oneshot::Sender<()>>,
+    /// The turn (its `turns_completed`) the agent last refused a delivery in.
+    /// Backend-internal.
+    pub(crate) steer_refused_in: Option<u64>,
+
     /// This connection's answered permission requests, as records about their
     /// tool calls (`AcpEvent::ToolApproval`), oldest first, one per tool call.
     /// NOT turn-scoped: the transcript keeps drawing a call's approval after
@@ -1233,6 +1242,8 @@ impl SessionState {
             agent_tools_available: false,
             must_resume: false,
             feedback: Vec::new(),
+            steer_refusals: std::collections::HashMap::new(),
+            steer_refused_in: None,
             tool_approvals: Vec::new(),
             background_outstanding: 0,
             background_outstanding_tasks: Vec::new(),

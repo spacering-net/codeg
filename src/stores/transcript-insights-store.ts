@@ -145,8 +145,8 @@ function sameSubAgent(a: SubAgentSource, b: SubAgentSource): boolean {
       isStartedAgent(b) &&
       a.parentToolUseId === b.parentToolUseId &&
       a.conversationId === b.conversationId &&
-      a.started.name === b.started.name &&
-      a.started.runId === b.started.runId &&
+      a.started.sessionId === b.started.sessionId &&
+      a.started.title === b.started.title &&
       a.started.task === b.started.task &&
       a.started.agentType === b.started.agentType
     )

@@ -2188,7 +2188,7 @@ mod tests {
         state.apply_event(&AcpEvent::AgentsAtWork {
             agents: vec![crate::acp::types::AgentAtWork {
                 conversation_id: agent,
-                name: "ui".into(),
+                title: "ui".into(),
             }],
             mail: false,
             asks: false,

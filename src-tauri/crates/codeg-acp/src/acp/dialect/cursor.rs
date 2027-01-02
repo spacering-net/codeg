@@ -288,36 +288,27 @@ fn companion_title(frame: &ToolFrame<'_>, memory: &mut CursorMemory) -> Option<&
 /// never for a native tool whose output echoes one of these.
 fn companion_title_from_content(content: Option<&str>) -> Option<&'static str> {
     let text = content?.trim_start();
-    if !text.starts_with('{') {
-        return None;
+    if let Some(rest) = text.strip_prefix("You are session ") {
+        let is_list = rest.starts_with(|c: char| c.is_ascii_digit());
+        return is_list.then_some("codeg-mcp__list_agents");
     }
     let said: Map<String, Value> = serde_json::from_str(text).ok()?;
-    let is_text = |key: &str| said.get(key).is_some_and(Value::is_string);
-    if let Some(status) = said.get("status").and_then(Value::as_str) {
-        let own = match status {
-            "started" => is_text("run_id"),
-            "delivered" | "accepted" => said.get("message_id").is_some_and(Value::is_i64),
-            // Nothing in it is Codeg's alone, so there may be nothing else.
-            "stopped" | "idle" => is_text("note") && said.len() == 3,
-            _ => false,
-        };
-        return match status {
-            _ if !own || !is_text("name") => None,
-            "started" => Some("codeg-mcp__start_agent"),
-            "stopped" | "idle" => Some("codeg-mcp__stop_agent"),
-            _ => Some("codeg-mcp__tell_agent"),
-        };
+    let is_id = |key: &str| said.get(key).is_some_and(Value::is_i64);
+    let message = said.get("message")?.as_str()?;
+    if !is_id("session_id") {
+        return None;
     }
-    let agents = said.get("agents")?.as_array()?;
-    let is_listed = |agent: &Value| {
-        ["name", "relation", "status"]
-            .iter()
-            .all(|key| agent.get(key).is_some_and(Value::is_string))
-    };
-    let is_list = said.keys().all(|key| matches!(key.as_str(), "you" | "agents" | "note"))
-        && agents.iter().all(is_listed)
-        && (!agents.is_empty() || is_text("note"));
-    is_list.then_some("codeg-mcp__list_agents")
+    if is_id("message_id") {
+        return Some("codeg-mcp__tell_agent");
+    }
+    // Nothing in the other two is Codeg's alone, so there may be nothing else.
+    if said.len() != 2 {
+        return None;
+    }
+    Some(match message.starts_with("Starting.") {
+        true => "codeg-mcp__start_agent",
+        false => "codeg-mcp__stop_agent",
+    })
 }
 
 #[cfg(test)]
@@ -616,7 +607,7 @@ mod tests {
     /// and only until it settles.
     #[tokio::test]
     async fn an_identity_less_mcp_call_is_titled_from_its_result() {
-        let ack = content(r#"{"name":"ui","run_id":"r1","status":"started"}"#);
+        let ack = content(r#"{"session_id":7,"message":"Starting."}"#);
         let generic = Some(crate::acp::lifecycle::CURSOR_IDENTITYLESS_MCP_TITLE);
 
         let mut memory = DialectState::default();
@@ -648,32 +639,20 @@ mod tests {
     fn a_result_says_which_agent_tool_it_is_of() {
         for (result, title) in [
             (
-                r#"  {"name":"ui","note":"Its report comes.","run_id":"r1","status":"started"}"#,
+                r#"  {"session_id":10207,"message":"Starting. Its report will wake you."}"#,
                 "codeg-mcp__start_agent",
             ),
             (
-                r#"{"message_id":7,"name":"ui","status":"delivered"}"#,
+                r#"{"session_id":10208,"message_id":57,"message":"Delivered."}"#,
                 "codeg-mcp__tell_agent",
             ),
             (
-                r#"{"message_id":8,"name":"parent","note":"It arrives.","status":"accepted"}"#,
-                "codeg-mcp__tell_agent",
-            ),
-            (
-                r#"{"agents":[{"agent_type":"codex","name":"ui","relation":"child","status":"running"}]}"#,
-                "codeg-mcp__list_agents",
-            ),
-            (
-                r#"{"agents":[],"note":"You have started no agents."}"#,
-                "codeg-mcp__list_agents",
-            ),
-            (
-                r#"{"name":"ui","note":"It keeps what it knows.","status":"stopped"}"#,
+                r#"{"session_id":10207,"message":"It had already finished."}"#,
                 "codeg-mcp__stop_agent",
             ),
             (
-                r#"{"name":"ui","note":"It was not working on anything.","status":"idle"}"#,
-                "codeg-mcp__stop_agent",
+                "You are session 10198, in /work/codeg.\n\nNobody else is at work.",
+                "codeg-mcp__list_agents",
             ),
         ] {
             assert_eq!(companion_title_from_content(Some(result)), Some(title), "{result}");
@@ -683,16 +662,13 @@ mod tests {
     #[test]
     fn a_result_of_another_server_keeps_its_title() {
         for result in [
-            // A service somebody started, a process that is stopped.
-            r#"{"name":"db","status":"started"}"#,
-            r#"{"name":"db","note":"","pid":4,"status":"stopped"}"#,
-            r#"{"name":"db","message_id":"m-1","status":"delivered"}"#,
-            r#"{"message_id":7,"status":"accepted"}"#,
-            // Agents of somebody else's.
-            r#"{"agents":[{"id":1,"name":"ui"}]}"#,
+            r#"{"session_id":"9f2c","message":"Starting."}"#,
+            r#"{"session_id":7,"message":"Stopped.","pid":4}"#,
+            r#"{"session_id":7,"status":"stopped"}"#,
+            r#"{"message_id":7,"message":"Delivered."}"#,
             r#"{"agents":[]}"#,
-            r#"{"agents":[{"name":"a","relation":"b","status":"c"}],"total":1}"#,
-            "There is no agent `ui`.",
+            "You are session lead.",
+            "There is no session 10999.",
             "ls -la ok",
         ] {
             assert_eq!(companion_title_from_content(Some(result)), None, "{result}");

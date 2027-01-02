@@ -1047,7 +1047,7 @@ async fn the_agents_it_started_do_not_end_with_its_agent() {
     let state = rig.manager.get_state(&live.connection_id).await.unwrap();
     state.write().await.agents_at_work = vec![AgentAtWork {
         conversation_id: 99,
-        name: "docs".to_owned(),
+        title: "docs".to_owned(),
     }];
     pick(&rig, id, &codex).await.unwrap();
     let next = rig.moves.next(id).await.expect("it is picked");

@@ -392,7 +392,7 @@ async fn round_with_an_agent(
 fn agents_at_work(names: &[&str]) -> AcpEvent {
     let agents = names.iter().map(|name| crate::acp::types::AgentAtWork {
         conversation_id: 99,
-        name: (*name).to_owned(),
+        title: (*name).to_owned(),
     });
     AcpEvent::AgentsAtWork {
         agents: agents.collect(),

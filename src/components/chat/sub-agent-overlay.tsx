@@ -2,8 +2,8 @@
 
 /**
  * Inline-start overlay listing the agents the conversation started
- * (`useCollabTree`), those done included: each keeps its conversation and its
- * name, and can be written to again.
+ * (`useCollabTree`), those done included: each keeps its conversation, and can
+ * be written to again.
  *
  * Mirrors `AgentPlanOverlay`: a bullet chip that opens into a card, and nothing
  * when there is nothing to list. Positioning (absolute inline-start/top) is

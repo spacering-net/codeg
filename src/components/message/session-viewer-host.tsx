@@ -37,7 +37,7 @@ import {
 } from "@/components/message/session-viewer-host-context"
 import { SubAgentSessionDialog } from "@/components/message/sub-agent-session-dialog"
 import { SubagentSessionDialog } from "@/components/message/subagent-session-dialog"
-import { useCollabIdentity } from "@/components/message/use-collab-identity"
+import { useCollabSession } from "@/components/message/use-collab-session"
 import { Button } from "@/components/ui/button"
 import { useCollabSelect } from "@/hooks/use-collab-tree"
 import {
@@ -147,8 +147,8 @@ export function SessionViewerHost({
   )
 }
 
-/** The conversation of an agent another one started, titled with its name. To
- *  be read here; the user writes to the agent in a tab of it. */
+/** The conversation of an agent another one started. To be read here; the user
+ *  writes to the agent in a tab of it. */
 function CollabViewer({
   conversationId,
   open,
@@ -161,7 +161,9 @@ function CollabViewer({
   const agent = useCollabSelect(conversationId, (tree) =>
     collabAgent(tree, conversationId)
   )
-  const identity = useCollabIdentity(agent)
+  const { identity, title } = useCollabSession(agent, {
+    sessionId: conversationId,
+  })
   const t = useTranslations("PersonalAgent.timeline")
   const openTab = useOpenAgentTab()
   return (
@@ -171,7 +173,7 @@ function CollabViewer({
       childConversationId={conversationId}
       childConnectionId={agent?.connection_id ?? null}
       identity={identity}
-      name={agent?.name}
+      title={title}
       headerActions={
         agent && !agent.deleted ? (
           <Button

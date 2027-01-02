@@ -97,9 +97,16 @@ pub struct Model {
     pub kind: MessageKind,
     #[sea_orm(column_type = "Text")]
     pub body: String,
-    /// On a notice: the name of the agent it is about.
+    /// The sender's `stop_epoch` as it was written: stopped since, it isn't
+    /// told what became of it.
+    pub from_epoch: i32,
+    /// The run it was written in, when the sender is an agent beside the
+    /// receiver: what comes of it is that run's (`collab_run.asked_in`).
     #[sea_orm(column_type = "Text", nullable)]
-    pub about: Option<String>,
+    pub asked_in: Option<String>,
+    /// On a notice: the conversation it is about; `None` when that is the one
+    /// it is to.
+    pub about_id: Option<i32>,
     /// On a report: the run it is of. On a task or a message: the run it
     /// began or joined, once delivered.
     #[sea_orm(column_type = "Text", nullable)]

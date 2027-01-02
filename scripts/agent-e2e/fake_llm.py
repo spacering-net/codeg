@@ -12,9 +12,10 @@ The last user text decides the reply:
   WAITS <n> <order>  the same after n seconds, waited for (Claude Code)
   LATER <n> <order>  <order> given again in n minutes, by a job of the agent's (Claude Code)
   START <name> [?<options>] <order>  an agent like this one started with Codeg's own tool,
-                as <name>, on <order>; with those options, else the ones of the mention in
-                the request (not Pi)
-  TELL <name> <order>  <order> given to that agent, or to `parent`
+                titled "Work of <name>", on <order>; with those options, else the ones of the
+                mention in the request (not Pi)
+  TELL <name> <order>  <order> given to that agent, or to `parent`: by the number the request
+                has for it, looked up first where it has none
   LIST          the agents looked up
   STOP <name>   that agent stopped
   GATE <file> <text>  the text, once there is such a file beside the log
@@ -57,7 +58,9 @@ OF_CODEG = (*FOR_AGENTS.values(), ASK_USER, *OLD)
 OWN_TOOL = (*FOR_AGENTS, "ASK")
 # How a message from another agent, from Codeg or with the user's answer begins
 # (codeg-acp's acp/collab/render.rs).
-FROM_AGENTS = r"^<(agent-(report|message|notice)|user-answer)\b"
+FROM_AGENTS = r"^<(codeg-(report|message|notice)|user-answer)\b"
+# What the agent of START is titled, ahead of its name.
+TITLED = "Work of "
 # How the agent, or Codeg for it, asks for the user's next message.
 PREDICTS = r"\[SUGGESTION MODE|most likely to send you next"
 BY_KEY = ("LIMIT", "EMPTY", "KEY", "RESETS", "HOLD")  # orders whose answer depends on the account
@@ -72,13 +75,43 @@ def question(text):
     return {"questions": [{"question": text, "header": "Way", "multiSelect": False, "options": options}]}
 
 
-def own_tool(kind, arg, agent, turns):
+def strings(value):
+    """Every text in `value`, in its order."""
+    if isinstance(value, str):
+        yield value
+    within = value.values() if isinstance(value, dict) else value if isinstance(value, list) else ()
+    for one in within:
+        yield from strings(one)
+
+
+def said(value):
+    # What a tool gave back may be JSON in JSON.
+    return "\n".join(strings(value)).replace("\\", "")
+
+
+def sessions(body):
+    """The numbers the request has for the agent's `parent` and the other
+    agents, by name: from its introduction, from messages and from the list."""
+    text = said(body)
+    found = {name: int(id) for id, name in re.findall(rf'(\d+)(?:" title="| · ){TITLED}([\w-]+)', text)}
+    parent = re.search(r"Session (\d+)(?: \(.*?\))? gave you the task", text)
+    return {**found, "parent": int(parent[1])} if parent else found
+
+
+def looked_up(body):
+    """Whether the agents were listed just now."""
+    # An agent may put something of its own behind the result.
+    last = (body.get("messages") or body.get("input") or [])[-2:]
+    return bool(re.search(r"You are session \d+, in ", said(last)))
+
+
+def own_tool(kind, arg, agent, turns, body):
     """Which of Codeg's own tools the order calls, and with what."""
     if kind == "ASK":
         return ASK_USER, question(arg)
     name, _, rest = arg.partition(" ")
     if kind == "START":
-        given = {"name": name, "title": f"Work of {name}", "agent_type": agent}
+        given = {"agent_type": agent, "title": TITLED + name}
         named = re.findall(r'"options":\s*"([^"]+)"', "\n".join(turn[1] for turn in turns))
         if rest.startswith("?"):
             options, _, rest = rest[1:].partition(" ")
@@ -86,8 +119,11 @@ def own_tool(kind, arg, agent, turns):
         if named:
             given["options"] = named[-1]
         return FOR_AGENTS[kind], {**given, "task": rest}
-    given = {"TELL": {"name": name, "message": rest}, "STOP": {"name": name}, "LIST": {}}
-    return FOR_AGENTS[kind], given[kind]
+    known = sessions(body)
+    if kind == "LIST" or (name not in known and not looked_up(body)):
+        return FOR_AGENTS["LIST"], {}
+    given = {"session_id": known.get(name, 0)}
+    return FOR_AGENTS[kind], {**given, "message": rest} if kind == "TELL" else given
 
 
 def text_of(c):
@@ -116,10 +152,19 @@ def times(turns, given):
     return sum(orders(text).count(given) for role, text, tool in turns if role == "user" and not tool)
 
 
-def plan(turns):
-    """turns: [(role, text, is_tool_result)] oldest first."""
+def plan(turns, listed=False):
+    """turns: [(role, text, is_tool_result)] oldest first; `listed`: whether the
+    agents were just looked up."""
+    from_agents = bool(turns) and re.search(FROM_AGENTS, turns[-1][1], re.M)
+    # It may come in one message with a tool's result.
+    asked = order(turns[-1][1]) if from_agents else None
+    if asked:
+        return asked
+    wrote = (text for role, text, tool in reversed(turns) if role == "user" and not tool)
+    given = next((o for o in map(order, wrote) if o), None)
     if turns and turns[-1][2]:
-        return ("SAY", "ran it")
+        # Whom it is for had to be found out first.
+        return given if listed and given and given[0] in ("TELL", "STOP") else ("SAY", "ran it")
     # Claude and OpenCode tell the model that a background task ended, Codex
     # that a sub-agent did; that a command did, Codeg tells Codex.
     ended = "<task-notification>|<background-result|Message Type: FINAL_ANSWER|Codeg background commands"
@@ -127,14 +172,9 @@ def plan(turns):
         # Claude puts what the user wrote meanwhile behind it.
         _, told, after = turns[-1][1].rpartition("</task-notification>")
         return (told and order(after)) or ("SAY", "noted")
-    if turns and re.search(FROM_AGENTS, turns[-1][1], re.M):
-        return order(turns[-1][1]) or ("SAY", "heard you")
-    for role, text, tool in reversed(turns):
-        if role == "user" and not tool:
-            o = order(text)
-            if o:
-                return o
-    return ("SAY", "ok")
+    if from_agents:
+        return ("SAY", "heard you")
+    return given or ("SAY", "ok")
 
 
 def aside(system, turns):
@@ -317,7 +357,9 @@ class H(BaseHTTPRequestHandler):
                 tool = not re.search("Codeg was restarted", text_of(c)) and not order(text_of(c))
             turns.append((m["role"], text_of(c), tool))
         names = [t.get("name") for t in b.get("tools") or []]
-        kind, arg = plan([t for t in turns if t[0] == "user"]) if names else ("SAY", '{"title":"e2e"}')
+        kind, arg = ("SAY", '{"title":"e2e"}')
+        if names:
+            kind, arg = plan([t for t in turns if t[0] == "user"], looked_up(b))
         if self.of_zcode() and not names:
             kind, arg = aside(text_of(b.get("system")), [t for t in turns if t[0] == "user"])
         if predicts(turns):
@@ -361,7 +403,7 @@ class H(BaseHTTPRequestHandler):
                 when = f"{at.tm_min} {at.tm_hour} {at.tm_mday} {at.tm_mon} *"
                 tool, args = "CronCreate", {"cron": when, "prompt": arg, "recurring": False}
             if kind in OWN_TOOL:
-                tool, args = own_tool(kind, arg, "zcode" if self.of_zcode() else "claude_code", turns)
+                tool, args = own_tool(kind, arg, "zcode" if self.of_zcode() else "claude_code", turns, b)
                 tool = f"mcp__codeg-mcp__{tool}"
             self.ev({"type": "content_block_start", "index": 0, "content_block": {
                 "type": "tool_use", "id": f"toolu_{N[0]}", "name": tool, "input": {}}})
@@ -391,7 +433,7 @@ class H(BaseHTTPRequestHandler):
                 turns.append(("user", "\n".join(
                     c.get("text") or c.get("encrypted_content") or "" for c in m.get("content") or []), False))
         names = [t.get("name") or t.get("type") for t in b.get("tools") or []]
-        kind, arg = plan([t for t in turns if t[0] == "user"])
+        kind, arg = plan([t for t in turns if t[0] == "user"], looked_up(b))
         if predicts(turns):
             kind, arg = "NEXT", "SAY hello again"
         with open(log_path + ".body", "w") as f:
@@ -418,7 +460,7 @@ class H(BaseHTTPRequestHandler):
         if kind == "BG":
             # Returns after this long, with the command still running.
             shell["yield_time_ms"] = 500
-        own, given = own_tool(kind, arg, "codex", turns) if kind in OWN_TOOL else (None, None)
+        own, given = own_tool(kind, arg, "codex", turns, b) if kind in OWN_TOOL else (None, None)
         if kind in ("RUN", "DO", "BG", *OWN_TOOL) and "additional_tools" in json.dumps(inp)[:4000]:
             js = f"const r = await tools.exec_command({json.dumps(shell)}); text(r.output)"
             if own:
@@ -465,7 +507,7 @@ class H(BaseHTTPRequestHandler):
         turns = [(("user" if m["role"] == "tool" else m["role"]), text_of(m.get("content")), m["role"] == "tool")
                  for m in b.get("messages", [])]
         names = [(t.get("function") or {}).get("name") for t in b.get("tools") or []]
-        kind, arg = plan([t for t in turns if t[0] == "user"])
+        kind, arg = plan([t for t in turns if t[0] == "user"], looked_up(b))
         # OpenCode has the first message titled, on the side.
         if any(role != "user" and re.search("title generator|name conversations", text) for role, text, _ in turns):
             kind, arg = "SAY", "e2e"
@@ -499,7 +541,7 @@ class H(BaseHTTPRequestHandler):
             if kind == "AGENT":
                 tool, args = "subagent", {"description": "e2e", "prompt": arg, "agent": "general"}
             if kind in OWN_TOOL:
-                own, args = own_tool(kind, arg, "open_code", turns)
+                own, args = own_tool(kind, arg, "open_code", turns, b)
                 tool = next((n for n in names if own in (n or "")), own)
             if kind == "LOOK":
                 tool = next((n for n in names if LOOK_UP in (n or "")), LOOK_UP)

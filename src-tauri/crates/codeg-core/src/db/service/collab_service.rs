@@ -2,9 +2,9 @@
 //! (`collab_session`), what each works on (`collab_run`) and what goes between
 //! them (`collab_message`). The only writer of the three.
 //!
-//! Whatever has to hold together is one transaction here: a name, a place
-//! among those that run and the conversation that takes them; the end of a run
-//! and its reports; a stop and all it stops. What is live (connections, turns)
+//! Whatever has to hold together is one transaction here: a place among those
+//! that run and the conversation that takes it; the end of a run and its
+//! report; a stop and all it stops. What is live (connections, turns)
 //! is `acp::collab`'s.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use super::{conversation_service, conversation_stop_service};
 use crate::acp::delegation::link::AssistantLink;
 use crate::db::begin_write;
+use crate::db::entities::automation_run::{self, AutomationRunStatus};
 use crate::db::entities::collab_message::{
     self as message, Channel, Dropped, MessageKind, MessageState,
 };
@@ -28,6 +29,7 @@ use crate::db::entities::collab_run::{self as run, RunState};
 use crate::db::entities::collab_session as session;
 use crate::db::entities::conversation::{self, ConversationKind};
 use crate::db::entities::pending_question::{self, QuestionState};
+use crate::db::entities::work_task;
 use crate::db::error::DbError;
 use crate::models::agent::AgentType;
 
@@ -82,19 +84,6 @@ pub fn capped(text: &str, cap: usize) -> String {
         end -= 1;
     }
     format!("{}{MARK}", &text[..end])
-}
-
-fn ids_of(raw: &str) -> Vec<i32> {
-    serde_json::from_str(raw).unwrap_or_default()
-}
-
-fn ids_json(ids: &[i32]) -> String {
-    serde_json::to_string(ids).unwrap_or_else(|_| "[]".to_owned())
-}
-
-/// Who hears how `row` came out.
-pub fn recipients_of(row: &RunRow) -> Vec<i32> {
-    ids_of(&row.recipients)
 }
 
 /// What nobody approved while `row` ran.
@@ -171,19 +160,59 @@ async fn ensure_session<C: ConnectionTrait>(
         root_id: Set(conversation_id),
         parent_id: Set(None),
         depth: Set(depth),
-        name: Set(None),
-        name_key: Set(None),
-        title: Set(None),
         task: Set(None),
         options: Set(None),
         worktree_base: Set(None),
         worktree_branch: Set(None),
         paused_at: Set(None),
         stop_epoch: Set(0),
+        deleting: Set(false),
         owner: Set(None),
         created_at: Set(Utc::now()),
     };
     Ok(row.insert(conn).await?)
+}
+
+/// Those of `ids` that are the user's own to talk in: not deleted, no agent's,
+/// and none that Codeg runs itself, for a task, an automation, an assistant or
+/// the command line.
+pub async fn users_own<C: ConnectionTrait>(
+    conn: &C,
+    ids: &[i32],
+) -> Result<Vec<conversation::Model>, DbError> {
+    let mut rows = conversation::Entity::find()
+        .filter(conversation::Column::Id.is_in(ids.iter().copied()))
+        .filter(conversation::Column::DeletedAt.is_null())
+        .filter(conversation::Column::Source.is_null())
+        .filter(
+            conversation::Column::Kind
+                .is_in([ConversationKind::Regular, ConversationKind::Chat]),
+        )
+        .all(conn)
+        .await?;
+    if rows.is_empty() {
+        return Ok(rows);
+    }
+    let left: Vec<i32> = rows.iter().map(|row| row.id).collect();
+    let automated: Vec<Option<i32>> = automation_run::Entity::find()
+        .filter(automation_run::Column::ConversationId.is_in(left.iter().copied()))
+        .filter(automation_run::Column::Status.eq(AutomationRunStatus::Running))
+        .select_only()
+        .column(automation_run::Column::ConversationId)
+        .into_tuple()
+        .all(conn)
+        .await?;
+    let tasks: Vec<Option<i32>> = work_task::Entity::find()
+        .filter(work_task::Column::ConversationId.is_in(left))
+        .filter(work_task::Column::DeletedAt.is_null())
+        .select_only()
+        .column(work_task::Column::ConversationId)
+        .into_tuple()
+        .all(conn)
+        .await?;
+    let run: HashSet<i32> = automated.into_iter().chain(tasks).flatten().collect();
+    rows.retain(|row| !run.contains(&row.id));
+    Ok(rows)
 }
 
 /// Every conversation of the tree of `root_id`, the root included, the oldest
@@ -226,21 +255,19 @@ async fn subtree<C: ConnectionTrait>(
 /// An agent about to be started.
 pub struct NewAgent<'a> {
     pub parent_id: i32,
-    pub name: &'a str,
-    pub name_key: &'a str,
     pub task: &'a str,
     pub options: Option<&'a str>,
     pub folder_id: i32,
     pub agent_type: AgentType,
     pub instance: Option<&'a AgentInstanceId>,
-    /// What it is for in a few words, as the one that starts it puts it.
-    pub label: Option<String>,
-    /// Its conversation's.
+    /// What it is to do, in a few words. Kept: no title the agent finds for
+    /// itself takes its place.
     pub title: Option<String>,
     /// The assistant it runs as.
     pub assistant: Option<AssistantLink>,
-    /// It works in a worktree of its own, made as it is opened.
-    pub worktree: bool,
+    /// It works in a worktree of its own, made as it is opened and called after
+    /// this.
+    pub worktree: Option<&'a str>,
     pub depth_limit: i32,
     /// How many of the tree may run at once.
     pub parallel_limit: usize,
@@ -256,8 +283,6 @@ pub enum Reserved {
         run_id: String,
         root_id: i32,
     },
-    /// By this conversation.
-    NameTaken(i32),
     /// These run already.
     TooMany(Vec<i32>),
     /// Agents there may not start others.
@@ -267,15 +292,32 @@ pub enum Reserved {
     Stopped,
 }
 
-/// Take the name and a place among those that run, and make the conversation
-/// with its first run and its task: all of it, or nothing.
+/// Most of the name an agent's worktree is given, in characters.
+const WORKTREE_NAME_CHARS: usize = 40;
+
+/// The branch of the worktree of `conversation_id`: a name nothing else has,
+/// whatever `name` is, and that goes into a path on any system.
+fn branch_of(name: &str, conversation_id: i32) -> String {
+    let mut word = String::new();
+    for c in name.chars() {
+        match c.is_ascii_alphanumeric() {
+            true => word.push(c.to_ascii_lowercase()),
+            false if !word.is_empty() && !word.ends_with('-') => word.push('-'),
+            false => {}
+        }
+    }
+    word.truncate(WORKTREE_NAME_CHARS);
+    match word.trim_end_matches('-') {
+        "" => format!("agent/{conversation_id}"),
+        word => format!("agent/{word}-{conversation_id}"),
+    }
+}
+
+/// Take a place among those that run, and make the conversation with its first
+/// run and its task: all of it, or nothing.
 pub async fn reserve(conn: &DatabaseConnection, new: NewAgent<'_>) -> Result<Reserved, DbError> {
     let txn = begin_write(conn).await?;
-    let parent = conversation::Entity::find_by_id(new.parent_id)
-        .filter(conversation::Column::DeletedAt.is_null())
-        .one(&txn)
-        .await?;
-    if parent.is_none() {
+    if !is_there(&txn, new.parent_id).await? {
         return Ok(Reserved::ParentGone);
     }
     let parent = ensure_session(&txn, new.parent_id).await?;
@@ -284,14 +326,6 @@ pub async fn reserve(conn: &DatabaseConnection, new: NewAgent<'_>) -> Result<Res
     }
     if parent.depth + 1 > new.depth_limit {
         return Ok(Reserved::TooDeep);
-    }
-    let holder = session::Entity::find()
-        .filter(session::Column::RootId.eq(parent.root_id))
-        .filter(session::Column::NameKey.eq(new.name_key))
-        .one(&txn)
-        .await?;
-    if let Some(holder) = holder {
-        return Ok(Reserved::NameTaken(holder.conversation_id));
     }
     let running = running_in(&txn, parent.root_id).await?;
     if running.len() >= new.parallel_limit {
@@ -309,47 +343,36 @@ pub async fn reserve(conn: &DatabaseConnection, new: NewAgent<'_>) -> Result<Res
         new.assistant,
     )
     .await?;
-    if new.label.is_some() {
-        // Given on purpose: no title the agent finds for itself takes its place.
-        conversation::Entity::update_many()
-            .col_expr(conversation::Column::TitleLocked, Expr::value(true))
-            .filter(conversation::Column::Id.eq(row.id))
-            .exec(&txn)
-            .await?;
-    }
+    conversation::Entity::update_many()
+        .col_expr(conversation::Column::TitleLocked, Expr::value(true))
+        .filter(conversation::Column::Id.eq(row.id))
+        .exec(&txn)
+        .await?;
     let now = Utc::now();
     session::ActiveModel {
         conversation_id: Set(row.id),
         root_id: Set(parent.root_id),
         parent_id: Set(Some(new.parent_id)),
         depth: Set(parent.depth + 1),
-        name: Set(Some(new.name.to_owned())),
-        name_key: Set(Some(new.name_key.to_owned())),
-        title: Set(new.label.clone()),
         task: Set(Some(task.clone())),
         options: Set(new.options.map(str::to_owned)),
-        worktree_base: Set(new.worktree.then(String::new)),
-        worktree_branch: Set(None),
+        worktree_base: Set(new.worktree.map(|_| String::new())),
+        worktree_branch: Set(new.worktree.map(|name| branch_of(name, row.id))),
         paused_at: Set(None),
         stop_epoch: Set(0),
+        deleting: Set(false),
         owner: Set(None),
         created_at: Set(now),
     }
     .insert(&txn)
     .await?;
-    let run_id = open_run(
-        &txn,
-        row.id,
-        parent.root_id,
-        RunState::Starting,
-        &task,
-        &[new.parent_id],
-    )
-    .await?;
+    let run_id =
+        open_run(&txn, row.id, parent.root_id, RunState::Starting, &task, None).await?;
     put(
         &txn,
         NewMessage {
             run_id: Some(run_id.clone()),
+            from_epoch: new.epoch,
             ..NewMessage::new(parent.root_id, Some(new.parent_id), row.id, MessageKind::Task, task)
         },
     )
@@ -367,7 +390,7 @@ pub fn wants_worktree(row: &SessionRow) -> bool {
     row.worktree_base.as_deref() == Some("")
 }
 
-/// Where its own worktree began, once it is made.
+/// Its own worktree is made, on `branch`: where it is, and where it began.
 pub async fn set_worktree(
     conn: &DatabaseConnection,
     conversation_id: i32,
@@ -378,7 +401,6 @@ pub async fn set_worktree(
     let txn = begin_write(conn).await?;
     session::Entity::update_many()
         .col_expr(session::Column::WorktreeBase, Expr::value(base))
-        .col_expr(session::Column::WorktreeBranch, Expr::value(branch))
         .filter(session::Column::ConversationId.eq(conversation_id))
         .exec(&txn)
         .await?;
@@ -392,30 +414,45 @@ pub async fn set_worktree(
     Ok(())
 }
 
-/// Its name is free again. For one whose conversation is deleted.
-async fn free_name<C: ConnectionTrait>(conn: &C, conversation_id: i32) -> Result<(), DbError> {
-    session::Entity::update_many()
-        .col_expr(session::Column::NameKey, Expr::value(Option::<String>::None))
-        .filter(session::Column::ConversationId.eq(conversation_id))
-        .exec(conn)
-        .await?;
-    Ok(())
-}
-
-/// The user goes on in `conversation_id`. Whether it was stopped till now.
-pub async fn resume_by_user<C: ConnectionTrait>(
+/// What `conversation_id` is called now, by whoever named it last.
+pub async fn title_of<C: ConnectionTrait>(
     conn: &C,
     conversation_id: i32,
+) -> Result<Option<String>, DbError> {
+    let row = conversation::Entity::find_by_id(conversation_id).one(conn).await?;
+    Ok(row.and_then(|row| row.title).filter(|title| !title.trim().is_empty()))
+}
+
+/// Whether `conversation_id` is there: neither deleted nor just being deleted.
+pub async fn is_there<C: ConnectionTrait>(conn: &C, conversation_id: i32) -> Result<bool, DbError> {
+    if session(conn, conversation_id).await?.is_some_and(|own| own.deleting) {
+        return Ok(false);
+    }
+    let there = conversation::Entity::find_by_id(conversation_id)
+        .filter(conversation::Column::DeletedAt.is_null())
+        .count(conn)
+        .await?;
+    Ok(there > 0)
+}
+
+/// It goes on in `conversation_id`. Whether it was stopped till now. `epoch`:
+/// unless it was stopped once more since that was read.
+pub async fn resume<C: ConnectionTrait>(
+    conn: &C,
+    conversation_id: i32,
+    epoch: Option<i32>,
 ) -> Result<bool, DbError> {
-    let done = session::Entity::update_many()
+    let mut going = session::Entity::update_many()
         .col_expr(
             session::Column::PausedAt,
             Expr::value(Option::<sea_orm::prelude::DateTimeUtc>::None),
         )
         .filter(session::Column::ConversationId.eq(conversation_id))
-        .filter(session::Column::PausedAt.is_not_null())
-        .exec(conn)
-        .await?;
+        .filter(session::Column::PausedAt.is_not_null());
+    if let Some(epoch) = epoch {
+        going = going.filter(session::Column::StopEpoch.eq(epoch));
+    }
+    let done = going.exec(conn).await?;
     Ok(done.rows_affected > 0)
 }
 
@@ -470,7 +507,7 @@ async fn open_run<C: ConnectionTrait>(
     root_id: i32,
     state: RunState,
     request: &str,
-    recipients: &[i32],
+    asked_in: Option<String>,
 ) -> Result<String, DbError> {
     let id = uuid::Uuid::new_v4().to_string();
     let now = Utc::now();
@@ -480,7 +517,7 @@ async fn open_run<C: ConnectionTrait>(
         root_id: Set(root_id),
         state: Set(state),
         request: Set(request.to_owned()),
-        recipients: Set(ids_json(recipients)),
+        asked_in: Set(asked_in),
         user_spoke: Set(false),
         nudged: Set(false),
         steps: Set(0),
@@ -657,16 +694,7 @@ pub async fn nudge(conn: &DatabaseConnection, run: &RunRow, text: &str) -> Resul
     if done.rows_affected == 0 {
         return Ok(false);
     }
-    let to = run.conversation_id;
-    let about = session(&txn, to).await?.and_then(|row| row.name);
-    put(
-        &txn,
-        NewMessage {
-            about,
-            ..NewMessage::new(run.root_id, None, to, MessageKind::Notice, text.to_owned())
-        },
-    )
-    .await?;
+    put_notice(&txn, run.conversation_id, None, text.to_owned()).await?;
     txn.commit().await?;
     Ok(true)
 }
@@ -682,8 +710,8 @@ pub enum RunEnd {
     },
 }
 
-/// End an open run and write the report to each who hears of it, in one step.
-/// `None` when it had ended already. Returns who got one.
+/// End an open run and write its report to whoever started the agent, in one
+/// step. `None` when it had ended already. Returns who got one.
 pub async fn finish_run(
     conn: &DatabaseConnection,
     run_id: &str,
@@ -740,63 +768,26 @@ async fn finish_run_in<C: ConnectionTrait>(
         .filter(run::Column::Id.eq(run_id))
         .exec(txn)
         .await?;
-    let to = heard_by(txn, row.conversation_id, recipients_of(&row)).await?;
-    for id in &to {
-        put(
-            txn,
-            NewMessage {
-                run_id: Some(row.id.clone()),
-                ..NewMessage::new(
-                    row.root_id,
-                    Some(row.conversation_id),
-                    *id,
-                    MessageKind::Report,
-                    body.clone(),
-                )
-            },
-        )
-        .await?;
-    }
-    Ok(Some(to))
-}
-
-/// `recipients` that are still there; whose are not, the parent of
-/// `conversation_id` stands in for.
-async fn heard_by<C: ConnectionTrait>(
-    conn: &C,
-    conversation_id: i32,
-    recipients: Vec<i32>,
-) -> Result<Vec<i32>, DbError> {
-    let there = |id: i32| async move {
-        // One without its name is just being deleted.
-        let own = session(conn, id).await?;
-        if own.is_some_and(|own| own.parent_id.is_some() && own.name_key.is_none()) {
-            return Ok(false);
-        }
-        Ok::<_, DbError>(
-            conversation::Entity::find_by_id(id)
-                .filter(conversation::Column::DeletedAt.is_null())
-                .count(conn)
-                .await?
-                > 0,
-        )
+    let id = row.conversation_id;
+    let Some(parent) = session(txn, id).await?.and_then(|own| own.parent_id) else {
+        return Ok(Some(Vec::new()));
     };
-    let parent = session(conn, conversation_id).await?.and_then(|row| row.parent_id);
-    let mut out = BTreeSet::new();
-    for id in recipients {
-        if there(id).await? {
-            out.insert(id);
-        } else if let Some(parent) = parent {
-            if there(parent).await? {
-                out.insert(parent);
-            }
-        }
+    if !is_there(txn, parent).await? {
+        return Ok(Some(Vec::new()));
     }
-    Ok(out.into_iter().collect())
+    put(
+        txn,
+        NewMessage {
+            run_id: Some(row.id),
+            ..NewMessage::new(row.root_id, Some(id), parent, MessageKind::Report, body)
+        },
+    )
+    .await?;
+    Ok(Some(vec![parent]))
 }
 
-/// The agent never got its task: its conversation is gone and its name free,
-/// and the one that asked for it is told why.
+/// The agent never got its task: its conversation is gone, and the one that
+/// asked for it is told why.
 pub async fn fail_start(
     conn: &DatabaseConnection,
     conversation_id: i32,
@@ -809,51 +800,18 @@ pub async fn fail_start(
     let Some(own) = session(&txn, conversation_id).await? else {
         return Ok(false);
     };
-    let name = own.name.unwrap_or_default();
     end_as_stopped(&txn, &row.id, RunState::Failed, None, Some(why)).await?;
     let lost = drop_open(&txn, conversation_id).await?;
-    let others: BTreeSet<i32> = lost
-        .iter()
-        .filter(|m| m.kind == MessageKind::Message)
-        .filter_map(|m| m.from_id)
-        .filter(|from| Some(*from) != own.parent_id)
-        .collect();
-    for other in others {
-        put(
-            &txn,
-            NewMessage {
-                about: Some(name.clone()),
-                ..NewMessage::new(
-                    row.root_id,
-                    None,
-                    other,
-                    MessageKind::Notice,
-                    format!(
-                        "Your message to `{name}` was not delivered: it could not be started."
-                    ),
-                )
-            },
-        )
-        .await?;
+    let mut told: HashSet<i32> = own.parent_id.into_iter().collect();
+    for message in lost.iter().filter(|m| m.kind == MessageKind::Message) {
+        if let Some(from) = still_waits(&txn, message).await?.filter(|from| told.insert(*from)) {
+            let body = "Your message was not delivered: it could not be started.";
+            put_notice(&txn, from, Some(conversation_id), body.to_owned()).await?;
+        }
     }
     if let Some(parent) = own.parent_id {
-        put(
-            &txn,
-            NewMessage {
-                about: Some(name.clone()),
-                ..NewMessage::new(
-                    row.root_id,
-                    None,
-                    parent,
-                    MessageKind::Notice,
-                    format!(
-                        "`{name}` could not be started: {why}\nNothing was done, and the name is \
-                         free."
-                    ),
-                )
-            },
-        )
-        .await?;
+        let body = format!("It could not be started: {why}\nNothing was done, and it is gone.");
+        put_notice(&txn, parent, Some(conversation_id), body).await?;
     }
     remove_conversation(&txn, conversation_id).await?;
     txn.commit().await?;
@@ -864,7 +822,6 @@ async fn remove_conversation<C: ConnectionTrait>(
     conn: &C,
     conversation_id: i32,
 ) -> Result<(), DbError> {
-    free_name(conn, conversation_id).await?;
     conversation::Entity::update_many()
         .col_expr(conversation::Column::DeletedAt, Expr::value(Utc::now()))
         .filter(conversation::Column::Id.eq(conversation_id))
@@ -902,10 +859,12 @@ async fn end_as_stopped<C: ConnectionTrait>(
 struct NewMessage {
     root_id: i32,
     from_id: Option<i32>,
+    from_epoch: i32,
     to_id: i32,
     kind: MessageKind,
     body: String,
-    about: Option<String>,
+    about_id: Option<i32>,
+    asked_in: Option<String>,
     run_id: Option<String>,
     question_id: Option<String>,
 }
@@ -921,10 +880,12 @@ impl NewMessage {
         Self {
             root_id,
             from_id,
+            from_epoch: 0,
             to_id,
             kind,
             body,
-            about: None,
+            about_id: None,
+            asked_in: None,
             run_id: None,
             question_id: None,
         }
@@ -938,7 +899,9 @@ async fn put<C: ConnectionTrait>(conn: &C, new: NewMessage) -> Result<MessageRow
         to_id: Set(new.to_id),
         kind: Set(new.kind),
         body: Set(new.body),
-        about: Set(new.about),
+        from_epoch: Set(new.from_epoch),
+        about_id: Set(new.about_id),
+        asked_in: Set(new.asked_in),
         run_id: Set(new.run_id),
         question_id: Set(new.question_id),
         state: Set(MessageState::Pending),
@@ -953,6 +916,38 @@ async fn put<C: ConnectionTrait>(conn: &C, new: NewMessage) -> Result<MessageRow
         ..Default::default()
     };
     Ok(row.insert(conn).await?)
+}
+
+/// Codeg's own word to `to`, on what became of `about`; `None`: of itself.
+async fn put_notice<C: ConnectionTrait>(
+    conn: &C,
+    to: i32,
+    about: Option<i32>,
+    body: String,
+) -> Result<MessageRow, DbError> {
+    let root_id = ensure_session(conn, to).await?.root_id;
+    put(
+        conn,
+        NewMessage {
+            about_id: about,
+            ..NewMessage::new(root_id, None, to, MessageKind::Notice, body)
+        },
+    )
+    .await
+}
+
+/// The sender of `row`, when it asked for something and is still to hear what
+/// became of that: not once it is gone, or was stopped since.
+async fn still_waits<C: ConnectionTrait>(
+    conn: &C,
+    row: &MessageRow,
+) -> Result<Option<i32>, DbError> {
+    let Some(from) = row.from_id.filter(|_| !row.kind.only_tells()) else {
+        return Ok(None);
+    };
+    let waits =
+        stop_epoch(conn, from).await? == row.from_epoch && is_there(conn, from).await?;
+    Ok(waits.then_some(from))
 }
 
 pub async fn message<C: ConnectionTrait>(
@@ -970,6 +965,11 @@ pub enum Sent {
     TooMany(Vec<i32>),
     /// The sender was stopped since it set out to.
     Stopped,
+    /// The one it is for is deleted, or just being deleted.
+    Gone,
+    /// The user stopped the one it is for, which goes on for those of its own
+    /// tree alone.
+    Paused,
 }
 
 /// `from` writes to `to`, `epoch` being its own as it set out to. An agent the
@@ -984,12 +984,16 @@ pub async fn tell(
     places: usize,
 ) -> Result<Sent, DbError> {
     let txn = begin_write(conn).await?;
-    if session(&txn, from).await?.map_or(0, |own| own.stop_epoch) != epoch {
+    if stop_epoch(&txn, from).await? != epoch {
         return Ok(Sent::Stopped);
     }
-    let row = session(&txn, to)
-        .await?
-        .ok_or_else(|| DbError::NotFound(format!("agent {to}")))?;
+    if !is_there(&txn, to).await? {
+        return Ok(Sent::Gone);
+    }
+    let row = ensure_session(&txn, to).await?;
+    if row.paused_at.is_some() && root_of(&txn, from).await? != row.root_id {
+        return Ok(Sent::Paused);
+    }
     if row.parent_id.is_some() {
         if open_run_of(&txn, to).await?.is_none() {
             let running = running_in(&txn, row.root_id).await?;
@@ -997,12 +1001,17 @@ pub async fn tell(
                 return Ok(Sent::TooMany(running));
             }
         }
-        resume_by_user(&txn, to).await?;
+        resume(&txn, to, None).await?;
     }
+    let asked_in = run_beside(&txn, &row, from).await?;
     let body = capped(text, BODY_CAP);
     let sent = put(
         &txn,
-        NewMessage::new(row.root_id, Some(from), to, MessageKind::Message, body),
+        NewMessage {
+            from_epoch: epoch,
+            asked_in,
+            ..NewMessage::new(row.root_id, Some(from), to, MessageKind::Message, body)
+        },
     )
     .await?;
     txn.commit().await?;
@@ -1055,7 +1064,7 @@ pub async fn put_answer<C: ConnectionTrait>(
 ) -> Result<MessageRow, DbError> {
     let root_id = ensure_session(conn, conversation_id).await?.root_id;
     // The user's word, wherever it is said.
-    resume_by_user(conn, conversation_id).await?;
+    resume(conn, conversation_id, None).await?;
     let row = put(
         conn,
         NewMessage {
@@ -1184,14 +1193,12 @@ pub struct Claimed {
     pub run_id: Option<String>,
     /// The run as it was; `None` when this delivery opened it.
     before: Option<Box<RunRow>>,
-    /// Who hears of the run only since.
-    joined: Vec<i32>,
 }
 
 /// Claim `messages` (pending, all to one conversation) for one delivery:
-/// nobody else sends them meanwhile. The run they are work of is opened, or
-/// joined by those who sent them. `None` when one is no longer to be had, or
-/// the conversation was stopped, deleted or went on since `epoch` was read.
+/// nobody else sends them meanwhile. They go on with the run that is open, or
+/// open one. `None` when one is no longer to be had, or the conversation was
+/// stopped, deleted or went on since `epoch` was read.
 pub async fn claim(
     conn: &DatabaseConnection,
     messages: &[MessageRow],
@@ -1203,13 +1210,10 @@ pub async fn claim(
     };
     let to = first.to_id;
     let txn = begin_write(conn).await?;
-    let there = conversation::Entity::find_by_id(to)
-        .filter(conversation::Column::DeletedAt.is_null())
-        .count(&txn)
-        .await?;
+    let there = is_there(&txn, to).await?;
     let own = session(&txn, to)
         .await?
-        .filter(|own| there > 0 && own.stop_epoch == epoch && own.paused_at.is_none());
+        .filter(|own| there && own.stop_epoch == epoch && own.paused_at.is_none());
     let Some(own) = own else {
         return Ok(None);
     };
@@ -1227,63 +1231,35 @@ pub async fn claim(
     if taken.rows_affected as usize != ids.len() {
         return Ok(None);
     }
-    let Some(parent) = own.parent_id else {
+    if own.parent_id.is_none() {
         txn.commit().await?;
         return Ok(Some(Claimed {
             delivery_id,
             run_id: None,
             before: None,
-            joined: Vec::new(),
         }));
-    };
+    }
 
-    let asks: Vec<&MessageRow> = messages.iter().filter(|m| !m.kind.only_tells()).collect();
-    // One of its own agents that writes to it is owed no report.
-    let of_its_own: HashSet<i32> = session::Entity::find()
-        .filter(session::Column::ParentId.eq(to))
-        .select_only()
-        .column(session::Column::ConversationId)
-        .into_tuple()
-        .all(&txn)
-        .await?
-        .into_iter()
-        .collect();
-    let mut askers: BTreeSet<i32> = asks
-        .iter()
-        .filter_map(|m| m.from_id)
-        .filter(|from| !of_its_own.contains(from))
-        .collect();
     let before = open_run_of(&txn, to).await?;
-    let mut joined_by = Vec::new();
     let run_id = match &before {
         Some(open) => {
-            let mut recipients = recipients_of(open);
-            joined_by.extend(askers.iter().copied().filter(|id| !recipients.contains(id)));
-            recipients.extend(&joined_by);
-            let mut joined = run::Entity::update_many()
-                .col_expr(run::Column::Recipients, Expr::value(ids_json(&recipients)))
-                .filter(run::Column::Id.eq(open.id.clone()));
             if open.state != RunState::Running {
-                joined = joined
-                    .col_expr(run::Column::State, Expr::value(RunState::Running))
-                    .col_expr(run::Column::StateAt, Expr::value(Utc::now()));
+                move_run(&txn, &open.id, &RunState::OPEN, RunState::Running, None).await?;
             }
-            joined.exec(&txn).await?;
             open.id.clone()
         }
         None => {
-            // What came back to it with nothing left of its own is the
-            // parent's work.
-            if askers.is_empty() {
-                askers.insert(parent);
-            }
-            let request = asks
-                .last()
-                .or(messages.last().as_ref())
-                .map(|m| m.body.clone())
-                .unwrap_or_default();
-            let recipients: Vec<i32> = askers.into_iter().collect();
-            open_run(&txn, to, own.root_id, RunState::Running, &request, &recipients).await?
+            let mut asks = messages.iter().filter(|m| !m.kind.only_tells());
+            let first = asks.next();
+            let request = asks.next_back().or(first).or(messages.last());
+            let request = request.map(|m| m.body.clone()).unwrap_or_default();
+            // Through with it meanwhile, the sender waits for nothing of it.
+            let asked_in = match first.and_then(|m| m.asked_in.as_deref()) {
+                Some(run_id) => run(&txn, run_id).await?.filter(|run| run.state.is_open()),
+                None => None,
+            };
+            let asked_in = asked_in.map(|run| run.id);
+            open_run(&txn, to, own.root_id, RunState::Running, &request, asked_in).await?
         }
     };
     message::Entity::update_many()
@@ -1297,8 +1273,22 @@ pub async fn claim(
         delivery_id,
         run_id: Some(run_id),
         before: before.map(Box::new),
-        joined: joined_by,
     }))
+}
+
+/// What `id` works on, when it is an agent beside `own`. Of those alone one
+/// waits for the other: whoever is above waits for all below already, and two
+/// that waited for each other would for ever.
+async fn run_beside<C: ConnectionTrait>(
+    conn: &C,
+    own: &SessionRow,
+    id: i32,
+) -> Result<Option<String>, DbError> {
+    let other = session(conn, id).await?.and_then(|row| row.parent_id);
+    if other.is_none() || other != own.parent_id {
+        return Ok(None);
+    }
+    Ok(open_run_of(conn, id).await?.map(|run| run.id))
 }
 
 /// The delivery certainly never went out: its messages wait again, and the run
@@ -1326,20 +1316,8 @@ pub async fn unclaim(conn: &DatabaseConnection, claimed: &Claimed) -> Result<(),
                 run::Entity::update_many()
                     .col_expr(run::Column::State, Expr::value(before.state))
                     .col_expr(run::Column::StateAt, Expr::value(before.state_at))
-                    .col_expr(
-                        run::Column::Recipients,
-                        Expr::value(before.recipients.clone()),
-                    )
                     .filter(run::Column::Id.eq(run_id.clone()))
                     .filter(run::Column::State.is_in(RunState::OPEN))
-                    .exec(&txn)
-                    .await?;
-                // It came to its end meanwhile, without what they asked.
-                message::Entity::delete_many()
-                    .filter(message::Column::RunId.eq(run_id.clone()))
-                    .filter(message::Column::Kind.eq(MessageKind::Report))
-                    .filter(message::Column::State.eq(MessageState::Pending))
-                    .filter(message::Column::ToId.is_in(claimed.joined.iter().copied()))
                     .exec(&txn)
                     .await?;
                 message::Entity::update_many()
@@ -1379,8 +1357,8 @@ pub async fn confirm<C: ConnectionTrait>(conn: &C, delivery_id: &str) -> Result<
 }
 
 /// Nobody can tell whether the agent got it. What asks for work isn't sent
-/// twice: whoever sent it is told, unless the run it began tells them
-/// (`told_by_run`). What only tells goes out once more, and says so. Returns
+/// twice: whoever sent it is told, unless the report of the run it began tells
+/// them (`told_by_run`). What only tells goes out once more, and says so. Returns
 /// who has something new waiting.
 pub async fn lose(
     conn: &DatabaseConnection,
@@ -1409,53 +1387,22 @@ pub async fn lose(
             continue;
         }
         drop_message(&txn, row.id, Dropped::Unknown).await?;
-        if row.kind.only_tells() {
+        let Some(from) = still_waits(&txn, &row).await? else {
             continue;
-        }
+        };
         if told_by_run {
-            // Only those its report goes to.
-            let run = match &row.run_id {
-                Some(run_id) => run(&txn, run_id).await?,
-                None => None,
-            };
-            let hears = run.map_or_else(Vec::new, |run| recipients_of(&run));
-            if row.from_id.is_none_or(|from| hears.contains(&from)) {
+            let parent = session(&txn, row.to_id).await?.and_then(|own| own.parent_id);
+            if parent == Some(from) {
                 continue;
             }
         }
-        if let Some(from) = row.from_id {
-            let name = name_of(&txn, row.to_id).await?;
-            put(
-                &txn,
-                NewMessage {
-                    about: Some(name.clone()),
-                    ..NewMessage::new(
-                        row.root_id,
-                        None,
-                        from,
-                        MessageKind::Notice,
-                        format!(
-                            "It is not known whether `{name}` got your message: Codeg lost touch \
-                             with it as the message went out. It was not sent again."
-                        ),
-                    )
-                },
-            )
-            .await?;
-            woken.insert(from);
-        }
+        let body = "It is not known whether it got your message: Codeg lost touch with it as \
+                    the message went out. It was not sent again.";
+        put_notice(&txn, from, Some(row.to_id), body.to_owned()).await?;
+        woken.insert(from);
     }
     txn.commit().await?;
     Ok(woken.into_iter().collect())
-}
-
-/// What `conversation_id` is called in messages to others.
-pub async fn name_of<C: ConnectionTrait>(
-    conn: &C,
-    conversation_id: i32,
-) -> Result<String, DbError> {
-    let row = session(conn, conversation_id).await?;
-    Ok(row.and_then(|row| row.name).unwrap_or_else(|| "parent".to_owned()))
 }
 
 async fn drop_message<C: ConnectionTrait>(
@@ -1513,28 +1460,12 @@ pub async fn undeliverable(
     let txn = begin_write(conn).await?;
     let mut rows = inbox(&txn, to).await?;
     rows.retain(|row| only.is_none_or(|only| only.contains(&row.id)));
-    let name = name_of(&txn, to).await?;
     let mut told = BTreeSet::new();
     for row in rows {
         drop_message(&txn, row.id, Dropped::NotDelivered).await?;
-        let Some(from) = row.from_id.filter(|_| !row.kind.only_tells()) else {
-            continue;
-        };
-        if told.insert(from) {
-            put(
-                &txn,
-                NewMessage {
-                    about: Some(name.clone()),
-                    ..NewMessage::new(
-                        row.root_id,
-                        None,
-                        from,
-                        MessageKind::Notice,
-                        format!("Your message to `{name}` was not delivered: {why}"),
-                    )
-                },
-            )
-            .await?;
+        if let Some(from) = still_waits(&txn, &row).await?.filter(|from| told.insert(*from)) {
+            let body = format!("Your message was not delivered: {why}");
+            put_notice(&txn, from, Some(to), body).await?;
         }
     }
     txn.commit().await?;
@@ -1594,7 +1525,6 @@ async fn stop_in(
         return Ok(Stopped::default());
     };
     let ids: HashSet<i32> = below.iter().map(|row| row.conversation_id).collect();
-    let name = top.name.clone().unwrap_or_default();
     // Who hears of it, and whether of a message that was lost: `Some(true)`
     // when it may have got there.
     let mut tell: HashMap<i32, Option<bool>> = HashMap::new();
@@ -1635,11 +1565,15 @@ async fn stop_in(
             continue;
         }
         had_work = open.is_some() || lost.iter().any(|m| !m.kind.only_tells());
-        for recipient in open.iter().flat_map(recipients_of) {
-            tell.entry(recipient).or_insert(None);
+        // The one beside it that asked, and waits for it.
+        if let Some(asked_in) = open.and_then(|open| open.asked_in) {
+            let asker = run(&txn, &asked_in).await?.filter(|run| run.state.is_open());
+            if let Some(asker) = asker {
+                tell.entry(asker.conversation_id).or_insert(None);
+            }
         }
-        for m in lost.iter().filter(|m| !m.kind.only_tells() && m.kind != MessageKind::Task) {
-            if let Some(from) = m.from_id {
+        for m in lost.iter().filter(|m| m.kind != MessageKind::Task) {
+            if let Some(from) = still_waits(&txn, m).await? {
                 let maybe = m.state == MessageState::Sending && !unwritten.contains(&id);
                 let known = tell.entry(from).or_insert(None);
                 *known = Some(known.unwrap_or(false) || maybe);
@@ -1647,10 +1581,10 @@ async fn stop_in(
         }
     }
 
-    // Its parent hears of what the user does to it, and knows what it did
+    // Its parent hears of what the user does to its work, and knows what it did
     // itself.
     match (by, top.parent_id) {
-        (StoppedBy::User, Some(parent)) if had_work || deleting => {
+        (StoppedBy::User, Some(parent)) if had_work => {
             tell.entry(parent).or_insert(None);
         }
         (StoppedBy::Parent, Some(parent)) => {
@@ -1664,30 +1598,24 @@ async fn stop_in(
     tell.retain(|id, _| !ids.contains(id));
     let mut told = Vec::new();
     for (to, lost) in tell {
-        if heard_by(&txn, conversation_id, vec![to]).await? != [to] {
+        if !is_there(&txn, to).await? {
             continue;
         }
         let mut body = match (by, deleting) {
-            (StoppedBy::User, true) => format!("The user deleted `{name}`."),
-            (StoppedBy::User, false) => format!("The user stopped `{name}`."),
-            _ => format!("`{name}` was stopped by the agent that started it."),
-        };
+            (StoppedBy::User, true) => "The user deleted it.",
+            (StoppedBy::User, false) => "The user stopped it.",
+            _ => "It was stopped by the session that started it.",
+        }
+        .to_owned();
         match lost {
             Some(false) => body.push_str(" Your message was not delivered."),
             Some(true) => body.push_str(" It may have begun on your message."),
             None => {}
         }
         if never_started.contains(&conversation_id) {
-            body.push_str(" It had not begun: it is gone, and its name is free.");
+            body.push_str(" It had not begun, and is gone.");
         }
-        put(
-            &txn,
-            NewMessage {
-                about: Some(name.clone()),
-                ..NewMessage::new(top.root_id, None, to, MessageKind::Notice, body)
-            },
-        )
-        .await?;
+        put_notice(&txn, to, Some(conversation_id), body).await?;
         told.push(to);
     }
 
@@ -1699,7 +1627,11 @@ async fn stop_in(
             .await?;
     }
     if deleting && top.parent_id.is_some() {
-        free_name(&txn, conversation_id).await?;
+        session::Entity::update_many()
+            .col_expr(session::Column::Deleting, Expr::value(true))
+            .filter(session::Column::ConversationId.eq(conversation_id))
+            .exec(&txn)
+            .await?;
     }
     txn.commit().await?;
     let mut conversations = vec![conversation_id];
@@ -1841,17 +1773,44 @@ async fn left_in<C: ConnectionTrait>(conn: &C, root_id: i32) -> Result<Left, DbE
     })
 }
 
-/// Whether agents `conversation_id` started, or ones they started, have work
-/// left, or something of theirs hasn't reached it: what its own run waits for.
-/// A report from beside it is no part of that run, and begins another.
-pub async fn waits_for_agents(
+/// What the run of an agent waits for once its turn has ended.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Waits {
+    /// The agents it started that aren't through, each with all below it, and
+    /// those beside it that a message of this run set going.
+    pub agents: BTreeSet<i32>,
+    /// What came of them, or an answer of the user's, hasn't reached it yet.
+    pub mail: bool,
+}
+
+impl Waits {
+    pub fn is_empty(&self) -> bool {
+        self.agents.is_empty() && !self.mail
+    }
+}
+
+/// See [`Waits`].
+pub async fn waits_of(
     conn: &DatabaseConnection,
     conversation_id: i32,
-) -> Result<bool, DbError> {
+) -> Result<Waits, DbError> {
     // At one moment, as in [`left`].
     let conn = &conn.begin().await?;
     let below = subtree(conn, conversation_id).await?;
-    let ids: HashSet<i32> = below.iter().skip(1).map(|row| row.conversation_id).collect();
+    let Some(own) = below.first() else {
+        return Ok(Waits::default());
+    };
+    let own_run = open_run_of(conn, conversation_id).await?;
+    // What its run set going, through with it or not.
+    let asked = match &own_run {
+        Some(run) => {
+            run::Entity::find()
+                .filter(run::Column::AskedIn.eq(run.id.clone()))
+                .all(conn)
+                .await?
+        }
+        None => Vec::new(),
+    };
     let told = message::Entity::find()
         .filter(message::Column::ToId.eq(conversation_id))
         .filter(
@@ -1865,31 +1824,67 @@ pub async fn waits_for_agents(
         )
         .all(conn)
         .await?;
-    let of_theirs = |row: &MessageRow| match row.kind {
-        MessageKind::Report => row.from_id.is_some_and(|from| ids.contains(&from)),
-        // About one of them, or about its own run.
-        MessageKind::Notice => below.iter().any(|one| one.name == row.about),
-        MessageKind::Answer => true,
-        MessageKind::Task | MessageKind::Message => false,
-    };
-    if told.iter().any(of_theirs) {
-        return Ok(true);
+    let mail = told.iter().any(|row| match row.kind {
+        MessageKind::Report | MessageKind::Notice | MessageKind::Answer => true,
+        // What one of those it asked says to it. Anyone else's begins a run.
+        MessageKind::Message => {
+            asked.iter().any(|run| Some(run.conversation_id) == row.from_id)
+        }
+        MessageKind::Task => false,
+    });
+
+    let mut agents: BTreeSet<i32> = asked
+        .iter()
+        .filter(|run| run.state.is_open())
+        .map(|run| run.conversation_id)
+        .collect();
+    // Its message is still to set them going.
+    if let Some(run) = &own_run {
+        let sent = message::Entity::find()
+            .filter(message::Column::RootId.eq(own.root_id))
+            .filter(message::Column::State.eq(MessageState::Pending))
+            .filter(message::Column::AskedIn.eq(run.id.clone()))
+            .all(conn)
+            .await?;
+        for to in sent.iter().map(|row| row.to_id) {
+            let paused = session(conn, to).await?.is_none_or(|row| row.paused_at.is_some());
+            if !paused && open_run_of(conn, to).await?.is_none() {
+                agents.insert(to);
+            }
+        }
     }
-    if ids.is_empty() {
-        return Ok(false);
+    let parents: HashMap<i32, Option<i32>> =
+        below.iter().skip(1).map(|row| (row.conversation_id, row.parent_id)).collect();
+    if !parents.is_empty() {
+        let open: Vec<i32> = run::Entity::find()
+            .filter(run::Column::ConversationId.is_in(parents.keys().copied()))
+            .filter(run::Column::State.is_in(RunState::OPEN))
+            .select_only()
+            .column(run::Column::ConversationId)
+            .into_tuple()
+            .all(conn)
+            .await?;
+        let going = below.iter().skip(1).filter(|row| row.paused_at.is_none());
+        let mail: Vec<i32> = message::Entity::find()
+            .filter(message::Column::ToId.is_in(going.map(|row| row.conversation_id)))
+            .filter(message::Column::State.is_in(MessageState::OPEN))
+            .select_only()
+            .column(message::Column::ToId)
+            .into_tuple()
+            .all(conn)
+            .await?;
+        for mut at in open.into_iter().chain(mail) {
+            // The one of its own that it is under.
+            while let Some(Some(parent)) = parents.get(&at) {
+                if *parent == conversation_id {
+                    break;
+                }
+                at = *parent;
+            }
+            agents.insert(at);
+        }
     }
-    let open = run::Entity::find()
-        .filter(run::Column::ConversationId.is_in(ids.iter().copied()))
-        .filter(run::Column::State.is_in(RunState::OPEN))
-        .count(conn)
-        .await?;
-    let going = below.iter().skip(1).filter(|row| row.paused_at.is_none());
-    let mail = message::Entity::find()
-        .filter(message::Column::ToId.is_in(going.map(|row| row.conversation_id)))
-        .filter(message::Column::State.is_in(MessageState::OPEN))
-        .count(conn)
-        .await?;
-    Ok(open > 0 || mail > 0)
+    Ok(Waits { agents, mail })
 }
 
 // ---------------------------------------------------------------------------

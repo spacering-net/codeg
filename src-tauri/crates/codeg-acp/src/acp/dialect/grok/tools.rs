@@ -147,7 +147,7 @@ pub(crate) fn grok_live_tool_output(
     // MCP calls (Grok's `use_tool` envelope): the result text lives under
     // `output.<*Output>` instead (see grok_mcp_output_text). Without this a
     // finished MCP call — e.g. `start_agent`, whose answer carries the
-    // `run_id` — would surface no output at all.
+    // `session_id` — would surface no output at all.
     grok_mcp_output_text(raw)
 }
 

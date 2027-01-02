@@ -4414,8 +4414,7 @@
           "waiting_for_agents": "aguardando outros agentes",
           "completed": "concluído",
           "failed": "falhou",
-          "stopped": "parado",
-          "idle": "ocioso"
+          "stopped": "parado"
         },
         "message": {
           "delivered": "entregue",
@@ -4427,15 +4426,21 @@
           "report": "Relatório de <agent>{name}</agent>",
           "message": "Mensagem de <agent>{name}</agent>",
           "notice": "Sobre <agent>{name}</agent>",
+          "self": "Sobre esta conversa",
           "answer": "Sua resposta",
           "task": "Tarefa recebida"
         },
-        "parent": "Conversa principal",
         "toldTo": "Mensagem para",
         "stopped": "Parou {name}",
         "wasIdle": "já estava ocioso",
         "listed": "Consultou seus agentes",
         "agentCount": "{count, plural, one {# agente} other {# agentes}}",
+        "group": {
+          "parent": "Iniciou esta conversa",
+          "siblings": "Iniciadas pela mesma conversa",
+          "own": "Iniciadas por esta conversa",
+          "others": "Outras conversas em andamento"
+        },
         "denied": "Recusado: ninguém aprovou a tempo",
         "again": "Talvez já tenha recebido isto antes.",
         "userSpoke": "Você escreveu para ele enquanto trabalhava.",

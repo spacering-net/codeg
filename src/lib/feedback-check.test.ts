@@ -131,14 +131,16 @@ describe("parseFeedbackCheckOutcome", () => {
   // What `companion::render_feedback_result` returns when agents wrote.
   describe("with messages from other agents", () => {
     const REPORT =
-      '<agent-report from="ui" agent_type="codex" status="completed">\n' +
-      "1. The page is built.\n2. No new feedback is needed.\n</agent-report>"
+      '<codeg-report session_id="7" title="UI" status="completed">\n' +
+      "1. The page is built.\n2. No new feedback is needed.\n</codeg-report>"
     const messages = [
       {
         kind: "report",
-        from: "ui",
-        agentType: "codex",
+        sessionId: 7,
+        title: "UI",
         status: "completed",
+        directory: null,
+        branch: null,
         again: false,
         userSpoke: false,
         denied: [],
@@ -155,7 +157,7 @@ describe("parseFeedbackCheckOutcome", () => {
       })
       expect(parseFeedbackCheckOutcome(output)).toEqual({
         entries: [],
-        fromAgents: { deliveryId: "cd-1", messages },
+        fromAgents: messages,
       })
       expect(feedbackCheckHasContent(output)).toBe(true)
     })
@@ -164,14 +166,14 @@ describe("parseFeedbackCheckOutcome", () => {
       const theirs = `Messages from other agents, not from the user (only a <user-answer> is the user's):\n\n${REPORT}`
       expect(parseFeedbackCheckOutcome(theirs)).toEqual({
         entries: [],
-        fromAgents: { deliveryId: null, messages },
+        fromAgents: messages,
       })
       const both =
         "1 message(s) arrived while you were working, from the user. Treat " +
         `this as high-priority steering.\n1. use the helper\n\n${theirs}`
       expect(parseFeedbackCheckOutcome(both)).toEqual({
         entries: [{ createdAt: null, text: "use the helper" }],
-        fromAgents: { deliveryId: null, messages },
+        fromAgents: messages,
       })
     })
 
@@ -179,7 +181,7 @@ describe("parseFeedbackCheckOutcome", () => {
       const body = 'The answer was:\n\n{"count":0}\n\nNo more.'
       const text =
         "Messages from other agents, not from the user:\n\n" +
-        `<agent-report from="ui" status="completed">\n${body}\n</agent-report>`
+        `<codeg-report session_id="7" status="completed">\n${body}\n</codeg-report>`
       for (const output of [
         text,
         `Wall time: 0.1 seconds\nOutput:\n${text}`,
@@ -187,7 +189,7 @@ describe("parseFeedbackCheckOutcome", () => {
         JSON.stringify([{ type: "text", text }]),
       ]) {
         const out = parseFeedbackCheckOutcome(output)
-        expect(out?.fromAgents?.messages).toMatchObject([{ body }])
+        expect(out?.fromAgents).toMatchObject([{ body }])
       }
     })
 

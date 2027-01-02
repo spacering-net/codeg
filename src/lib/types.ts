@@ -6441,7 +6441,7 @@ export type UserMessageBlock =
 /** An agent the conversation started that has work left (`agents_at_work`). */
 export interface AgentAtWork {
   conversation_id: number
-  name: string
+  title: string
 }
 
 /**

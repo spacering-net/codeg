@@ -394,13 +394,7 @@ function collectSteps(
           steps.push(
             prev?.type === "agent-message" && sameFields(prev.message, message)
               ? prev
-              : {
-                  type: "agent-message",
-                  key,
-                  message,
-                  deliveryId: part.deliveryId,
-                  index: at,
-                }
+              : { type: "agent-message", key, message }
           )
         })
         return

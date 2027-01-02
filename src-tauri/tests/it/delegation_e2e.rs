@@ -336,9 +336,14 @@ fn said(result: Value) -> Value {
     serde_json::from_str(text(&result)).expect("JSON")
 }
 
+/// What a call that reached an agent says of it, in words.
+fn message(said: &Value) -> &str {
+    said["message"].as_str().expect("a message")
+}
+
 /// `tools/list` offers the user's assistant, a call that names it makes a
 /// conversation of its own that runs as it, and the agent that started it finds
-/// it by its name, writes to it and stops it.
+/// it by its number, writes to it and stops it.
 #[tokio::test]
 async fn an_agent_is_started_as_an_assistant_told_listed_and_stopped() {
     let host = Host::new().await;
@@ -354,7 +359,7 @@ async fn an_agent_is_started_as_an_assistant_told_listed_and_stopped() {
     assert_eq!(start["name"], "start_agent");
     assert_eq!(
         start["inputSchema"]["required"],
-        json!(["name", "title", "task"])
+        json!(["title", "task"])
     );
     let bot = start["inputSchema"]["properties"]["bot"]["description"].as_str();
     assert!(
@@ -365,38 +370,33 @@ async fn an_agent_is_started_as_an_assistant_told_listed_and_stopped() {
 
     // The host also passed an agent, which the assistant goes before.
     let brief = json!({
-        "name": "review", "bot": "u-12", "agent_type": "claude_code", "task": "Review the diff."
+        "title": "Review the diff", "bot": "u-12", "agent_type": "claude_code",
+        "task": "Look for mistakes."
     });
-    let began = said(call(&companion, "start_agent", brief.clone()).await);
-    assert_eq!(began["name"], "review");
-    assert_eq!(began["status"], "started");
-    assert!(began["run_id"].is_string(), "{began}");
+    let began = said(call(&companion, "start_agent", brief).await);
+    assert!(message(&began).starts_with("Starting. "), "{began}");
     let child = conversation::Entity::find()
         .filter(conversation::Column::ParentId.eq(host.parent))
         .one(&host.db.conn)
         .await
         .unwrap()
         .expect("its conversation");
+    assert_eq!(began["session_id"], child.id);
+    assert_eq!(child.title.as_deref(), Some("Review the diff"));
     assert_eq!(child.agent_type, "codex");
     assert_eq!(child.bot_uid.as_deref(), Some("u-12"));
     assert_eq!(child.agent_instance, Some(source.to_string()));
 
-    let again = call(&companion, "start_agent", brief).await;
-    assert_eq!(again["isError"], true);
-    assert!(
-        text(&again).contains("There is an agent `review` already"),
-        "{again}"
-    );
-
-    let told = json!({ "name": "review", "message": "The tests too." });
+    let told = json!({ "session_id": child.id, "message": "The tests too." });
     let told = said(call(&companion, "tell_agent", told).await);
-    assert_eq!(told["status"], "accepted", "it isn't open yet");
-    let agents = said(call(&companion, "list_agents", json!({})).await);
-    assert_eq!(agents["agents"][0]["name"], "review");
-    assert_eq!(agents["agents"][0]["task"], "Review the diff.");
-    let stop = json!({ "name": "review" });
+    assert!(message(&told).starts_with("Queued: "), "it isn't open yet: {told}");
+    let agents = call(&companion, "list_agents", json!({})).await;
+    assert_eq!(agents["isError"], false, "{agents}");
+    let line = format!("Agents you started:\n  {} · Review the diff · codex · ", child.id);
+    assert!(text(&agents).contains(&line), "{agents}");
+    let stop = json!({ "session_id": child.id });
     let stopped = said(call(&companion, "stop_agent", stop).await);
-    assert_eq!(stopped["status"], "stopped");
+    assert_eq!(message(&stopped), "It had not begun, and is gone.");
 }
 
 #[tokio::test]
@@ -497,19 +497,26 @@ async fn a_message_comes_with_check_user_feedback() {
     host.give("ui", ui).await;
 
     let writer = host.companion("ui");
+    let parent = host.parent;
     let telling = tokio::spawn(async move {
-        let message = json!({ "name": "parent", "message": "The API is up." });
+        let message = json!({ "session_id": parent, "message": "The API is up." });
         call(&writer, "tell_agent", message).await
     });
     let companion = host.companion("tok");
-    let checked = loop {
-        let checked = call(&companion, "check_user_feedback", json!({})).await;
-        if checked["structuredContent"].get("agent_messages").is_some() {
-            break checked;
+    let checking = async {
+        loop {
+            let checked = call(&companion, "check_user_feedback", json!({})).await;
+            if checked["structuredContent"].get("agent_messages").is_some() {
+                break checked;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        tokio::time::sleep(Duration::from_millis(5)).await;
     };
+    let checked = tokio::time::timeout(Duration::from_secs(10), checking)
+        .await
+        .expect("it comes");
     assert!(text(&checked).contains("not from the user"), "{checked}");
     assert!(text(&checked).contains("The API is up."), "{checked}");
-    assert_eq!(said(telling.await.unwrap())["status"], "delivered");
+    let told = said(telling.await.unwrap());
+    assert!(message(&told).starts_with("Delivered. "), "{told}");
 }

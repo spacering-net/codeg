@@ -7,10 +7,9 @@ export function collabAgentFixture(
   return {
     conversation_id: 7,
     parent_id: 1,
-    name: "tests",
     agent_type: "codex",
     bot_uid: null,
-    title: null,
+    title: "tests",
     task: "Fix the failing tests",
     options: null,
     status: "running",

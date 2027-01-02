@@ -116,7 +116,7 @@ describe("hapticFor", () => {
     expect(hapticFor(running, left)).toBeNull()
     expect(hapticFor(left, idle)).toBe("success")
     const connection = { status: "connected" as const, ...NO_AGENTS }
-    const agent = { conversation_id: 7, name: "tests" }
+    const agent = { conversation_id: 7, title: "tests" }
     expect(
       hapticSnapshot({ ...connection, agentsAtWork: [agent] }, [])
     ).toEqual(left)

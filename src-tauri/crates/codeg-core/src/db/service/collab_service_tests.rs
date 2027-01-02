@@ -42,17 +42,14 @@ impl Tree {
     async fn reserve(&self, parent: i32, name: &str, depth: i32, places: usize) -> Reserved {
         let new = NewAgent {
             parent_id: parent,
-            name,
-            name_key: name,
             task: "look into it",
             options: None,
             folder_id: self.folder,
             agent_type: AgentType::Codex,
             instance: None,
-            label: None,
-            title: None,
+            title: Some(name.to_owned()),
             assistant: None,
-            worktree: false,
+            worktree: None,
             depth_limit: depth,
             parallel_limit: places,
             epoch: session(self.conn(), parent).await.unwrap().map_or(0, |row| row.stop_epoch),
@@ -124,6 +121,12 @@ impl Tree {
         rows.into_iter().map(|row| (row.kind, row.body)).collect()
     }
 
+    /// Whom the run of `id` waits for, and whether for word of them.
+    async fn waits(&self, id: i32) -> (Vec<i32>, bool) {
+        let waits = waits_of(self.conn(), id).await.unwrap();
+        (waits.agents.into_iter().collect(), waits.mail)
+    }
+
     async fn state_of(&self, message: i32) -> (MessageState, Option<Dropped>) {
         let row = super::message(self.conn(), message).await.unwrap().unwrap();
         (row.state, row.dropped)
@@ -134,27 +137,30 @@ impl Tree {
 // Starting
 // ---------------------------------------------------------------------------
 
+#[test]
+fn a_worktree_is_called_by_a_name_nothing_else_has() {
+    let long = "ab-".repeat(30);
+    for (name, branch) in [
+        ("fix-login", "agent/fix-login-7"),
+        ("Fix the Login!", "agent/fix-the-login-7"),
+        ("../..\\aux.", "agent/aux-7"),
+        ("修复登录", "agent/7"),
+        (long.as_str(), "agent/ab-ab-ab-ab-ab-ab-ab-ab-ab-ab-ab-ab-ab-a-7"),
+    ] {
+        assert_eq!(branch_of(name, 7), branch, "{name}");
+    }
+}
+
+/// Agents may be called the same: their conversations tell them apart.
 #[tokio::test]
-async fn of_two_that_want_one_name_at_once_one_gets_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let tree = Tree::of(fresh_disk_db(dir.path()).await).await;
-    let both = tokio::join!(
-        tree.reserve(tree.root, "review", 1, 8),
-        tree.reserve(tree.root, "review", 1, 8),
-    );
-    let (got, refused) = match both {
-        (got @ Reserved::Yes { .. }, refused) | (refused, got @ Reserved::Yes { .. }) => {
-            (got, refused)
-        }
-        neither => panic!("nobody got it: {neither:?}"),
-    };
-    let Reserved::Yes { conversation, .. } = got else {
-        unreachable!()
-    };
-    assert!(matches!(refused, Reserved::NameTaken(holder) if holder == conversation.id));
-    assert_eq!(members(tree.conn(), tree.root).await.unwrap().len(), 2);
-    let made = conversation::Entity::find().count(tree.conn()).await.unwrap();
-    assert_eq!(made, 2, "the refused one left no conversation");
+async fn two_of_one_title_are_two_agents() {
+    let tree = Tree::new().await;
+    let (a, _) = tree.start(tree.root, "Review").await;
+    let (b, _) = tree.start(tree.root, "Review").await;
+    assert_ne!(a, b);
+    for id in [a, b] {
+        assert_eq!(title_of(tree.conn(), id).await.unwrap().as_deref(), Some("Review"));
+    }
 }
 
 #[tokio::test]
@@ -232,7 +238,7 @@ async fn agents_at_the_depth_limit_start_none_and_a_deleted_parent_has_none() {
 }
 
 #[tokio::test]
-async fn a_start_that_failed_frees_its_name_and_its_place_and_says_why() {
+async fn a_start_that_failed_frees_its_place_and_says_why() {
     let tree = Tree::new().await;
     let (sibling, _) = tree.at_work(tree.root, "sibling").await;
     let (id, run_id) = tree.start(tree.root, "ui").await;
@@ -246,13 +252,9 @@ async fn a_start_that_failed_frees_its_name_and_its_place_and_says_why() {
     let told = tree.waiting(tree.root).await;
     assert_eq!(told.len(), 1);
     assert_eq!(told[0].0, MessageKind::Notice);
-    assert!(told[0].1.contains("`ui` could not be started: it is not installed."));
+    assert!(told[0].1.starts_with("It could not be started: it is not installed."));
+    assert_eq!(inbox(tree.conn(), tree.root).await.unwrap()[0].about_id, Some(id));
     assert!(tree.waiting(sibling).await[0].1.contains("was not delivered"));
-
-    // What was for the one before isn't for the one that has its name now.
-    let (again, _) = tree.start(tree.root, "ui").await;
-    assert_ne!(again, id);
-    assert_eq!(tree.waiting(again).await, [(MessageKind::Task, "look into it".to_owned())]);
 }
 
 // ---------------------------------------------------------------------------
@@ -304,7 +306,8 @@ async fn what_was_decided_before_a_stop_is_void() {
     let report = inbox(tree.conn(), tree.root).await.unwrap();
     let epoch = tree.epoch(tree.root).await;
     assert!(claim(tree.conn(), &report, Channel::Turn, epoch).await.unwrap().is_none());
-    assert!(resume_by_user(tree.conn(), tree.root).await.unwrap());
+    assert!(!resume(tree.conn(), tree.root, Some(epoch - 1)).await.unwrap(), "stopped since");
+    assert!(resume(tree.conn(), tree.root, Some(epoch)).await.unwrap());
     assert!(claim(tree.conn(), &report, Channel::Turn, epoch).await.unwrap().is_some());
 
     conversation_service::soft_delete(tree.conn(), id).await.unwrap();
@@ -312,28 +315,22 @@ async fn what_was_decided_before_a_stop_is_void() {
     assert!(claim(tree.conn(), &[sent], Channel::Turn, epoch).await.unwrap().is_none());
 }
 
+/// Whoever set the agent going: the others hear from it what it tells them.
 #[tokio::test]
-async fn whoever_writes_to_an_agent_hears_of_the_run_that_takes_it_in() {
+async fn a_run_reports_to_the_one_that_started_the_agent_and_to_nobody_else() {
     let tree = Tree::new().await;
     let a = tree.done(tree.root, "a").await;
-    let b = tree.done(tree.root, "b").await;
+    let (b, _) = tree.at_work(tree.root, "b").await;
 
-    // Two at once are one run, with a report to each.
+    // Two at once are one run.
+    tell(tree.conn(), b, a, "look at mine").await.unwrap();
     tell(tree.conn(), tree.root, a, "fix it").await.unwrap();
-    tell(tree.conn(), b, a, "and look at mine").await.unwrap();
     let begun = tree.hand_over(a).await;
     let run = tree.run_of(a).await;
     assert_eq!(begun.run_id.as_deref(), Some(run.id.as_str()));
-    assert_eq!(run.request, "and look at mine");
-    let mut told = tree.finish(&run.id, "both done").await;
-    told.sort_unstable();
-    assert_eq!(told, [tree.root, b]);
-
-    // Only told something, with nothing of its own left: the parent's work.
-    let begun = tree.hand_over(b).await;
-    let run = tree.run_of(b).await;
-    assert_eq!(begun.run_id.as_deref(), Some(run.id.as_str()));
-    assert_eq!(recipients_of(&run), [tree.root]);
+    assert_eq!(run.request, "fix it");
+    assert_eq!(tree.finish(&run.id, "both done").await, [tree.root]);
+    assert!(tree.waiting(b).await.is_empty());
 
     // The root works on nothing of anyone's.
     assert_eq!(tree.hand_over(tree.root).await.run_id, None);
@@ -344,20 +341,20 @@ async fn a_report_goes_on_with_the_run_that_waited_for_it() {
     let tree = Tree::new().await;
     let (id, run_id) = tree.at_work(tree.root, "lead").await;
     let (below, below_run) = tree.at_work(id, "below").await;
-    assert!(waits_for_agents(tree.conn(), id).await.unwrap());
+    assert_eq!(tree.waits(id).await, (vec![below], false));
     let waits = RunState::WaitingForAgents;
     let from = [RunState::Running];
     assert!(move_run(tree.conn(), &run_id, &from, waits, Some("I wait")).await.unwrap());
     // Done, and its report not read: still something to wait for.
     assert_eq!(tree.finish(&below_run, "here").await, [id]);
-    assert!(waits_for_agents(tree.conn(), id).await.unwrap());
+    assert_eq!(tree.waits(id).await, (vec![], true));
 
     let begun = tree.hand_over(id).await;
     assert_eq!(begun.run_id.as_deref(), Some(run_id.as_str()));
-    let run = tree.run_of(id).await;
-    assert_eq!((run.state, recipients_of(&run)), (RunState::Running, vec![tree.root]));
-    assert!(!waits_for_agents(tree.conn(), id).await.unwrap());
-    assert!(!waits_for_agents(tree.conn(), below).await.unwrap());
+    assert_eq!(tree.run_of(id).await.state, RunState::Running);
+    for id in [id, below] {
+        assert_eq!(tree.waits(id).await, (vec![], false));
+    }
 }
 
 #[tokio::test]
@@ -380,25 +377,6 @@ async fn a_claim_given_back_leaves_the_run_as_it_was() {
     assert_eq!(inbox(tree.conn(), id).await.unwrap()[0].run_id, None);
 }
 
-/// It was put into a turn that ended first: the report of that turn doesn't
-/// answer it.
-#[tokio::test]
-async fn one_who_wrote_too_late_gets_no_report_of_the_run_before() {
-    let tree = Tree::new().await;
-    let (id, run_id) = tree.at_work(tree.root, "ui").await;
-    let other = tree.done(tree.root, "other").await;
-    tell(tree.conn(), other, id, "a question").await.unwrap();
-    let claimed = tree.claim(id).await;
-    assert_eq!(recipients_of(&tree.run_of(id).await), [tree.root, other]);
-    tree.finish(&run_id, "done").await;
-    unclaim(tree.conn(), &claimed).await.unwrap();
-
-    assert!(tree.waiting(other).await.is_empty());
-    let to_root = tree.waiting(tree.root).await;
-    assert_eq!(to_root.len(), 2, "the report of `other`, and that of `ui`");
-    assert_eq!(tree.waiting(id).await, [(MessageKind::Message, "a question".to_owned())]);
-}
-
 #[tokio::test]
 async fn work_nobody_knows_arrived_is_not_sent_again_and_its_sender_hears_so() {
     let tree = Tree::new().await;
@@ -410,7 +388,7 @@ async fn work_nobody_knows_arrived_is_not_sent_again_and_its_sender_hears_so() {
     assert_eq!(told, [tree.root]);
     let unknown = (MessageState::Dropped, Some(Dropped::Unknown));
     assert_eq!(tree.state_of(sent.id).await, unknown);
-    assert!(tree.waiting(tree.root).await[0].1.contains("not known whether `ui` got"));
+    assert!(tree.waiting(tree.root).await[0].1.contains("not known whether it got"));
 
     // The run it began says it already.
     let sent = tell(tree.conn(), tree.root, id, "go on").await.unwrap();
@@ -471,7 +449,7 @@ async fn only_the_refused_messages_are_let_go() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn a_run_ends_once_and_reports_once_to_each() {
+async fn a_run_ends_once_and_reports_once() {
     let tree = Tree::new().await;
     let (_, run_id) = tree.at_work(tree.root, "ui").await;
     assert_eq!(tree.finish(&run_id, "the answer").await, [tree.root]);
@@ -507,21 +485,10 @@ async fn a_failed_run_reports_why_and_what_was_said() {
 }
 
 #[tokio::test]
-async fn the_parent_hears_in_place_of_a_sibling_that_was_deleted() {
+async fn nobody_hears_of_the_work_of_an_agent_whose_parent_is_gone() {
     let tree = Tree::new().await;
-    let a = tree.done(tree.root, "a").await;
-    let b = tree.done(tree.root, "b").await;
-    tell(tree.conn(), b, a, "look at mine").await.unwrap();
-    tree.hand_over(a).await;
-    conversation_service::soft_delete(tree.conn(), b).await.unwrap();
-    let run_id = tree.run_of(a).await.id;
-    assert_eq!(tree.finish(&run_id, "looked").await, [tree.root]);
-
-    // The root is gone as well: nobody.
-    tell(tree.conn(), tree.root, a, "more").await.unwrap();
-    tree.hand_over(a).await;
+    let (_, run_id) = tree.at_work(tree.root, "ui").await;
     conversation_service::soft_delete(tree.conn(), tree.root).await.unwrap();
-    let run_id = tree.run_of(a).await.id;
     assert!(tree.finish(&run_id, "looked").await.is_empty());
 }
 
@@ -581,20 +548,18 @@ async fn an_agent_the_user_stops_takes_those_below_along_and_the_others_hear_of_
     }
     assert_eq!(
         tree.waiting(tree.root).await,
-        [(MessageKind::Notice, "The user stopped `lead`.".to_owned())]
+        [(MessageKind::Notice, "The user stopped it.".to_owned())]
     );
     assert_eq!(
         tree.waiting(peer).await[0].1,
-        "The user stopped `lead`. Your message was not delivered."
+        "The user stopped it. Your message was not delivered."
     );
     assert!(tree.waiting(lead).await.is_empty());
     let paused = |row: Option<SessionRow>| row.unwrap().paused_at.is_some();
     assert!(paused(session(tree.conn(), lead).await.unwrap()));
     assert!(!paused(session(tree.conn(), below).await.unwrap()));
 
-    // Its name is still its own, and a message has it go on.
-    let again = tree.reserve(tree.root, "lead", 8, 8).await;
-    assert!(matches!(again, Reserved::NameTaken(id) if id == lead));
+    // A message has it go on.
     tell(tree.conn(), tree.root, lead, "go on").await.unwrap();
     assert!(!paused(session(tree.conn(), lead).await.unwrap()));
     tree.claim(lead).await;
@@ -611,7 +576,7 @@ async fn an_agent_its_parent_stops_is_free_to_go_on_and_the_parent_is_not_told()
     stop(tree.conn(), id, StoppedBy::Parent, false, &HashSet::new()).await.unwrap();
     assert!(tree.waiting(tree.root).await.is_empty());
     let told = &tree.waiting(peer).await[0].1;
-    assert!(told.starts_with("`ui` was stopped by the agent that started it."), "{told}");
+    assert!(told.starts_with("It was stopped by the session that started it."), "{told}");
     assert!(session(tree.conn(), id).await.unwrap().unwrap().paused_at.is_none());
 }
 
@@ -625,7 +590,7 @@ async fn a_stop_does_not_say_undelivered_of_what_is_on_its_way() {
     stop(tree.conn(), id, StoppedBy::User, false, &HashSet::new()).await.unwrap();
     assert_eq!(
         tree.waiting(tree.root).await[0].1,
-        "The user stopped `ui`. It may have begun on your message."
+        "The user stopped it. It may have begun on your message."
     );
     // What comes of it now changes nothing, and it isn't sent again.
     assert!(!confirm(tree.conn(), &claimed.delivery_id).await.unwrap());
@@ -644,12 +609,11 @@ async fn one_stopped_before_it_had_its_task_is_gone_wherever_the_stop_began() {
     assert_eq!(stopped.never_started, [new]);
     assert!(!tree.is_there(new).await);
     assert!(tree.is_there(lead).await);
-    assert!(matches!(tree.reserve(tree.root, "new", 8, 8).await, Reserved::Yes { .. }));
 
     let (late, _) = tree.start(tree.root, "late").await;
     let stopped = stop(tree.conn(), late, StoppedBy::User, false, &HashSet::new()).await.unwrap();
     assert_eq!(stopped.never_started, [late]);
-    assert!(tree.waiting(tree.root).await[0].1.ends_with("its name is free."));
+    assert!(tree.waiting(tree.root).await[0].1.ends_with("It had not begun, and is gone."));
 }
 
 #[tokio::test]
@@ -663,14 +627,34 @@ async fn the_users_own_turn_with_an_agent_stops_without_a_word_to_anyone() {
 }
 
 #[tokio::test]
-async fn a_deleted_agent_frees_its_name_and_its_parent_hears_of_it() {
+async fn a_parent_hears_that_the_user_deleted_an_agent_at_work_and_not_one_that_was_through() {
     let tree = Tree::new().await;
-    let id = tree.done(tree.root, "ui").await;
+    let done = tree.done(tree.root, "done").await;
+    let (busy, _) = tree.at_work(tree.root, "busy").await;
     tree.hand_over(tree.root).await;
-    stop(tree.conn(), id, StoppedBy::User, true, &HashSet::new()).await.unwrap();
-    conversation_service::soft_delete(tree.conn(), id).await.unwrap();
-    assert_eq!(tree.waiting(tree.root).await[0].1, "The user deleted `ui`.");
-    assert!(matches!(tree.reserve(tree.root, "ui", 8, 8).await, Reserved::Yes { .. }));
+    for (id, told) in [(done, 0), (busy, 1)] {
+        stop(tree.conn(), id, StoppedBy::User, true, &HashSet::new()).await.unwrap();
+        conversation_service::soft_delete(tree.conn(), id).await.unwrap();
+        assert_eq!(tree.waiting(tree.root).await.len(), told);
+    }
+    assert_eq!(tree.waiting(tree.root).await[0].1, "The user deleted it.");
+}
+
+/// What a stopped agent had asked for doesn't wake it again by going wrong.
+#[tokio::test]
+async fn one_that_was_stopped_is_not_told_what_became_of_its_messages() {
+    let tree = Tree::new().await;
+    let (a, _) = tree.at_work(tree.root, "a").await;
+    let b = tree.done(tree.root, "b").await;
+    let c = tree.done(tree.root, "c").await;
+    for to in [b, c] {
+        tell(tree.conn(), a, to, "look at mine").await.unwrap();
+    }
+    let claimed = tree.claim(c).await;
+    stop(tree.conn(), a, StoppedBy::Parent, false, &HashSet::new()).await.unwrap();
+    assert!(undeliverable(tree.conn(), b, None, "it was deleted.").await.unwrap().is_empty());
+    assert!(lose(tree.conn(), &claimed.delivery_id, true).await.unwrap().is_empty());
+    assert!(tree.waiting(a).await.is_empty());
 }
 
 #[tokio::test]
@@ -725,23 +709,127 @@ async fn only_a_root_is_paused_and_only_the_user_has_it_go_on() {
 // What is left, and whose it is
 // ---------------------------------------------------------------------------
 
+/// A message that sets one beside it going keeps the run it was sent in open:
+/// its report comes once there is nothing more to hear.
 #[tokio::test]
-async fn nobody_waits_for_a_sibling_they_wrote_to() {
+async fn a_run_waits_for_the_one_beside_it_that_it_set_going() {
+    let tree = Tree::new().await;
+    let (a, run_id) = tree.at_work(tree.root, "a").await;
+    let b = tree.done(tree.root, "b").await;
+    tell(tree.conn(), a, b, "look at mine").await.unwrap();
+    assert_eq!(tree.waits(a).await, (vec![b], false), "the message hasn't got there yet");
+    tree.hand_over(b).await;
+    let asked = tree.run_of(b).await;
+    assert_eq!(asked.asked_in.as_deref(), Some(run_id.as_str()));
+    assert_eq!(tree.waits(a).await, (vec![b], false));
+    assert_eq!(tree.waits(b).await, (vec![], false), "never each for the other");
+
+    // Its answer is still to come in, though it is through by now.
+    tell(tree.conn(), b, a, "it is fine").await.unwrap();
+    assert_eq!(tree.finish(&asked.id, "told it").await, [tree.root]);
+    assert_eq!(tree.waits(a).await, (vec![], true));
+    tree.hand_over(a).await;
+    assert_eq!(tree.run_of(a).await.id, run_id, "it goes on with the same run");
+    assert_eq!(tree.waits(a).await, (vec![], false));
+}
+
+#[tokio::test]
+async fn nobody_waits_for_one_that_was_at_work_anyway_nor_for_the_one_above() {
     let tree = Tree::new().await;
     let (a, _) = tree.at_work(tree.root, "a").await;
     let (b, _) = tree.at_work(tree.root, "b").await;
     tell(tree.conn(), a, b, "look at mine").await.unwrap();
     tell(tree.conn(), b, a, "look at mine").await.unwrap();
     for id in [a, b] {
-        assert!(!waits_for_agents(tree.conn(), id).await.unwrap());
+        assert_eq!(tree.waits(id).await, (vec![], false));
     }
-    // Nor for what it reports: `a` is through with its own.
-    let c = tree.done(tree.root, "c").await;
-    tell(tree.conn(), a, c, "and you?").await.unwrap();
-    tree.hand_over(c).await;
-    let run_id = tree.run_of(c).await.id;
-    assert_eq!(tree.finish(&run_id, "fine").await, [a]);
-    assert!(!waits_for_agents(tree.conn(), a).await.unwrap());
+
+    let lead = tree.done(tree.root, "lead").await;
+    let (below, _) = tree.at_work(lead, "below").await;
+    tell(tree.conn(), below, lead, "Which one?").await.unwrap();
+    assert_eq!(tree.waits(below).await, (vec![], false));
+    tree.hand_over(lead).await;
+    assert_eq!(tree.run_of(lead).await.asked_in, None);
+    assert_eq!(tree.waits(below).await, (vec![], false));
+    assert_eq!(tree.waits(lead).await, (vec![below], false));
+}
+
+/// What was asked in work it is through with is no part of what it does next.
+#[tokio::test]
+async fn a_run_waits_for_nothing_that_an_earlier_one_asked_for() {
+    let tree = Tree::new().await;
+    let (a, first) = tree.at_work(tree.root, "a").await;
+    let (b, busy) = tree.at_work(tree.root, "b").await;
+    tell(tree.conn(), a, b, "look at mine").await.unwrap();
+    tree.finish(&first, "asked").await;
+    tell(tree.conn(), tree.root, a, "something else").await.unwrap();
+    tree.hand_over(a).await;
+    tree.finish(&busy, "done").await;
+    assert_eq!(tree.waits(a).await, (vec![], false));
+    tree.hand_over(b).await;
+    assert_eq!(tree.run_of(b).await.asked_in, None);
+    assert_eq!(tree.waits(a).await, (vec![], false));
+}
+
+/// Its work is stopped first and its row goes a moment later: nothing begins in
+/// between.
+#[tokio::test]
+async fn one_that_is_being_deleted_takes_nothing_on() {
+    let tree = Tree::new().await;
+    let (id, _) = tree.at_work(tree.root, "ui").await;
+    stop(tree.conn(), id, StoppedBy::User, true, &HashSet::new()).await.unwrap();
+    assert!(tree.is_there(id).await, "the row is still there");
+    let sent = super::tell(tree.conn(), (tree.root, 0), id, "go on", 8).await.unwrap();
+    assert!(matches!(sent, Sent::Gone));
+    assert!(matches!(tree.reserve(id, "below", 8, 8).await, Reserved::ParentGone));
+}
+
+/// The one that asked would wait for an answer that never comes.
+#[tokio::test]
+async fn whoever_set_an_agent_going_hears_that_it_was_stopped() {
+    let tree = Tree::new().await;
+    let (a, _) = tree.at_work(tree.root, "a").await;
+    let b = tree.done(tree.root, "b").await;
+    tell(tree.conn(), a, b, "look at mine").await.unwrap();
+    tree.hand_over(b).await;
+    stop(tree.conn(), b, StoppedBy::User, false, &HashSet::new()).await.unwrap();
+    assert_eq!(tree.waiting(a).await, [(MessageKind::Notice, "The user stopped it.".to_owned())]);
+    assert_eq!(tree.waits(a).await, (vec![], true));
+}
+
+/// Another conversation of the user's, or an agent of one: a tree of its own.
+#[tokio::test]
+async fn a_message_to_another_tree_is_part_of_that_one() {
+    let tree = Tree::new().await;
+    let (ui, run_id) = tree.at_work(tree.root, "ui").await;
+    let other = seed_conversation(&tree.db, tree.folder, AgentType::Codex).await;
+    let sent = tell(tree.conn(), ui, other, "I changed the schema").await.unwrap();
+    assert_eq!(sent.root_id, other);
+    assert_eq!(tree.waits(ui).await, (vec![], false));
+    tree.hand_over(other).await;
+
+    // It answers, and the agent's work is still its parent's.
+    tree.finish(&run_id, "done").await;
+    let answer = tell(tree.conn(), other, ui, "seen").await.unwrap();
+    assert_eq!(answer.root_id, tree.root);
+    tree.hand_over(ui).await;
+    let run = tree.run_of(ui).await;
+    assert_eq!(run.asked_in, None);
+    assert_eq!(tree.finish(&run.id, "fine").await, [tree.root]);
+
+    // One the user stopped goes on for its own tree alone.
+    stop(tree.conn(), ui, StoppedBy::User, false, &HashSet::new()).await.unwrap();
+    let epoch = tree.epoch(other).await;
+    let refused = super::tell(tree.conn(), (other, epoch), ui, "go on", 8).await.unwrap();
+    assert!(matches!(refused, Sent::Paused));
+    tell(tree.conn(), tree.root, ui, "go on").await.unwrap();
+
+    // What became of it is told in the sender's own tree.
+    tell(tree.conn(), ui, other, "one more").await.unwrap();
+    assert_eq!(undeliverable(tree.conn(), other, None, "gone.").await.unwrap(), [ui]);
+    let waiting = inbox(tree.conn(), ui).await.unwrap();
+    let notice = waiting.iter().find(|row| row.kind == MessageKind::Notice).unwrap();
+    assert_eq!((notice.root_id, notice.about_id), (tree.root, Some(other)));
 }
 
 #[tokio::test]
@@ -804,7 +892,7 @@ async fn a_backup_put_back_wakes_nobody() {
     assert_eq!(owner_of(tree.conn(), tree.root).await.unwrap(), None);
 }
 
-/// One delegated to before agents had names.
+/// One delegated to before there were trees.
 #[tokio::test]
 async fn an_old_child_is_in_no_tree_and_has_the_depth_it_had() {
     let tree = Tree::new().await;
@@ -822,7 +910,6 @@ async fn an_old_child_is_in_no_tree_and_has_the_depth_it_had() {
     .id;
     assert!(session(tree.conn(), old).await.unwrap().is_none());
     assert_eq!(root_of(tree.conn(), old).await.unwrap(), old);
-    assert!(tell(tree.conn(), tree.root, old, "hello").await.is_err());
     // It counts as the depth it is at, so it starts none where that is all.
     assert!(matches!(tree.reserve(old, "below", 1, 8).await, Reserved::TooDeep));
     assert_eq!(ensure_root(tree.conn(), old).await.unwrap(), old);
@@ -850,17 +937,14 @@ async fn an_agent_is_not_started_by_one_that_was_stopped_since_it_asked() {
     let (lead, _) = tree.at_work(tree.root, "lead").await;
     let asked = NewAgent {
         parent_id: lead,
-        name: "late",
-        name_key: "late",
         task: "look into it",
         options: None,
         folder_id: tree.folder,
         agent_type: AgentType::Codex,
         instance: None,
-        label: None,
         title: None,
         assistant: None,
-        worktree: false,
+        worktree: None,
         depth_limit: 8,
         parallel_limit: 8,
         epoch: 0,
@@ -870,7 +954,7 @@ async fn an_agent_is_not_started_by_one_that_was_stopped_since_it_asked() {
 }
 
 #[tokio::test]
-async fn one_stopped_before_its_task_was_written_is_gone_and_its_name_free() {
+async fn one_stopped_before_its_task_was_written_is_gone() {
     let tree = Tree::new().await;
     let (id, _) = tree.start(tree.root, "ui").await;
     let own = session(tree.conn(), id).await.unwrap().unwrap();
@@ -879,19 +963,6 @@ async fn one_stopped_before_its_task_was_written_is_gone_and_its_name_free() {
     let unwritten = HashSet::from([id]);
     let stopped = stop(tree.conn(), id, StoppedBy::Parent, false, &unwritten).await.unwrap();
     assert_eq!(stopped.never_started, [id]);
-    assert!(matches!(tree.reserve(tree.root, "ui", 8, 8).await, Reserved::Yes { .. }));
-}
-
-#[tokio::test]
-async fn an_agent_that_writes_to_the_one_that_started_it_is_owed_no_report() {
-    let tree = Tree::new().await;
-    let (lead, run_id) = tree.at_work(tree.root, "lead").await;
-    let (below, _) = tree.at_work(lead, "below").await;
-    tell(tree.conn(), below, lead, "Which one?").await.unwrap();
-    let own = session(tree.conn(), lead).await.unwrap().unwrap();
-    let waiting = inbox(tree.conn(), lead).await.unwrap();
-    claim(tree.conn(), &waiting, Channel::Steer, own.stop_epoch).await.unwrap().unwrap();
-    assert_eq!(recipients_of(&run(tree.conn(), &run_id).await.unwrap().unwrap()), [tree.root]);
 }
 
 #[tokio::test]
@@ -925,17 +996,14 @@ async fn a_title_it_was_given_is_its_conversations_for_good() {
     let tree = Tree::new().await;
     let new = NewAgent {
         parent_id: tree.root,
-        name: "ui",
-        name_key: "ui",
         task: "You are a reviewer. Look at the page.",
         options: None,
         folder_id: tree.folder,
         agent_type: AgentType::Codex,
         instance: None,
-        label: Some("Review the page".to_owned()),
         title: Some("Review the page".to_owned()),
         assistant: None,
-        worktree: false,
+        worktree: Some("page review"),
         depth_limit: 8,
         parallel_limit: 8,
         epoch: 0,
@@ -944,7 +1012,10 @@ async fn a_title_it_was_given_is_its_conversations_for_good() {
         panic!("it starts");
     };
     let own = session(tree.conn(), conversation.id).await.unwrap().unwrap();
-    assert_eq!(own.title.as_deref(), Some("Review the page"));
+    // Its branch is fixed before anything of it is made.
+    let branch = format!("agent/page-review-{}", conversation.id);
+    assert_eq!(own.worktree_branch.as_deref(), Some(branch.as_str()));
+    assert!(wants_worktree(&own));
     let found = "Codex's own title".to_owned();
     conversation_service::refresh_auto_title(tree.conn(), conversation.id, found).await.unwrap();
     let row = conversation_service::get_by_id(tree.conn(), conversation.id).await.unwrap();

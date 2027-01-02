@@ -30,7 +30,7 @@ function render(
 }
 
 describe("the tools agents have for one another", () => {
-  const args = { name: "ui", task: "Build the page" }
+  const args = { title: "Page", task: "Build the page" }
 
   it("knows them behind Codeg's server, however a host spells it", () => {
     for (const name of [
@@ -70,12 +70,12 @@ describe("the tools agents have for one another", () => {
     ]) {
       expect(codegToolName(name)).toBeNull()
       // Nor when the call was taken for one of Codeg's.
-      expect(render(name, "codeg", { name: "ui" })).toBe(name)
+      expect(render(name, "codeg", { session_id: 7 })).toBe(name)
     }
   })
 
   it("takes a bare name the backend vouches for", () => {
-    expect(render("stop_agent", "codeg", { name: "ui" })).toBe("stop_agent")
+    expect(render("stop_agent", "codeg", { session_id: 7 })).toBe("stop_agent")
     expect(render("list_agents", "codeg", {})).toBe("list_agents")
     expect(
       render("use_mcp_tool", "codeg", {

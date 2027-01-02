@@ -13217,7 +13217,7 @@ mod tests {
         use crate::acp::agent_mentions::{delivery_in, render_operation_frame};
 
         let frame = render_operation_frame("cd-1").expect("a frame");
-        let report = "<agent-report from=\"ui\">\nDone.\n</agent-report>";
+        let report = "<codeg-report session_id=\"7\" title=\"ui\">\nDone.\n</codeg-report>";
         let read = normalize_user_text(&format!("{report}\n{frame}"));
         assert_eq!(delivery_in(&read).as_deref(), Some("cd-1"));
         assert_eq!(read, format!("{report}\n\n{frame}"));

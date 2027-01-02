@@ -27,12 +27,11 @@ use chrono::Utc;
 use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use tokio::sync::Notify;
 
-use super::render::{self, Told};
+use super::render::{self, Told, Who};
 use super::sessions::{Look, Outgoing, Running, SendError, Takes};
 use super::{log, Begun, Collab, Flight, Offer, GOES_ON};
 use crate::db::entities::collab_message::{Channel, MessageKind};
 use crate::db::entities::collab_run::RunState;
-use crate::db::entities::conversation;
 use crate::db::error::DbError;
 use crate::db::service::collab_service::{self as svc, MessageRow, SessionRow};
 
@@ -210,7 +209,7 @@ impl Collab {
     /// The agent of `own` can't be opened.
     async fn not_opened(&self, own: &SessionRow, why: &str) -> Result<(), DbError> {
         let id = own.conversation_id;
-        // One that never had its task is gone, and its name free.
+        // One that never had its task is gone.
         let run = svc::open_run_of(self.db(), id).await?;
         if run.is_some_and(|run| run.state == RunState::Starting) {
             self.not_started(own, why).await?;
@@ -285,31 +284,32 @@ impl Collab {
         }
         let mut text = render::text(&told);
         if taken.iter().any(|row| row.kind == MessageKind::Task) {
-            let name = own.name.clone().unwrap_or_default();
-            let reaches = self.sessions().reaches_others(own.conversation_id).await;
-            text = format!("{}\n\n{text}", render::introduction(&name, reaches));
+            text = format!("{}\n\n{text}", self.introduction(own).await?);
         }
         Ok((taken, text))
     }
 
+    async fn introduction(&self, own: &SessionRow) -> Result<String, DbError> {
+        let id = own.conversation_id;
+        let parent = own.parent_id.unwrap_or(own.root_id);
+        let title = svc::title_of(self.db(), parent).await?.unwrap_or_default();
+        let copy = self.copy_of(own).await?;
+        Ok(render::introduction(&render::Introduced {
+            id,
+            parent: (parent, &title),
+            copy: copy.as_ref().map(|copy| render::OwnCopy {
+                of: copy.of.as_deref().unwrap_or("the repository"),
+                directory: &copy.directory,
+                branch: &copy.branch,
+            }),
+            reaches_others: self.sessions().reaches_others(id).await,
+            picks_up: self.sessions().takes(id).await == Takes::Pull,
+        }))
+    }
+
     async fn told(&self, own: &SessionRow, row: &MessageRow) -> Result<Told, DbError> {
-        let sender = match row.from_id {
-            Some(id) => svc::session(self.db(), id).await?,
-            None => None,
-        };
-        let from = match (&row.about, &sender) {
-            (Some(about), _) => about.clone(),
-            (None, Some(sender)) if Some(sender.conversation_id) != own.parent_id => {
-                sender.name.clone().unwrap_or_default()
-            }
-            (None, Some(_)) => super::names::PARENT.to_owned(),
-            (None, None) => String::new(),
-        };
-        let agent_type = match &sender {
-            Some(sender) => conversation::Entity::find_by_id(sender.conversation_id)
-                .one(self.db())
-                .await?
-                .map(|row| row.agent_type),
+        let session = match row.about_id.or(row.from_id) {
+            Some(id) => Some(self.who(id, row.kind).await?),
             None => None,
         };
         let report = match (row.kind, &row.run_id) {
@@ -325,10 +325,28 @@ impl Collab {
         Ok(Told {
             kind: row.kind,
             body: row.body.clone(),
-            from,
-            agent_type,
+            session,
+            from_parent: own.parent_id.is_some() && row.from_id == own.parent_id,
+            can_answer: self.sessions().reaches_others(own.conversation_id).await,
             again: row.again,
             report,
+        })
+    }
+
+    /// Who `id` is to the one that hears from it. Where its work is only
+    /// matters with a report.
+    async fn who(&self, id: i32, kind: MessageKind) -> Result<Who, DbError> {
+        let copy = match svc::session(self.db(), id).await? {
+            Some(row) if kind == MessageKind::Report => self.copy_of(&row).await?,
+            _ => None,
+        };
+        let (directory, branch) =
+            copy.map_or((None, None), |copy| (Some(copy.directory), Some(copy.branch)));
+        Ok(Who {
+            id,
+            title: svc::title_of(self.db(), id).await?.unwrap_or_default(),
+            directory,
+            branch,
         })
     }
 

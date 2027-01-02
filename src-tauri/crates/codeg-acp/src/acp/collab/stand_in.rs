@@ -34,13 +34,13 @@ use crate::acp::question::PI_EXTENSION_UI_ID_PREFIX;
 use crate::acp::session_state::{extract_tool_call_id, SessionState, ToolCallStatus, ToolKind};
 use crate::acp::types::{PermissionOptionInfo, PlanPermission};
 
-/// How long a card waits for its answer.
+/// How long a card waits for its answer. [`REFUSED`] and `render` name it in
+/// words.
 pub const ANSWER_WITHIN: Duration = Duration::from_secs(10 * 60);
 
 /// What the agent is told with a refusal, where its protocol carries words.
-pub(crate) const REFUSED: &str = "Nobody was there to answer this in time, so it was refused. \
-     Go on in a way that doesn't need it; if there is none, say in your report what is left \
-     undone.";
+pub(crate) const REFUSED: &str =
+    "Nobody answered within 10 minutes, so this was refused. Codeg notes it in your report.";
 
 /// Most of a request in the report, in characters.
 const WORDS_CHARS: usize = 300;

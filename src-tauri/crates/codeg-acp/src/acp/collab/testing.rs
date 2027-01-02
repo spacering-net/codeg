@@ -51,6 +51,13 @@ impl Sessions for Standing {
         Vec::new()
     }
 
+    async fn takes(&self, _: i32) -> Takes {
+        match &self.0 {
+            Look::Running(turn) => turn.takes,
+            _ => Takes::Nothing,
+        }
+    }
+
     async fn reaches_others(&self, _: i32) -> bool {
         true
     }
@@ -73,6 +80,10 @@ impl Sessions for Standing {
         None
     }
 
+    async fn in_a_turn(&self) -> Vec<(i32, Option<chrono::DateTime<chrono::Utc>>)> {
+        Vec::new()
+    }
+
     async fn last_step(&self, _: i32) -> Option<LastStep> {
         None
     }
@@ -86,26 +97,33 @@ impl Sessions for Standing {
     fn tell_tree(&self, _: i32) {}
 }
 
-/// An agent `name` that `parent_id` started, about to begin on its task: its
+/// An agent called `name` that `parent_id` started, about to begin on its task: its
 /// conversation.
 pub async fn start_under(db: &DatabaseConnection, parent_id: i32, name: &str) -> i32 {
+    start_in(db, parent_id, name, None).await
+}
+
+/// [`start_under`]. `worktree`: in a copy called so, which is still to be made.
+pub async fn start_in(
+    db: &DatabaseConnection,
+    parent_id: i32,
+    name: &str,
+    worktree: Option<&str>,
+) -> i32 {
     use crate::db::service::collab_service::{reserve, NewAgent, Reserved};
     use crate::db::service::conversation_service;
 
     let parent = conversation_service::get_by_id(db, parent_id).await.expect("the parent");
     let new = NewAgent {
         parent_id,
-        name,
-        name_key: name,
         task: "look into it",
         options: None,
         folder_id: parent.folder_id,
         agent_type: crate::models::agent::AgentType::Codex,
         instance: None,
-        label: None,
-        title: None,
+        title: Some(name.to_owned()),
         assistant: None,
-        worktree: false,
+        worktree,
         depth_limit: 8,
         parallel_limit: 8,
         epoch: 0,

@@ -151,12 +151,12 @@ pub(super) async fn record_provisional_steer(
 
 /// Retract a provisional steered message recorded by [`record_provisional_steer`]
 /// after the adapter rejected its RPC. No-op for agents with their own store.
-pub(super) async fn record_steer_rejected(agent_type: AgentType, session_id: &str, steer_id: &str) {
-    let Some(dir) = transcript_dir_for(agent_type) else {
-        return;
-    };
-    let ack = crate::acp_transcript::record_steer_rejected(dir, session_id, steer_id);
-    let _ = tokio::time::timeout(std::time::Duration::from_millis(2000), ack).await;
+/// Not waited for: whoever sent it is to hear of the refusal at once, and what
+/// is recorded next lands behind it all the same.
+pub(super) fn record_steer_rejected(agent_type: AgentType, session_id: &str, steer_id: &str) {
+    if let Some(dir) = transcript_dir_for(agent_type) {
+        drop(crate::acp_transcript::record_steer_rejected(dir, session_id, steer_id));
+    }
 }
 
 /// Record a turn's completion for a custom agent, and wait (briefly) for it to

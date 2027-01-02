@@ -55,7 +55,7 @@ import {
 import { MessageNavScrollContext } from "@/components/message/message-nav-scroll-context"
 import { useSessionViewerHost } from "@/components/message/session-viewer-host-context"
 import { useActiveFolder } from "@/contexts/active-folder-context"
-import { useCollabIdentity } from "@/components/message/use-collab-identity"
+import { useCollabSession } from "@/components/message/use-collab-session"
 import { useCollabAgentLive } from "@/hooks/use-collab-agent-live"
 import { useCollabSelect } from "@/hooks/use-collab-tree"
 import {
@@ -932,7 +932,7 @@ const tool =
   "flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-foreground/5 hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50"
 
 /** A sub-agent of an open message: one it started, or, in a conversation from
- *  before agents had names, one it delegated to. */
+ *  before `start_agent`, one it delegated to. */
 const NavSubAgent = memo(function NavSubAgent({
   source,
 }: {
@@ -951,11 +951,11 @@ function NavStartedAgent({ source }: { source: StartedAgentSource }) {
     agentOfCall(tree, conversationId, started)
   )
   const live = useCollabAgentLive(agent)
-  const identity = useCollabIdentity(agent, started.agentType)
+  const { identity, title } = useCollabSession(agent, started)
   return (
     <NavSubAgentLine
       identity={identity}
-      name={agent?.name ?? started.name ?? undefined}
+      title={title}
       status={live.status ? collabStepStatus(live.status) : "succeeded"}
       word={
         live.status ? (
@@ -964,9 +964,6 @@ function NavStartedAgent({ source }: { source: StartedAgentSource }) {
             pausedUntil={live.pausedUntil}
           />
         ) : null
-      }
-      task={
-        started.title ?? agent?.title ?? started.task ?? agent?.task ?? null
       }
       opens={
         agent && !agent.deleted
@@ -997,14 +994,14 @@ function NavDelegation({ source }: { source: DelegationCardSource }) {
 /**
  * A sub-agent as the transcript's activity draws it: its logo in a status ring
  * — turning while it works, amber while it waits on the user, red once it
- * failed — its name and how it is doing in words, and what it is for under
- * them.
+ * failed — what it is called and how it is doing in words, and who it is or
+ * what it is for under them.
  * Once it has a conversation the whole line opens it, the ↗ at its end saying
  * so; hovering it turns its name and the arrow the accent colour.
  */
 function NavSubAgentLine({
   identity,
-  name,
+  title,
   resumed = false,
   status,
   word,
@@ -1012,19 +1009,20 @@ function NavSubAgentLine({
   opens,
 }: {
   identity: DelegationIdentity
-  /** What the agent that started it calls it. */
-  name?: string
+  /** What its conversation is called; of a delegation, its task says it. */
+  title?: string
   /** A `resume_delegation` brought it back. */
   resumed?: boolean
   status: StepStatus
   word: ReactNode
-  task: string | null
+  task?: string | null
   opens: OpenedSubAgent | null
 }) {
   const t = useTranslations("Folder.chat.delegation")
   const tActivity = useTranslations("Folder.chat.activity")
   const viewerHost = useSessionViewerHost()
   const openInPanel = useContext(OpenNavSubAgentContext)
+  const underClass = "block truncate text-2xs leading-4 text-muted-foreground"
   const nameClass =
     "min-w-0 truncate font-semibold text-foreground transition-colors group-hover/agent:text-primary"
   // The panel brings its own viewer host; without one there is nowhere to
@@ -1046,9 +1044,9 @@ function NavSubAgentLine({
       </span>
       <span className="min-w-0 flex-1">
         <span className="flex h-5 min-w-0 items-center gap-1.5 text-xs">
-          {name ? (
-            <span dir="auto" className={nameClass}>
-              {name}
+          {title ? (
+            <span dir="auto" title={title} className={nameClass}>
+              {title}
             </span>
           ) : (
             <DelegationIdentityName identity={identity} className={nameClass} />
@@ -1075,12 +1073,10 @@ function NavSubAgentLine({
             ) : null}
           </span>
         </span>
-        {task ? (
-          <span
-            dir="auto"
-            title={task}
-            className="block truncate text-2xs leading-4 text-muted-foreground"
-          >
+        {title ? (
+          <DelegationIdentityName identity={identity} className={underClass} />
+        ) : task ? (
+          <span dir="auto" title={task} className={underClass}>
             {task}
           </span>
         ) : null}

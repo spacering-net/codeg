@@ -3,22 +3,19 @@
  * `tell_agent`, `list_agents`, `stop_agent`), as their rows read them: what was
  * asked, and what came back (`acp/collab/tools.rs`).
  *
- * An answer is JSON with what is certain when the call returns; how the agent
- * goes on is in the tree (`collab.ts`), found by the run or the message the
- * answer names. A refusal is a sentence.
+ * An answer is JSON with what is certain when the call returns, a list plain
+ * text; how the agent goes on is in the tree (`collab.ts`), found by the session
+ * or the message the answer names. A refusal is a sentence.
  */
 
 import type { AdaptedToolCallPart } from "@/lib/adapters/ai-elements-adapter"
 import { findArgs } from "@/lib/codeg-mcp-tool"
 import {
   collabAgent,
-  collabAgentNamed,
   collabMessage,
-  collabNameKey,
   collabRun,
-  COLLAB_PARENT,
+  sessionIdOf,
   type CollabAgent,
-  type CollabAgentStatus,
   type CollabMessage,
   type CollabRun,
   type CollabTree,
@@ -34,32 +31,41 @@ import {
 } from "@/lib/tool-call-normalization"
 import type { AgentType } from "@/lib/types"
 
-/** One agent, as `list_agents` gave it. */
-export interface ListedAgent {
-  name: string
-  agentType: AgentType | null
-  /** `idle`: a `parent` that does nothing. */
-  status: CollabAgentStatus | "idle" | null
-  statusFor: string | null
-  /** What it is for: its title, or its task where it has none. */
+/** One session, as `list_agents` showed it. */
+export interface ListedSession {
+  id: number
   title: string | null
+  /** The kind of agent, as the list has it. */
+  agent: string
+  /** How it stood then, in the list's words. */
+  status: string
+  /** What the list says of it besides. */
+  notes: string[]
+}
+
+/** What the sessions of a list are to the one that asked for it. */
+export type ListedGroupKind = "parent" | "siblings" | "own" | "others"
+
+export interface ListedGroup {
+  kind: ListedGroupKind
+  sessions: ListedSession[]
 }
 
 export interface AgentToolCall {
   tool: AgentTool
-  name: string | null
+  /** The session it started, or is for. */
+  sessionId: number | null
   /** What `start_agent` was asked for: a kind, or a source of one. */
   agentType: AgentType | null
   /** What `start_agent` said it is for, in a few words. */
   title: string | null
   task: string | null
   message: string | null
-  runId: string | null
   messageId: number | null
-  /** The answer's own word: `started`, `delivered`, `stopped`, … */
-  status: string | null
-  /** `list_agents` only; `null` until it answered. */
-  agents: ListedAgent[] | null
+  /** What it answered, in words. */
+  answer: string | null
+  /** `list_agents` only; `null` when its answer can't be read. */
+  listed: ListedGroup[] | null
   /** Refused, gone wrong or cancelled, whether or not it says why. */
   failed: boolean
   /** Why it was refused, or what went wrong. */
@@ -92,17 +98,15 @@ export function agentToolOf(
 const hasArguments: Record<AgentTool, (args: Fields) => boolean> = {
   start_agent: (args) => "task" in args || "agent_type" in args,
   tell_agent: (args) => "message" in args,
-  // An envelope around the arguments may have a `name` too, the tool's.
-  stop_agent: (args) =>
-    typeof args.name === "string" && !args.name.endsWith("stop_agent"),
+  stop_agent: (args) => "session_id" in args,
   list_agents: () => false,
 }
 
 const isAnswer = (value: Fields): boolean =>
-  "run_id" in value ||
-  "message_id" in value ||
-  Array.isArray(value.agents) ||
-  (typeof value.name === "string" && typeof value.status === "string")
+  sessionIdOf(value.session_id) !== null && typeof value.message === "string"
+
+/** The first line of a list. */
+const LIST_START = /^You are session \d+/m
 
 /** A host's envelope around an MCP result around its text is six deep. */
 const MAX_DEPTH = 8
@@ -117,6 +121,8 @@ function readAnswer(
   if (typeof value === "string") {
     const words = value.trim()
     if (!words) return none
+    // JSON in it is part of what it says of somebody.
+    if (LIST_START.test(words)) return { answer: null, words }
     let parsed: unknown
     try {
       parsed = JSON.parse(words)
@@ -142,37 +148,45 @@ function readAnswer(
   return none
 }
 
-const LISTED_STATUSES: ReadonlySet<string> = new Set([
-  "running",
-  "waiting_for_user",
-  "waiting_for_limit",
-  "waiting_for_agents",
-  "completed",
-  "failed",
-  "stopped",
-  "idle",
-])
+const LISTED_GROUPS: Readonly<Record<string, ListedGroupKind>> = {
+  "Started you:": "parent",
+  "Started by the same session:": "siblings",
+  "Agents you started:": "own",
+  "Other sessions at work:": "others",
+}
 
-function listedAgents(answer: Fields | null): ListedAgent[] | null {
-  if (!Array.isArray(answer?.agents)) return null
-  return answer.agents.flatMap((entry) => {
-    const agent = record(entry)
-    const name = text(agent, "name")
-    if (!name) return []
-    const status = text(agent, "status")
-    return [
-      {
-        name,
-        agentType: coerceAgentType(agent?.agent_type),
-        status:
-          status && LISTED_STATUSES.has(status)
-            ? (status as ListedAgent["status"])
-            : null,
-        statusFor: text(agent, "status_for"),
-        title: text(agent, "title") ?? text(agent, "task"),
-      },
-    ]
-  })
+/** What may stand in a list besides its groups. */
+const LIST_REMARK = /^(?:Nobody else is at work\.|\d+ more ended earlier\b.*)$/
+
+/** The groups of a list, as `acp/collab/tools.rs` writes it; `null` for words
+ *  that hold anything else. */
+function listedGroups(words: string | null): ListedGroup[] | null {
+  const start = words?.search(LIST_START) ?? -1
+  if (!words || start < 0) return null
+  const groups: ListedGroup[] = []
+  for (const line of words.slice(start).split("\n").slice(1)) {
+    const row = line.trim()
+    if (!row || LIST_REMARK.test(row)) continue
+    const kind = LISTED_GROUPS[row]
+    if (kind) {
+      groups.push({ kind, sessions: [] })
+      continue
+    }
+    const sessions = groups[groups.length - 1]?.sessions
+    if (!sessions) return null
+    if (line.startsWith("      ")) {
+      if (sessions.length === 0) return null
+      sessions[sessions.length - 1].notes.push(row)
+      continue
+    }
+    const parts = row.split(" · ")
+    const id = sessionIdOf(parts[0])
+    if (id === null || parts.length !== 4) return null
+    const [, called, agent, status] = parts
+    const title = called === "untitled" ? null : called
+    sessions.push({ id, title, agent, status, notes: [] })
+  }
+  return groups
 }
 
 /** `codex` of `codex@work`: the kind a source is of. */
@@ -186,21 +200,27 @@ function parse(part: AdaptedToolCallPart, tool: AgentTool): AgentToolCall {
   const { answer, words } = readAnswer(
     part.errorText?.trim() ? part.errorText : part.output
   )
+  const lists = tool === "list_agents"
   // Some hosts drop the mark that a result is an error: words where an answer
   // belongs are a refusal all the same.
-  const error = marked || (!answer && !isUnsettledToolCall(part)) ? words : null
+  const refused = marked || (!lists && !answer && !isUnsettledToolCall(part))
+  const error = refused ? words : null
   const messageId = answer?.message_id
   return {
     tool,
-    name: text(answer, "name") ?? text(args, "name"),
+    // Only the answer knows which one was started.
+    sessionId: sessionIdOf(
+      tool === "start_agent"
+        ? answer?.session_id
+        : (answer?.session_id ?? args?.session_id)
+    ),
     agentType: kindOf(text(args, "agent_type")),
     title: text(args, "title"),
     task: text(args, "task"),
     message: text(args, "message"),
-    runId: text(answer, "run_id"),
     messageId: typeof messageId === "number" ? messageId : null,
-    status: text(answer, "status"),
-    agents: listedAgents(answer),
+    answer: lists && !marked ? words : text(answer, "message"),
+    listed: lists && !marked ? listedGroups(words) : null,
     failed: marked || error !== null,
     error,
   }
@@ -218,68 +238,45 @@ export function agentToolCall(part: AdaptedToolCallPart): AgentToolCall | null {
   return call
 }
 
-/** How much of a text a tree holds at least (`view::TEXT_CAP`, in bytes, a
- *  character taking up to four). */
-const HELD_CHARS = 1000
+/** Whether `sessionId` started `conversationId`: its work isn't this one's to
+ *  show. */
+const isParentOf = (
+  tree: CollabTree,
+  sessionId: number | null,
+  conversationId: number
+): boolean =>
+  sessionId !== null &&
+  collabAgent(tree, conversationId)?.parent_id === sessionId
 
-const sameTask = (agent: CollabAgent, task: string | null): boolean =>
-  task !== null &&
-  agent.task.trim().slice(0, HELD_CHARS) === task.slice(0, HELD_CHARS)
-
-/** The run a `start_agent` or `tell_agent` call of `conversationId` set going,
- *  or put a word into; `null` for a word to `parent`, whose work isn't this
- *  one's to show. */
-export function runOfCall(
-  tree: CollabTree | null,
-  conversationId: number | null,
-  call: AgentToolCall
-): CollabRun | null {
-  if (!tree || conversationId === null) return null
-  if (call.tool === "tell_agent") {
-    if (!agentOfCall(tree, conversationId, call)) return null
-    return collabRun(tree, collabMessage(tree, call.messageId)?.run_id)
-  }
-  if (call.runId) return collabRun(tree, call.runId)
-  // Before it answered, or without its answer: the agent it named, if that is
-  // the one it asked for and not another of the name.
-  const agent = agentOfCall(tree, conversationId, call)
-  if (!agent) return null
-  return (
-    tree.runs.find((run) => run.conversation_id === agent.conversation_id) ??
-    null
-  )
-}
-
-/** The agent a call of `conversationId` is about; `null` for the one that
- *  started this one. */
+/** The agent a call of `conversationId` is about; `null` for one that is not
+ *  in its tree, and for one it starts till the call says which that is: two may
+ *  be started for the same at once. */
 export function agentOfCall(
   tree: CollabTree | null,
   conversationId: number | null,
   call: AgentToolCall
 ): CollabAgent | null {
   if (!tree || conversationId === null) return null
-  if (call.tool === "start_agent") {
-    const run = collabRun(tree, call.runId)
-    if (run) return collabAgent(tree, run.conversation_id)
-    // A refusal is not about whoever has the name, and an answer that names
-    // its run is about no other.
-    if (!call.name || call.runId || call.failed) return null
-    const key = collabNameKey(call.name)
-    return (
-      tree.agents.find(
-        (agent) =>
-          agent.parent_id === conversationId &&
-          collabNameKey(agent.name) === key &&
-          sameTask(agent, call.task)
-      ) ?? null
-    )
+  return collabAgent(tree, call.sessionId)
+}
+
+/** The run a `start_agent` or `tell_agent` call of `conversationId` set going,
+ *  or put a word into; `null` for a word to the one that started it. */
+export function runOfCall(
+  tree: CollabTree | null,
+  conversationId: number | null,
+  call: AgentToolCall
+): CollabRun | null {
+  const agent = agentOfCall(tree, conversationId, call)
+  if (!tree || conversationId === null || !agent) return null
+  if (call.tool === "tell_agent") {
+    if (isParentOf(tree, call.sessionId, conversationId)) return null
+    return collabRun(tree, collabMessage(tree, call.messageId)?.run_id)
   }
-  if (!call.name || collabNameKey(call.name) === COLLAB_PARENT) return null
-  if (call.messageId !== null) {
-    return collabAgent(tree, collabMessage(tree, call.messageId)?.to_id)
-  }
-  if (call.failed) return null
-  return collabAgentNamed(tree, call.name)
+  return (
+    tree.runs.find((run) => run.conversation_id === agent.conversation_id) ??
+    null
+  )
 }
 
 /**
@@ -293,6 +290,7 @@ export function speakingMessage(
   agent: CollabAgent | null
 ): CollabMessage | null {
   if (!tree || conversationId === null || !agent?.run_id) return null
+  if (isParentOf(tree, agent.conversation_id, conversationId)) return null
   let started: CollabMessage | null = null
   let last: CollabMessage | null = null
   for (const message of tree.messages) {

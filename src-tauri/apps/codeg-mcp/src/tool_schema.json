@@ -1,19 +1,11 @@
 [
   {
     "name": "start_agent",
-    "description": "Start a coding agent on a task, as an agent of its own that lasts. It cannot see this chat. Its report comes back to you as a new message. Formerly `delegate_to_agent`.",
+    "description": "Start another coding agent on a task, in a session of its own. It sees the task, not this chat. When it finishes, its report is sent to you automatically, also after your turn has ended. Formerly delegate_to_agent.",
     "inputSchema": {
       "type": "object",
-      "required": ["name", "title", "agent_type", "task"],
+      "required": ["agent_type", "title", "task"],
       "properties": {
-        "name": {
-          "type": "string",
-          "description": "Short name for its job, e.g. 'api-review'. No ids, hashes or dates; you are told if it is taken."
-        },
-        "title": {
-          "type": "string",
-          "description": "What it is for, in a few words and the user's language. The user sees it."
-        },
         "agent_type": {
           "type": "string",
           "enum": [
@@ -39,7 +31,11 @@
             "minimax_code",
             "copilot"
           ],
-          "description": "Agent to run it. For a `codeg://agent/<agent_type>` mention, use that value."
+          "description": "Agent to run it. For a codeg://agent/<agent_type> mention, use that value."
+        },
+        "title": {
+          "type": "string",
+          "description": "What it is to do, in a few words and the user's language. You, the user and the other agents tell it apart by this."
         },
         "task": {
           "type": "string",
@@ -47,30 +43,29 @@
         },
         "options": {
           "type": "string",
-          "description": "Settings the user asked for, e.g. `model=gpt-6&effort=high`. Copy a mention's options as they are. Omit it when the user named none."
+          "description": "Settings the user asked for, e.g. model=gpt-6&effort=high. Copy a mention's options as they are. Omit it when the user named none."
         },
         "working_dir": {
           "type": "string",
-          "description": "Absolute path. Defaults to this session's."
+          "description": "Absolute path of the directory the work is about. Defaults to this session's."
         },
-        "isolation": {
+        "worktree": {
           "type": "string",
-          "enum": ["worktree"],
-          "description": "`worktree`: work on a copy of the repository, on a branch of its own."
+          "description": "Work in a copy of that directory's repository instead, made from its last commit, on a branch of its own. Give the copy a short English name, e.g. 'fix-login'."
         }
       }
     }
   },
   {
     "name": "tell_agent",
-    "description": "Send a message to an agent by name: a follow-up, a correction, a question or an answer. It keeps its context, whether it is running or has finished.",
+    "description": "Send a message to another session: an agent you started, the session you work for, one started beside you, or another one list_agents shows. One that has finished goes on from where it left off. Sessions don't see what the others write, only these messages and the reports of the agents they started.",
     "inputSchema": {
       "type": "object",
-      "required": ["name", "message"],
+      "required": ["session_id", "message"],
       "properties": {
-        "name": {
-          "type": "string",
-          "description": "As `list_agents` shows it; `parent` is the one that started you."
+        "session_id": {
+          "type": "integer",
+          "description": "From list_agents, or from a message or task you were given."
         },
         "message": {
           "type": "string"
@@ -80,21 +75,25 @@
   },
   {
     "name": "list_agents",
-    "description": "List the agents you can message, and how each one stands.",
+    "description": "List the sessions you can message, with the session_id, title and state of each.",
     "inputSchema": {
       "type": "object",
-      "properties": {}
+      "properties": {
+        "cursor": {
+          "type": "string"
+        }
+      }
     }
   },
   {
     "name": "stop_agent",
-    "description": "Stop the current work of an agent you started. A message sets it going again.",
+    "description": "Stop the current work of an agent you started, and of any agents under it. A message sets it going again.",
     "inputSchema": {
       "type": "object",
-      "required": ["name"],
+      "required": ["session_id"],
       "properties": {
-        "name": {
-          "type": "string"
+        "session_id": {
+          "type": "integer"
         }
       }
     }

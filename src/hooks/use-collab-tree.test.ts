@@ -72,8 +72,8 @@ let tree: CollabTree
 
 beforeEach(() => {
   tree = collabTreeFixture([
-    agent({ conversation_id: 7, name: "tests" }),
-    agent({ conversation_id: 8, name: "docs" }),
+    agent({ conversation_id: 7, title: "tests" }),
+    agent({ conversation_id: 8, title: "docs" }),
   ])
   h.getCollabTree.mockReset()
   h.getCollabTree.mockImplementation(async (id) =>
@@ -207,7 +207,7 @@ describe("useCollabSelect", () => {
       return useCollabSelect(1, (now) => collabAgent(now, 7))
     })
     await settle()
-    expect(result.current?.name).toBe("tests")
+    expect(result.current?.title).toBe("tests")
     const before = renders
 
     tree.agents[1].status = "completed"

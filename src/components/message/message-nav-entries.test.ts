@@ -315,7 +315,7 @@ describe("buildMessageNavEntries", () => {
         type: "tool_use" as const,
         tool_use_id: id,
         tool_name: "mcp__codeg-mcp__start_agent",
-        input_preview: JSON.stringify({ name: id, task: `Do ${id}` }),
+        input_preview: JSON.stringify({ title: id, task: `Do ${id}` }),
       },
       {
         type: "tool_result" as const,
@@ -330,8 +330,8 @@ describe("buildMessageNavEntries", () => {
         {
           ...reply("turn-1"),
           blocks: [
-            ...call("ui", '{"name":"ui","status":"started","run_id":"r1"}'),
-            ...call("docs", "`name` is reserved: choose another name.", true),
+            ...call("ui", '{"session_id":7,"message":"Starting."}'),
+            ...call("docs", "`title` is missing.", true),
           ],
         },
       ]),
@@ -344,7 +344,7 @@ describe("buildMessageNavEntries", () => {
       {
         parentToolUseId: "ui",
         conversationId: 42,
-        started: { name: "ui", task: "Do ui", runId: "r1" },
+        started: { title: "ui", task: "Do ui", sessionId: 7 },
       },
     ])
   })

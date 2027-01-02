@@ -23,7 +23,7 @@ import {
   DelegationIdentityAvatar,
   DelegationIdentityName,
 } from "@/components/message/delegation-identity"
-import { useCollabIdentity } from "@/components/message/use-collab-identity"
+import { useCollabSession } from "@/components/message/use-collab-session"
 import { LiveTranscriptView } from "@/components/message/live-transcript-view"
 import { Button } from "@/components/ui/button"
 import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
@@ -536,14 +536,16 @@ function CollabPanel({
   const agent = useCollabSelect(conversationId, (tree) =>
     collabAgent(tree, conversationId)
   )
-  const identity = useCollabIdentity(agent)
+  const { identity, title } = useCollabSession(agent, {
+    sessionId: conversationId,
+  })
   const openTab = useOpenAgentTab()
   return (
     <AgentPanel
       conversationId={conversationId}
       connectionId={agent?.connection_id ?? null}
       identity={identity}
-      name={agent?.name}
+      title={title}
       onOpenTab={
         agent && !agent.deleted ? () => openTab(conversationId) : undefined
       }
@@ -583,7 +585,7 @@ function AgentPanel({
   conversationId,
   connectionId,
   identity,
-  name,
+  title,
   onOpenTab,
   onBack,
   onCollapse,
@@ -591,8 +593,8 @@ function AgentPanel({
   conversationId: number
   connectionId: string | null
   identity: DelegationIdentity
-  /** What the one that started it calls it. */
-  name?: string
+  /** What its conversation is called. */
+  title?: string
   /** Opens it as a tab, where the user can write to it. */
   onOpenTab?: () => void
   onBack?: () => void
@@ -608,9 +610,9 @@ function AgentPanel({
         <>
           <h2 className="flex min-w-0 flex-1 items-center gap-1.5 pe-1">
             <DelegationIdentityAvatar identity={identity} size="overlay" />
-            {name ? (
+            {title ? (
               <span className="min-w-0 truncate text-sm text-foreground/90">
-                {name}
+                {title}
               </span>
             ) : (
               <DelegationIdentityName

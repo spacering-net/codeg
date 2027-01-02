@@ -104,7 +104,7 @@ vi.mock("@/hooks/use-collab-tree", () => ({
       collabTreeFixture([
         collabAgentFixture({
           conversation_id: 9,
-          name: "build",
+          title: "build",
           connection_id: given.childConnectionId,
         }),
       ])

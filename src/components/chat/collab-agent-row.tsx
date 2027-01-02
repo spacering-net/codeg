@@ -5,15 +5,18 @@ import { useTranslations } from "next-intl"
 import { Loader2, Square } from "lucide-react"
 
 import { CollabAgentBadge } from "@/components/message/collab-status-badge"
-import { DelegationIdentityAvatar } from "@/components/message/delegation-identity"
-import { useCollabIdentity } from "@/components/message/use-collab-identity"
+import {
+  DelegationIdentityAvatar,
+  DelegationIdentityName,
+} from "@/components/message/delegation-identity"
+import { useCollabSession } from "@/components/message/use-collab-session"
 import { Button } from "@/components/ui/button"
 import { collabAgentIsAtWork, type CollabAgent } from "@/lib/collab"
 import { cn } from "@/lib/utils"
 
-/** An agent another one started: who it is, how it stands and what it is
- *  for, with the way into its conversation and, while it has work left, the
- *  stop. `className` is the row's box, as the list it is in draws it. */
+/** An agent another one started: what it is for, who it is and how it stands,
+ *  with the way into its conversation and, while it has work left, the stop.
+ *  `className` is the row's box, as the list it is in draws it. */
 export const CollabAgentRow = memo(function CollabAgentRow({
   agent,
   onOpen,
@@ -27,50 +30,46 @@ export const CollabAgentRow = memo(function CollabAgentRow({
   onOpen: ((agent: CollabAgent) => void) | null
   onStop: (conversationId: number) => void
   stopping: boolean
-  /** All on one line, or what it is for under the name. */
+  /** All on one line, or who it is under what it is for. */
   layout?: "line" | "stacked"
   className?: string
 }) {
   const t = useTranslations("Folder.chat.subAgentOverlay")
-  const identity = useCollabIdentity(agent)
+  const { identity, title } = useCollabSession(agent)
   const stacked = layout === "stacked"
-  const name = (
+  const purpose = (
     <span
       dir="auto"
-      className={cn(
-        "truncate font-medium text-foreground",
-        stacked ? "min-w-0" : "max-w-[50%] shrink-0"
-      )}
-      title={agent.name}
+      className="min-w-0 truncate font-medium text-foreground"
+      title={agent.task || title}
     >
-      {agent.name}
+      {title}
     </span>
   )
-  const purpose = agent.title ?? agent.task
-  const task = purpose ? (
-    <span
-      dir="auto"
-      className="min-w-0 truncate text-muted-foreground"
-      title={agent.task || purpose}
-    >
-      {purpose}
-    </span>
-  ) : null
+  const who = (
+    <DelegationIdentityName
+      identity={identity}
+      className={cn(
+        "truncate text-muted-foreground",
+        stacked ? "min-w-0" : "max-w-[40%] shrink-0"
+      )}
+    />
+  )
   const body = (
     <>
       <DelegationIdentityAvatar identity={identity} size="overlay" />
       {stacked ? (
         <span className="flex min-w-0 flex-1 flex-col gap-1">
           <span className="flex min-w-0 items-center gap-1.5">
-            {name}
+            {purpose}
             <CollabAgentBadge agent={agent} />
           </span>
-          {task}
+          {who}
         </span>
       ) : (
         <>
-          {name}
-          {task}
+          {purpose}
+          {who}
           <span className="ms-auto shrink-0">
             <CollabAgentBadge agent={agent} />
           </span>
@@ -101,8 +100,8 @@ export const CollabAgentRow = memo(function CollabAgentRow({
           variant="ghost"
           size={stacked ? "icon-sm" : "icon-xs"}
           disabled={stopping}
-          aria-label={t("stop", { name: agent.name })}
-          title={t("stop", { name: agent.name })}
+          aria-label={t("stop", { name: title })}
+          title={t("stop", { name: title })}
           className="shrink-0 text-muted-foreground hover:text-destructive"
           onClick={() => onStop(agent.conversation_id)}
         >

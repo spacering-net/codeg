@@ -194,17 +194,14 @@ async fn an_agent_of_another_gets_the_tools_of_its_place() {
         &db.conn,
         NewAgent {
             parent_id: root,
-            name: "review",
-            name_key: "review",
             task: "Look at it.",
             options: None,
             folder_id,
             agent_type: AgentType::Codex,
             instance: None,
-            label: None,
             title: None,
             assistant: None,
-            worktree: false,
+            worktree: None,
             depth_limit: 2,
             parallel_limit: 8,
             epoch: 0,
@@ -213,7 +210,7 @@ async fn an_agent_of_another_gets_the_tools_of_its_place() {
     .await
     .expect("reserve");
     let Reserved::Yes { conversation, .. } = reserved else {
-        panic!("a name nobody has: {reserved:?}");
+        panic!("there is room for it: {reserved:?}");
     };
     let injection = injection_over(&db);
     injection.ask.set(QuestionConfig { enabled: true }).await;

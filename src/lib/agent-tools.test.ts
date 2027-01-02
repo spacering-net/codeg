@@ -30,47 +30,71 @@ function call(
   }
 }
 
-const START = { name: "tests", agent_type: "codex@work", task: "Fix them" }
-const STARTED = '{"name":"tests","status":"started","run_id":"r1","note":"…"}'
+const START = {
+  title: "Green tests",
+  agent_type: "codex@work",
+  task: "Fix them",
+}
+const STARTED =
+  '{"session_id":7,"message":"Starting. Its report will wake you."}'
+
+const LIST = `You are session 10198, in /work/codeg.
+
+Started you:
+  10180 · Plan the release · claude_code · running for 31m
+
+Agents you started:
+  10207 · Login API · codex · running for 23m, quiet for 18m
+  10209 · untitled · codex · running for 3m
+      last asked: Return {"result":"ok"} too
+
+Other sessions at work:
+  10150 · New home page · custom:mine · waiting 2m for the user: Run \`npm i\`
+
+3 more ended earlier: call list_agents with cursor "1767312000000-10180".`
 
 describe("agentToolCall", () => {
-  it.each([
-    ["the bare text", STARTED],
-    [
-      "an MCP result",
-      JSON.stringify({ content: [{ type: "text", text: STARTED }] }),
-    ],
+  const enveloped = (text: string) => [
+    ["the bare text", text],
+    ["an MCP result", JSON.stringify({ content: [{ type: "text", text }] })],
     [
       "a host's envelope",
       JSON.stringify({
-        result: { content: [{ type: "text", text: STARTED }] },
+        result: { content: [{ type: "text", text }] },
         error: null,
       }),
     ],
-    ["Codex's record", `Wall time: 0.1 seconds\nOutput:\n${STARTED}`],
-  ])("reads what start_agent answered from %s", (_, output) => {
-    expect(agentToolCall(call("start_agent", START, { output }))).toMatchObject(
-      {
+    ["Codex's record", `Wall time: 0.1 seconds\nOutput:\n${text}`],
+  ]
+
+  it.each(enveloped(STARTED))(
+    "reads what start_agent answered from %s",
+    (_, output) => {
+      const started = agentToolCall(call("start_agent", START, { output }))
+      expect(started).toMatchObject({
         tool: "start_agent",
-        name: "tests",
+        sessionId: 7,
         agentType: "codex",
+        title: "Green tests",
         task: "Fix them",
-        runId: "r1",
-        status: "started",
+        answer: "Starting. Its report will wake you.",
         error: null,
-      }
-    )
-  })
+      })
+    }
+  )
 
   it("reads its arguments out of the envelopes hosts put around them", () => {
     const wrapped = { name: "start_agent", arguments: START }
-    expect(agentToolCall(call("start_agent", wrapped))?.name).toBe("tests")
-    const params = { params: { name: "ui" }, toolName: "stop_agent" }
-    expect(agentToolCall(call("stop_agent", params))?.name).toBe("ui")
+    expect(agentToolCall(call("start_agent", wrapped))?.title).toBe(
+      "Green tests"
+    )
+    // A model may write the id as text.
+    const params = { params: { session_id: "7" }, toolName: "stop_agent" }
+    expect(agentToolCall(call("stop_agent", params))?.sessionId).toBe(7)
   })
 
   it("tells why one was refused, marked as an error or not", () => {
-    const why = "There is an agent `tests` already (running)."
+    const why = "There are 8 agents at work already."
     const marked = call("start_agent", START, {
       state: "output-error",
       errorText: why,
@@ -82,19 +106,74 @@ describe("agentToolCall", () => {
     expect(agentToolCall(running)?.error).toBeNull()
   })
 
-  it("lists the agents list_agents named", () => {
-    const output = JSON.stringify({
-      agents: [
-        { name: "parent", agent_type: "codex", status: "idle" },
-        { name: "ui", status: "from_a_later_version", status_for: "4m" },
-      ],
-    })
-    expect(
-      agentToolCall(call("list_agents", {}, { output }))?.agents
-    ).toMatchObject([
-      { name: "parent", status: "idle" },
-      { name: "ui", status: null, statusFor: "4m" },
+  it.each(enveloped(LIST))("reads a list from %s", (_, output) => {
+    const listed = agentToolCall(call("list_agents", {}, { output }))
+    expect(listed).toMatchObject({ failed: false, error: null })
+    expect(listed?.listed).toEqual([
+      {
+        kind: "parent",
+        sessions: [
+          {
+            id: 10180,
+            title: "Plan the release",
+            agent: "claude_code",
+            status: "running for 31m",
+            notes: [],
+          },
+        ],
+      },
+      {
+        kind: "own",
+        sessions: [
+          {
+            id: 10207,
+            title: "Login API",
+            agent: "codex",
+            status: "running for 23m, quiet for 18m",
+            notes: [],
+          },
+          {
+            id: 10209,
+            title: null,
+            agent: "codex",
+            status: "running for 3m",
+            notes: ['last asked: Return {"result":"ok"} too'],
+          },
+        ],
+      },
+      {
+        kind: "others",
+        sessions: [
+          {
+            id: 10150,
+            title: "New home page",
+            agent: "custom:mine",
+            status: "waiting 2m for the user: Run `npm i`",
+            notes: [],
+          },
+        ],
+      },
     ])
+  })
+
+  it("keeps the words of a list it can't read, and why there is none", () => {
+    const list = (over: Partial<AdaptedToolCallPart>) =>
+      agentToolCall(call("list_agents", {}, over))
+    const alone = "You are session 1, in /work.\n\nNobody else is at work."
+    expect(list({ output: alone })?.listed).toEqual([])
+    for (const output of [
+      "You are session 1, in /work.\n\nYour colleagues:\n  7 · UI",
+      "Something else.",
+    ]) {
+      expect(list({ output })).toMatchObject({
+        listed: null,
+        answer: output,
+        error: null,
+      })
+    }
+    expect(
+      list({ state: "output-error", errorText: "No such cursor." })
+    ).toMatchObject({ listed: null, answer: null, error: "No such cursor." })
   })
 
   it("is no call of another agent's tool of the same name", () => {
@@ -109,7 +188,7 @@ describe("agentToolCall", () => {
 
 describe("finding what a call is about", () => {
   const agent = collabAgentFixture({
-    name: "tests",
+    title: "Green tests",
     task: "Fix them",
     run_id: "r2",
   })
@@ -144,34 +223,30 @@ describe("finding what a call is about", () => {
     messages: [message({}), told],
   })
   const parsed = (part: AdaptedToolCallPart) => agentToolCall(part)!
+  const tell = (session_id: number, answer: object) =>
+    parsed(
+      call(
+        "tell_agent",
+        { session_id, message: "And?" },
+        { output: JSON.stringify({ session_id, ...answer }) }
+      )
+    )
 
-  it("finds the run an answer names, whatever the agent did since", () => {
+  it("finds the first run of the session it started", () => {
     const started = parsed(call("start_agent", START, { output: STARTED }))
-    expect(runOfCall(tree, 1, started)?.id).toBe("r1")
     expect(agentOfCall(tree, 1, started)).toBe(agent)
+    expect(runOfCall(tree, 1, started)?.id).toBe("r1")
+    // Whatever it is called since.
+    const renamed = { ...tree, agents: [{ ...agent, title: "Tests" }] }
+    expect(agentOfCall(renamed, 1, started)?.title).toBe("Tests")
   })
 
-  it("finds the agent by its name and task before there is an answer", () => {
-    const calling = parsed(
-      call("start_agent", START, { state: "input-available" })
-    )
-    expect(agentOfCall(tree, 1, calling)).toBe(agent)
-    expect(runOfCall(tree, 1, calling)?.id).toBe("r1")
-    // One that was refused for the name is not about whoever has it.
-    const other = parsed(
-      call("start_agent", { ...START, task: "Something else" })
-    )
-    expect(agentOfCall(tree, 1, other)).toBeNull()
-    expect(runOfCall(tree, 1, other)).toBeNull()
-    // Nor when it asked for the same work again.
-    const again = parsed(
-      call("start_agent", START, {
-        state: "output-error",
-        errorText: "There is an agent `tests` already (running).",
-      })
-    )
-    expect(agentOfCall(tree, 1, again)).toBeNull()
-    expect(runOfCall(tree, 1, again)).toBeNull()
+  it("is about nobody until it says which session it started", () => {
+    const waiting = { state: "input-available" } as const
+    const input = { ...START, session_id: agent.conversation_id }
+    const start = parsed(call("start_agent", input, waiting))
+    expect(agentOfCall(tree, 1, start)).toBeNull()
+    expect(runOfCall(tree, 1, start)).toBeNull()
   })
 
   it("is about nobody once it failed or was cancelled without a word", () => {
@@ -181,58 +256,30 @@ describe("finding what a call is about", () => {
     expect(agentOfCall(tree, 1, start)).toBeNull()
     expect(runOfCall(tree, 1, start)).toBeNull()
     expect(startedAgentSource(call("start_agent", START, silent), 1)).toBeNull()
-    const tell = parsed(
-      call("tell_agent", { name: "tests", message: "And?" }, silent)
-    )
-    expect(agentOfCall(tree, 1, tell)).toBeNull()
-  })
-
-  it("doesn't take one of the name for the one an answer names", () => {
-    const output = STARTED.replace("r1", "r9")
-    const started = parsed(call("start_agent", START, { output }))
-    expect(agentOfCall(tree, 1, started)).toBeNull()
-    expect(runOfCall(tree, 1, started)).toBeNull()
-    const unknown = '{"name":"tests","status":"accepted","message_id":99}'
-    const tell = parsed(
-      call(
-        "tell_agent",
-        { name: "tests", message: "And?" },
-        { output: unknown }
-      )
-    )
-    expect(agentOfCall(tree, 1, tell)).toBeNull()
   })
 
   it("finds the run a message began or joined", () => {
-    const output = '{"name":"tests","status":"delivered","message_id":2}'
-    const tell = parsed(
-      call("tell_agent", { name: "tests", message: "And?" }, { output })
-    )
-    expect(runOfCall(tree, 1, tell)?.id).toBe("r2")
-    const parent = parsed(
-      call("tell_agent", { name: "parent", message: "Which port?" })
-    )
-    expect(agentOfCall(tree, 7, parent)).toBeNull()
+    const more = tell(7, { message_id: 2, message: "Delivered." })
+    expect(agentOfCall(tree, 1, more)).toBe(agent)
+    expect(runOfCall(tree, 1, more)?.id).toBe("r2")
+  })
+
+  it("finds nothing of a session that isn't in the tree", () => {
+    const other = tell(99, { message_id: 57, message: "Delivered." })
+    expect(agentOfCall(tree, 1, other)).toBeNull()
+    expect(runOfCall(tree, 1, other)).toBeNull()
   })
 
   it("follows nothing of the parent's work from a word to it", () => {
-    const up = message({
-      id: 3,
-      from_id: 9,
-      to_id: agent.conversation_id,
-      kind: "message",
-      run_id: "r2",
-    })
-    const nested = collabTreeFixture([agent], {
+    const below = collabAgentFixture({ conversation_id: 9, parent_id: 7 })
+    const nested = collabTreeFixture([agent, below], {
       runs: [run("r2")],
-      messages: [up],
+      messages: [message({ id: 3, from_id: 9, kind: "message", run_id: "r2" })],
     })
-    const output = '{"name":"parent","status":"delivered","message_id":3}'
-    const tell = parsed(
-      call("tell_agent", { name: "parent", message: "Port?" }, { output })
-    )
-    expect(agentOfCall(nested, 9, tell)).toBeNull()
-    expect(runOfCall(nested, 9, tell)).toBeNull()
+    const up = tell(7, { message_id: 3, message: "Delivered." })
+    expect(agentOfCall(nested, 9, up)).toBe(agent)
+    expect(runOfCall(nested, 9, up)).toBeNull()
+    expect(speakingMessage(nested, 9, agent)).toBeNull()
   })
 
   it("knows which message had the last word in what it does now", () => {

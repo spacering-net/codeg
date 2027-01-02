@@ -101,10 +101,14 @@ describe("toolStepKind", () => {
     ["AskUserQuestion", { questions: [] }, "question"],
     ["mcp__linear__get_issue", { id: "HVAC-1" }, "mcp"],
     // codeg's own MCP companions are never third-party MCP rows
-    ["mcp__codeg-mcp__start_agent", { name: "ui", task: "t" }, "start-agent"],
-    ["mcp__codeg-mcp__tell_agent", { name: "ui", message: "m" }, "tell-agent"],
+    ["mcp__codeg-mcp__start_agent", { title: "T", task: "t" }, "start-agent"],
+    [
+      "mcp__codeg-mcp__tell_agent",
+      { session_id: 7, message: "m" },
+      "tell-agent",
+    ],
     ["mcp__codeg-mcp__list_agents", {}, "list-agents"],
-    ["mcp__codeg-mcp__stop_agent", { name: "ui" }, "stop-agent"],
+    ["mcp__codeg-mcp__stop_agent", { session_id: 7 }, "stop-agent"],
     // Another agent's own, of the same name.
     ["list_agents", {}, "generic"],
     ["mcp__codeg-mcp__delegate_to_agent", { task: "t" }, "delegation"],

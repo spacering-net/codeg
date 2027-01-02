@@ -311,8 +311,8 @@ describe("parseAskQuestionOutcome", () => {
   it("tells one that came back before the user answered", () => {
     const waiting = { declined: false, answers: [], waiting: true }
     const text =
-      "The user has not answered yet. The question stays open: do not ask it " +
-      "again."
+      "The user has not answered yet. The question stays open; asking again " +
+      "opens a second one."
     expect(
       parseAskQuestionOutcome(JSON.stringify({ waiting: true, hint: text }))
     ).toEqual(waiting)

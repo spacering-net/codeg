@@ -421,10 +421,12 @@ async fn handle_acp_envelope(
         AcpEvent::AgentsAtWork { agents, .. } => {
             let mut guard = bridge.lock().await;
             if let Some(session) = guard.get_mut(connection_id) {
-                let names: Vec<String> = agents.iter().map(|agent| agent.name.clone()).collect();
-                let new = names.iter().filter(|name| !session.agents.contains(*name));
-                session.new_agents.extend(new.cloned());
-                session.agents = names;
+                let known = |id: i32| session.agents.iter().any(|(known, _)| *known == id);
+                let new = agents.iter().filter(|agent| !known(agent.conversation_id));
+                let new: Vec<String> = new.map(|agent| agent.label()).collect();
+                session.new_agents.extend(new);
+                session.agents =
+                    agents.iter().map(|agent| (agent.conversation_id, agent.label())).collect();
             }
         }
 
@@ -575,7 +577,9 @@ async fn handle_acp_envelope(
                 let deferred_kickoff = session.pending_prompt.take();
                 // Said below.
                 session.new_agents.clear();
-                let agents = session.agents.join(", ");
+                let agents: Vec<&str> =
+                    session.agents.iter().map(|(_, name)| name.as_str()).collect();
+                let agents = agents.join(", ");
                 // It gave way to a message, or went with its connection, and the
                 // chat knows what it stopped on.
                 let told = session.told_stop.is_some() && failure.is_some();
@@ -1173,8 +1177,8 @@ mod relay_tests {
 
     fn at_work(names: &[&str]) -> AcpEvent {
         let agents = names.iter().map(|name| crate::acp::types::AgentAtWork {
-            conversation_id: 5,
-            name: (*name).to_owned(),
+            conversation_id: name.bytes().map(i32::from).sum(),
+            title: (*name).to_owned(),
         });
         AcpEvent::AgentsAtWork {
             agents: agents.collect(),

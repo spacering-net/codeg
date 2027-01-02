@@ -34,20 +34,29 @@ beforeEach(resetDisclosureStore)
 describe("AgentMessageRow", () => {
   it("has a line for each message, and all of it in the panel", () => {
     draw(
-      '<agent-report from="ui" agent_type="codex" status="completed">\n' +
-        "Built the **page**.\n\nNothing else.\n</agent-report>\n\n" +
-        '<agent-report from="docs" agent_type="codex" status="failed">\n' +
-        "No access.\n</agent-report>"
+      '<codeg-report session_id="7" title="Build it" status="completed">\n' +
+        "Built the **page**.\n\nNothing else.\n</codeg-report>\n\n" +
+        '<codeg-report session_id="8" status="failed">\n' +
+        "No access.\n</codeg-report>"
     )
     const [ui, docs] = rows()
-    expect(ui).toHaveTextContent("Report from ui")
+    expect(ui).toHaveTextContent("Report from Build it")
     expect(within(ui!).getByText("Built the page.")).toBeInTheDocument()
     expect(ui).not.toHaveTextContent("Nothing else.")
+    // One without a title goes by its number.
+    expect(docs).toHaveTextContent("Report from Conversation #8")
     expect(within(docs!).getByText("failed")).toBeInTheDocument()
     expect(docs).toHaveAttribute("data-status", "failed")
 
     fireEvent.click(ui!.querySelector(":scope > button")!)
     expect(ui).toHaveTextContent("Nothing else.")
+  })
+
+  it("says a notice is about this conversation when it names no other", () => {
+    draw("<codeg-notice>\nA report is still due.\n</codeg-notice>")
+    expect(rows()[0]).toHaveTextContent(
+      "About this conversationA report is still due."
+    )
   })
 
   it("is a step on the way: the answer is what follows it", () => {

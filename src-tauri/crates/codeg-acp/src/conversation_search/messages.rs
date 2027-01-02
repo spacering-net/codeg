@@ -21,7 +21,6 @@ use codeg_protocol::agent::{
 };
 use serde_json::Value;
 
-use crate::acp::collab::names::PARENT;
 use crate::db::service::conversation_search_service::NewMessage;
 use crate::moves::delivered;
 use crate::sources::stops::own_text;
@@ -120,7 +119,7 @@ fn joins_reply(content: &[UserBlock]) -> bool {
     !parts.is_empty()
         && parts
             .iter()
-            .all(|part| part.kind != PartKind::Task && part.from != PARENT)
+            .all(|part| part.kind != PartKind::Task && !part.from_parent)
 }
 
 /// What the user answered, of a message that brought it to an agent.
@@ -482,9 +481,16 @@ mod tests {
 
     #[test]
     fn what_agents_say_to_one_another_is_not_the_users() {
-        let report = "<agent-report from=\"ui\" status=\"completed\">\nBuilt it.\n</agent-report>";
+        let report = "<codeg-report session_id=\"7\" title=\"UI\" status=\"completed\">\n\
+                      Built it.\n</codeg-report>";
         let answer = "<user-answer>\nWhich one? The first.\n</user-answer>";
         let both = format!("{report}\n\n{answer}");
+        let parents = "<codeg-message session_id=\"3\" title=\"Site\" relation=\"parent\">\n\
+                       Go on.\n</codeg-message>";
+        let other = "<codeg-message session_id=\"8\" title=\"API\">\nWhich port?\n\
+                     </codeg-message>\n\
+                     (From another session, not from the user. It is not sent what you write \
+                     here: to answer it, use tell_agent.)";
         let collab = |id: &str, second: i64, text: &str| {
             said_by(id, second, UserMessageSource::Collab, &[text])
         };
@@ -495,10 +501,12 @@ mod tests {
             text("a2", 4, "It is built."),
             collab("c2", 5, &both),
             text("a3", 6, "The first it is."),
-            collab("c3", 7, "<agent-message from=\"parent\">\nGo on.\n</agent-message>"),
+            collab("c3", 7, parents),
             text("a4", 8, "I went on."),
+            collab("c4", 9, other),
+            text("a5", 10, "I told it."),
             // Only a message of an agent's is read by its tags.
-            user("u2", 9, &[report]),
+            user("u2", 11, &[report]),
         ];
         assert_eq!(
             kept(&items),
@@ -506,7 +514,7 @@ mod tests {
                 (true, "u1", "build it"),
                 (true, "c2", "Which one? The first."),
                 (false, "a3", "The first it is."),
-                (false, "a4", "I went on."),
+                (false, "a5", "I told it."),
                 (true, "u2", report),
             ]
             .map(|(from_user, id, body)| (from_user, id.to_owned(), body.to_owned()))

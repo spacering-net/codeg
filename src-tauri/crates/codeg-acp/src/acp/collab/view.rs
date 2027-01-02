@@ -56,11 +56,10 @@ pub enum AgentStatus {
 pub struct AgentView {
     pub conversation_id: i32,
     pub parent_id: i32,
-    pub name: String,
     pub agent_type: String,
     pub bot_uid: Option<String>,
-    /// What it is for in a few words, where that was given.
-    pub title: Option<String>,
+    /// What its conversation is called; empty when nobody named it.
+    pub title: String,
     pub task: String,
     pub options: Option<String>,
     pub status: AgentStatus,
@@ -168,10 +167,9 @@ impl Collab {
             agents.push(AgentView {
                 conversation_id: id,
                 parent_id,
-                name: row.name.clone().unwrap_or_default(),
                 agent_type: there.agent_type.clone(),
                 bot_uid: there.bot_uid.clone(),
-                title: row.title.clone(),
+                title: there.title.clone().unwrap_or_default(),
                 task: short(row.task.as_deref().unwrap_or_default()),
                 options: row.options.clone(),
                 status: status_of(run.map(|run| run.state), limit, user),

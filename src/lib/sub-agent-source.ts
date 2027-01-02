@@ -11,7 +11,7 @@ export interface StartedAgentSource {
 }
 
 /** A sub-agent as a message's round lists it: by the call that started it. A
- *  delegation is one from before agents had names. */
+ *  delegation is one from before `start_agent`. */
 export type SubAgentSource = DelegationCardSource | StartedAgentSource
 
 export function isStartedAgent(
@@ -27,7 +27,9 @@ export function startedAgentSource(
   conversationId: number | null
 ): StartedAgentSource | null {
   const started = agentToolCall(part)
-  if (started?.tool !== "start_agent" || !started.name) return null
-  if (started.failed && started.runId === null) return null
+  if (started?.tool !== "start_agent") return null
+  if (started.sessionId === null && (started.failed || !started.title)) {
+    return null
+  }
   return { parentToolUseId: part.toolCallId, conversationId, started }
 }

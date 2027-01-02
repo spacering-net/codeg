@@ -592,9 +592,9 @@ describe("the agents a conversation started", () => {
 
   it("are in its menu: a tap opens one's conversation, over this one", async () => {
     h.tree = collabTreeFixture([
-      collabAgentFixture({ conversation_id: 6, parent_id: 5, name: "tests" }),
+      collabAgentFixture({ conversation_id: 6, parent_id: 5, title: "tests" }),
       // Another agent's own: its conversation lists it.
-      collabAgentFixture({ conversation_id: 7, parent_id: 6, name: "deeper" }),
+      collabAgentFixture({ conversation_id: 7, parent_id: 6, title: "deeper" }),
     ])
     renderHost()
     go("?tab=conversations&v=conv&id=5")
@@ -609,7 +609,7 @@ describe("the agents a conversation started", () => {
     fireEvent.click(screen.getByRole("button", { name: "Stop tests" }))
     expect(h.stopAgent).toHaveBeenCalledExactlyOnceWith(6)
 
-    fireEvent.click(screen.getByText("Fix the failing tests"))
+    fireEvent.click(screen.getByText("tests"))
     await waitFor(() =>
       expect(new URLSearchParams(window.location.search).get("id")).toBe("6")
     )

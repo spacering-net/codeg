@@ -14,17 +14,13 @@ import { MessageResponse } from "@/components/ai-elements/message"
 import { DelegationIdentityGlyph } from "@/components/message/delegation-identity"
 import { useSessionViewerHost } from "@/components/message/session-viewer-host-context"
 import { useTurnAgent } from "@/components/message/turn-agent-context"
-import { useCollabIdentity } from "@/components/message/use-collab-identity"
+import { useCollabSession } from "@/components/message/use-collab-session"
 import { useCollapsibleOverflow } from "@/hooks/use-collapsible-overflow"
 import { useCollabSelect } from "@/hooks/use-collab-tree"
+import type { DelegationIdentity } from "@/hooks/use-delegation-card-model"
 import type { AdaptedAgentMessagesPart } from "@/lib/adapters/ai-elements-adapter"
 import type { AgentMessage } from "@/lib/agent-messages"
-import {
-  collabAgent,
-  collabNameKey,
-  COLLAB_PARENT,
-  type CollabTree,
-} from "@/lib/collab"
+import { collabAgent } from "@/lib/collab"
 import { cn } from "@/lib/utils"
 
 /**
@@ -40,64 +36,30 @@ export const AgentMessagesPart = memo(function AgentMessagesPart({
   return (
     <div className="space-y-2">
       {part.messages.map((message, index) => (
-        <AgentMessageCard
-          key={index}
-          message={message}
-          deliveryId={part.deliveryId}
-          index={index}
-        />
+        <AgentMessageCard key={index} message={message} />
       ))}
     </div>
   )
 })
 
-/** The agent a message is from, as its delivery has it. Never by its name
- *  alone: another may have that one by now. */
-function senderIn(
-  tree: CollabTree | null,
-  message: AgentMessage,
-  deliveryId: string | null,
-  index: number
-) {
-  if (!tree || deliveryId === null || !("from" in message)) return null
-  const delivered = tree.messages.filter(
-    (row) => row.delivery_id === deliveryId
-  )[index]
-  return delivered?.kind === message.kind
-    ? collabAgent(tree, delivered.from_id)
-    : null
-}
-
-interface AgentMessageProps {
-  message: AgentMessage
-  deliveryId: string | null
-  /** Its place in the delivery. */
-  index: number
-}
-
-/** Who a message is from, and the way into that conversation. */
-export function useMessageSender({
-  message,
-  deliveryId,
-  index,
-}: AgentMessageProps) {
-  const t = useTranslations("Folder.chat.collab")
+/** Who a message is from, or what it is about, and the way into that
+ *  conversation. */
+export function useMessageSender(message: AgentMessage) {
   const { conversationId } = useTurnAgent()
   const viewerHost = useSessionViewerHost()
+  const from = "sessionId" in message ? message : null
   const sender = useCollabSelect(conversationId, (tree) =>
-    senderIn(tree, message, deliveryId, index)
+    collabAgent(tree, from?.sessionId)
   )
-  const identity = useCollabIdentity(
-    sender,
-    "agentType" in message ? message.agentType : null
-  )
-  const name = "from" in message ? message.from : ""
+  const { identity, title } = useCollabSession(sender, from ?? undefined)
   return {
+    /** The words its line begins with (`collab.from`). */
+    lead:
+      message.kind === "notice" && message.sessionId === null
+        ? ("self" as const)
+        : message.kind,
     identity,
-    name:
-      collabNameKey(name) === COLLAB_PARENT
-        ? t("parent")
-        : (sender?.name ?? name),
+    title,
     openSession:
       sender && !sender.deleted && viewerHost
         ? () =>
@@ -109,11 +71,10 @@ export function useMessageSender({
   }
 }
 
-function AgentMessageCard(props: AgentMessageProps) {
-  const { message } = props
+function AgentMessageCard({ message }: { message: AgentMessage }) {
   const t = useTranslations("Folder.chat.collab")
   const tList = useTranslations("Folder.chat.messageList")
-  const { identity, name, openSession } = useMessageSender(props)
+  const { lead, identity, title, openSession } = useMessageSender(message)
   const { contentRef, contentId, isOverflowing, expanded, toggle } =
     useCollapsibleOverflow<HTMLDivElement>(message)
   const agent = (words: ReactNode) =>
@@ -144,7 +105,7 @@ function AgentMessageCard(props: AgentMessageProps) {
           <MessageGlyph message={message} identity={identity} />
         </span>
         <span dir="auto" className="min-w-0 truncate">
-          {t.rich(`from.${message.kind}`, { name, agent })}
+          {t.rich(`from.${lead}`, { name: title, agent })}
         </span>
         {message.kind === "report" && message.status !== "completed" ? (
           <span
@@ -204,7 +165,7 @@ export function MessageGlyph({
   identity,
 }: {
   message: AgentMessage
-  identity: ReturnType<typeof useCollabIdentity>
+  identity: DelegationIdentity
 }) {
   switch (message.kind) {
     case "report":
@@ -227,6 +188,8 @@ export function notesOf(
   const notes: string[] = []
   if ("again" in message && message.again) notes.push(t("again"))
   if (message.kind === "report") {
+    const place = [message.branch, message.directory].filter(Boolean)
+    if (place.length > 0) notes.push(place.join(" · "))
     if (message.userSpoke) notes.push(t("userSpoke"))
     for (const what of message.denied) notes.push(t("refused", { what }))
   }

@@ -1903,7 +1903,7 @@ mod tests {
             assert_eq!(delivery_as_sent(kept), None);
         }
         // Another operation of Codeg's, and a user who writes like one.
-        for other in [frame("pa-1"), "cd-1 <agent-report from=\"ui\">".to_owned()] {
+        for other in [frame("pa-1"), "cd-1 <codeg-report session_id=\"7\">".to_owned()] {
             assert_eq!(delivery_in(&other), None);
             assert_eq!(delivery_as_sent(&other), None);
         }

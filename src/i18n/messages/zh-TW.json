@@ -4414,8 +4414,7 @@
           "waiting_for_agents": "等其他智慧體",
           "completed": "完成",
           "failed": "失敗",
-          "stopped": "已停止",
-          "idle": "閒置"
+          "stopped": "已停止"
         },
         "message": {
           "delivered": "已送達",
@@ -4427,15 +4426,21 @@
           "report": "來自 <agent>{name}</agent> 的報告",
           "message": "來自 <agent>{name}</agent> 的訊息",
           "notice": "關於 <agent>{name}</agent>",
+          "self": "關於本對話",
           "answer": "你的回答",
           "task": "交代的任務"
         },
-        "parent": "父對話",
         "toldTo": "告訴",
         "stopped": "停止 {name}",
         "wasIdle": "原本就閒置",
         "listed": "查看子對話",
         "agentCount": "{count} 個對話",
+        "group": {
+          "parent": "派出本對話的",
+          "siblings": "同一對話派出的",
+          "own": "本對話派出的",
+          "others": "其他正在工作的對話"
+        },
         "denied": "沒人及時批准，已拒絕",
         "again": "這則可能之前已經收到過。",
         "userSpoke": "它工作期間你對它說過話。",

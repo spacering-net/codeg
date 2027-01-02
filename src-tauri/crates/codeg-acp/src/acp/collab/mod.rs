@@ -1,10 +1,18 @@
 //! Agents that start other agents and talk to them.
 //!
-//! An agent another one starts is a conversation of its own, with a name, that
-//! lasts: its last reply goes back as a report, and a message to it goes on
-//! where it left off. What is kept is in the database (`collab_service`): who
-//! is whose, what each works on (a *run*, from the message that asks for it
-//! to its report) and every message between them. This module is what moves:
+//! An agent another one starts is a conversation of its own, that lasts. Three
+//! rules, and no others:
+//!
+//! - The id of its conversation is its address. Its title tells it apart, and
+//!   two may have the same.
+//! - Its last reply goes back to the one that started it, and to nobody else,
+//!   as a report: once it is through, with all it set going.
+//! - Everything else is a message, one at a time, and goes on where the one it
+//!   is to left off. An answer is another one.
+//!
+//! What is kept is in the database (`collab_service`): who is whose, what each
+//! works on (a *run*, from the message that asks for it to its report) and
+//! every message between them. This module is what moves:
 //!
 //! - `pump`: one worker for each conversation with something waiting for it,
 //!   which hands it over as the conversation can take it: into the turn that
@@ -24,7 +32,11 @@
 //!   given back only when it certainly didn't. When nobody can tell, what asks
 //!   for work isn't sent again and its sender hears so; what only tells is, and
 //!   says it may be the second time.
-//! - A run ends and its reports are written in one step.
+//! - A run ends and its report is written in one step. It isn't through while
+//!   agents it started are at work, or one beside it that a message of this run
+//!   set going: a report of work that isn't done sends the one above astray.
+//!   Who waits for whom is by run, the later for the earlier never, so no two
+//!   wait for each other.
 //! - A stop is written before anything is stopped, and moves the conversation's
 //!   epoch: what was claimed under the one before is called off.
 //! - One runtime runs a tree (`codeg_core::runtimes`). Another one only writes
@@ -37,7 +49,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use codeg_protocol::agent::AgentInstanceId;
-use sea_orm::{DatabaseConnection, EntityTrait};
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
 use tokio::sync::Notify;
 
 use crate::acp::delegation::types::DelegationAgentDefaults;
@@ -45,12 +57,11 @@ use crate::acp::types::{AcpEvent, AgentAtWork};
 use crate::db::entities::collab_message::{Channel, MessageState};
 use crate::db::entities::conversation;
 use crate::db::service::collab_service::{self as svc, Claimed, MessageRow, TreeClaim};
-use crate::db::service::{conversation_stop_service, pending_question_service};
+use crate::db::service::{conversation_stop_service, folder_service, pending_question_service};
 use crate::models::agent::AgentType;
 
 mod agents;
 pub mod live;
-pub mod names;
 mod options;
 mod pump;
 pub mod render;
@@ -252,6 +263,14 @@ struct Offer {
     handed_out: bool,
 }
 
+/// The copy of a repository an agent has for its own.
+struct OwnCopy {
+    /// The directory it was made from, while Codeg still knows that.
+    of: Option<String>,
+    directory: String,
+    branch: String,
+}
+
 /// Collaboration couldn't read or write what it had to.
 pub(crate) fn log(what: &str, conversation_id: i32, error: &impl std::fmt::Display) {
     tracing::warn!(target: "codeg_lib::acp::collab", conversation_id, %error, "[collab] {what}");
@@ -394,9 +413,10 @@ impl Collab {
             let left = svc::left(self.db(), root_id).await?;
             let members = svc::members(self.db(), root_id).await?;
             let messages = svc::open_messages_in(self.db(), root_id).await?;
-            Ok::<_, crate::db::error::DbError>((left, members, messages))
+            let titles = self.titles_in(&members).await?;
+            Ok::<_, crate::db::error::DbError>((left, members, messages, titles))
         };
-        let (left, members, messages) = match read.await {
+        let (left, members, messages, titles) = match read.await {
             Ok(read) => read,
             Err(error) => return log("what is left in the tree is not known", root_id, &error),
         };
@@ -423,12 +443,10 @@ impl Collab {
             let agents = agents
                 .into_iter()
                 .filter(|agent| *agent != id)
-                .filter_map(|agent| by_id.get(&agent))
-                .filter_map(|agent| {
-                    Some(AgentAtWork {
-                        conversation_id: agent.conversation_id,
-                        name: agent.name.clone()?,
-                    })
+                .filter(|agent| by_id.get(agent).is_some_and(|own| own.parent_id.is_some()))
+                .map(|agent| AgentAtWork {
+                    conversation_id: agent,
+                    title: titles.get(&agent).cloned().unwrap_or_default(),
                 })
                 .collect();
             let left = AcpEvent::AgentsAtWork {
@@ -453,6 +471,48 @@ impl Collab {
         } else {
             state.trees.insert(root_id);
         }
+    }
+
+    /// What the conversations of `members` are called; those nobody named are
+    /// left out.
+    async fn titles_in(
+        &self,
+        members: &[svc::SessionRow],
+    ) -> Result<HashMap<i32, String>, crate::db::error::DbError> {
+        let rows = conversation::Entity::find()
+            .filter(conversation::Column::Id.is_in(members.iter().map(|row| row.conversation_id)))
+            .all(self.db())
+            .await?;
+        Ok(rows.into_iter().filter_map(|row| Some((row.id, row.title?))).collect())
+    }
+
+    /// The copy of the repository `own` works in; `None` when it has none of its
+    /// own, or that isn't made yet.
+    async fn copy_of(
+        &self,
+        own: &svc::SessionRow,
+    ) -> Result<Option<OwnCopy>, crate::db::error::DbError> {
+        let made = own.worktree_base.as_ref().is_some_and(|base| !base.is_empty());
+        let Some(branch) = own.worktree_branch.clone().filter(|_| made) else {
+            return Ok(None);
+        };
+        let there = conversation::Entity::find_by_id(own.conversation_id).one(self.db()).await?;
+        let Some(there) = there else {
+            return Ok(None);
+        };
+        let Some(folder) = folder_service::get_folder_by_id(self.db(), there.folder_id).await?
+        else {
+            return Ok(None);
+        };
+        let of = match folder.parent_id {
+            Some(id) => folder_service::get_folder_by_id(self.db(), id).await?,
+            None => None,
+        };
+        Ok(Some(OwnCopy {
+            of: of.map(|folder| folder.path),
+            directory: folder.path,
+            branch,
+        }))
     }
 
     /// What can't be told by a word: another runtime wrote to the database, a
@@ -633,10 +693,21 @@ impl Collab {
     // The user
     // -----------------------------------------------------------------------
 
-    /// The user (or whoever drives a root in their place) writes to
-    /// `conversation_id`: it goes on, if they had stopped it, and its run says
-    /// that they had a word in it.
-    pub async fn user_wrote(&self, conversation_id: i32) {
+    /// How often `conversation_id` was stopped till now, for
+    /// [`Self::user_wrote`].
+    pub async fn stops_of(&self, conversation_id: i32) -> i32 {
+        let read = svc::stop_epoch(self.db(), conversation_id).await;
+        read.unwrap_or_else(|error| {
+            log("whether it was stopped is not known", conversation_id, &error);
+            0
+        })
+    }
+
+    /// The user (or whoever drives a root in their place) wrote to
+    /// `conversation_id`, and it went out: it goes on, if they had stopped it,
+    /// and its run says that they had a word in it. `stops`: as they wrote
+    /// ([`Self::stops_of`]). Stopped once more since, it stays so.
+    pub async fn user_wrote(&self, conversation_id: i32, stops: i32) {
         let written = async {
             let Some(own) = svc::session(self.db(), conversation_id).await? else {
                 return Ok(false);
@@ -644,7 +715,7 @@ impl Collab {
             // First: what waits for them counts as left once they go on, and
             // then it is only for whoever has the tree.
             self.runs(own.root_id).await;
-            let resumed = svc::resume_by_user(self.db(), conversation_id).await?;
+            let resumed = svc::resume(self.db(), conversation_id, Some(stops)).await?;
             svc::note_user_spoke(self.db(), conversation_id).await?;
             Ok::<_, crate::db::error::DbError>(resumed)
         };
@@ -724,10 +795,7 @@ impl Collab {
 
     /// Whether the conversation is still there: not deleted.
     async fn is_there(&self, conversation_id: i32) -> Result<bool, crate::db::error::DbError> {
-        let row = conversation::Entity::find_by_id(conversation_id)
-            .one(self.db())
-            .await?;
-        Ok(row.is_some_and(|row| row.deleted_at.is_none()))
+        svc::is_there(self.db(), conversation_id).await
     }
 
     /// Who stands in for the user on a connection of `conversation_id`; `None`:
@@ -749,7 +817,7 @@ impl Collab {
         })))
     }
 
-    /// Nobody approved `what` in time, in `conversation_id`.
+    /// Nobody answered `what` in time, in `conversation_id`.
     pub async fn denied(&self, conversation_id: i32, what: &str) {
         if let Err(error) = svc::note_denied(self.db(), conversation_id, what).await {
             log("a refusal was not noted", conversation_id, &error);
@@ -802,14 +870,12 @@ impl Collab {
         }
     }
 
-    /// Who `conversation_id` is among agents: its name, when it was started by
-    /// one, and whether it may start others.
+    /// What `conversation_id` may do among agents; `None`: no agent started it.
     pub async fn identity(&self, conversation_id: i32) -> Option<Identity> {
         let row = svc::session(self.db(), conversation_id).await.ok()??;
         row.parent_id?;
         Some(Identity {
             may_start: i64::from(row.depth) < i64::from(self.config().depth_limit),
-            name: row.name?,
         })
     }
 }
@@ -817,8 +883,23 @@ impl Collab {
 /// See [`Collab::identity`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Identity {
-    pub name: String,
+    /// It may start others.
     pub may_start: bool,
+}
+
+/// `text` on one line of at most `most` characters, with nothing in it that
+/// passes for the line's end or for what divides a line of the list.
+pub(crate) fn one_line(text: &str, most: usize) -> String {
+    let words = text.split_whitespace().map(|word| match word {
+        "·" => "-",
+        word => word,
+    });
+    let mut line = words.collect::<Vec<_>>().join(" ");
+    line.retain(|c| !c.is_control());
+    match line.char_indices().nth(most) {
+        Some((at, _)) => format!("{}…", &line[..at]),
+        None => line,
+    }
 }
 
 /// "4m", "2h 10m": for how long something has been so.

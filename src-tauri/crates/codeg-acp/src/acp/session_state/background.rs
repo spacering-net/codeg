@@ -16,7 +16,7 @@ impl SessionState {
         let agents = self
             .agents_at_work
             .iter()
-            .map(|agent| BackgroundWork::new(BackgroundTaskKind::Agent, &agent.name));
+            .map(|agent| BackgroundWork::new(BackgroundTaskKind::Agent, &agent.label()));
         BackgroundWork::listed(self.own_background_work().chain(agents).collect())
     }
 

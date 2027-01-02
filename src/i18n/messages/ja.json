@@ -4414,8 +4414,7 @@
           "waiting_for_agents": "他のエージェント待ち",
           "completed": "完了",
           "failed": "失敗",
-          "stopped": "停止済み",
-          "idle": "待機中"
+          "stopped": "停止済み"
         },
         "message": {
           "delivered": "届きました",
@@ -4427,15 +4426,21 @@
           "report": "<agent>{name}</agent> からの報告",
           "message": "<agent>{name}</agent> からのメッセージ",
           "notice": "<agent>{name}</agent> について",
+          "self": "この会話について",
           "answer": "あなたの回答",
           "task": "依頼された作業"
         },
-        "parent": "親の会話",
         "toldTo": "送信先",
         "stopped": "{name} を停止",
         "wasIdle": "もともと待機中",
         "listed": "子の会話を確認",
         "agentCount": "{count} 件の会話",
+        "group": {
+          "parent": "この会話の開始元",
+          "siblings": "同じ会話から開始",
+          "own": "この会話から開始",
+          "others": "作業中のほかの会話"
+        },
         "denied": "時間内に承認されず、拒否されました",
         "again": "以前にも受け取っている可能性があります。",
         "userSpoke": "作業中にあなたが話しかけました。",

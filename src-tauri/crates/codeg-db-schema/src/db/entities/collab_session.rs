@@ -3,7 +3,8 @@ use sea_orm::entity::prelude::*;
 /// A conversation as one of a tree of agents: the one that started the others,
 /// and each it (or one of those) started. A row for the root is written with
 /// its first agent's. Written only by `collab_service`; goes with its
-/// conversation. See `m20261231_000002_agent_collab`.
+/// conversation. See `m20261231_000002_agent_collab` and
+/// `m20270102_000001_agent_collab_ids`.
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
 #[sea_orm(table_name = "collab_session")]
 pub struct Model {
@@ -15,16 +16,6 @@ pub struct Model {
     pub parent_id: Option<i32>,
     /// 0 for the root.
     pub depth: i32,
-    /// As it was given; `None` for the root.
-    #[sea_orm(column_type = "Text", nullable)]
-    pub name: Option<String>,
-    /// What names are compared by, unique in the tree. `None` once the
-    /// conversation is deleted.
-    #[sea_orm(column_type = "Text", nullable)]
-    pub name_key: Option<String>,
-    /// What it was started for, in the few words the user is shown.
-    #[sea_orm(column_type = "Text", nullable)]
-    pub title: Option<String>,
     /// What it was started for.
     #[sea_orm(column_type = "Text", nullable)]
     pub task: Option<String>,
@@ -35,13 +26,15 @@ pub struct Model {
     /// when it works in none.
     #[sea_orm(column_type = "Text", nullable)]
     pub worktree_base: Option<String>,
-    /// The branch that was made with it.
+    /// The branch that is made with it, its name fixed from the start.
     #[sea_orm(column_type = "Text", nullable)]
     pub worktree_branch: Option<String>,
     /// The user stopped it, and hasn't said to go on.
     pub paused_at: Option<DateTimeUtc>,
     /// One up with every stop: what was decided before it is void.
     pub stop_epoch: i32,
+    /// Its conversation is being deleted: nothing is told to it any more.
+    pub deleting: bool,
     /// On the root: the runtime that runs the tree (`runtimes`).
     #[sea_orm(column_type = "Text", nullable)]
     pub owner: Option<String>,

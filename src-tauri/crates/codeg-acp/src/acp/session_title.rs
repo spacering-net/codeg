@@ -148,8 +148,8 @@ mod tests {
     async fn a_message_between_agents_names_nothing() {
         let state = title_state(Some(7));
         for title in [
-            "You are `ui`, started by another agent session (`parent`). Your last reply...",
-            "<agent-report from=\"ui\" status=\"completed\"> Done",
+            "You are session 10207. Session 10198 (Login) gave you the task...",
+            "<codeg-report session_id=\"10207\" title=\"UI\" status=\"completed\"> Done",
         ] {
             publish_native_title(&state, &EventEmitter::Noop, title.into()).await;
         }

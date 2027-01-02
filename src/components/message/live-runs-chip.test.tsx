@@ -131,9 +131,9 @@ describe("LiveRunsChip", () => {
     // A background sub-agent whose card isn't loaded: the producer's words.
     expect(within(list).getByText("Survey the runners")).toBeVisible()
     expect(within(list).getByText(m.liveRuns.background)).toBeVisible()
-    // An agent it started: by its name, with what it was asked.
+    // An agent it started: by its title, with who it is.
     expect(within(list).getByTestId("collab-agent-row")).toHaveTextContent(
-      "testsFix the failing tests"
+      "testsCodex"
     )
     expect(
       within(list).getAllByRole("button", { name: m.asyncTasks.stop })
@@ -289,7 +289,7 @@ describe("LiveRunsChip", () => {
     )
     expect(mocks.stopCollabAgent).toHaveBeenCalledExactlyOnceWith(7)
 
-    await userEvent.click(screen.getByText("Fix the failing tests"))
+    await userEvent.click(screen.getByText("tests"))
     expect(open).toHaveBeenCalledWith({ kind: "collab", conversationId: 7 })
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
   })

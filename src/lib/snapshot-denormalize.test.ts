@@ -27,7 +27,7 @@ function baseSnapshot(
 
 describe("denormalizeSnapshot — agents at work", () => {
   it("carries who works, and what else is still to come", () => {
-    const agents = [{ conversation_id: 9, name: "tests" }]
+    const agents = [{ conversation_id: 9, title: "tests" }]
     expect(
       denormalizeSnapshot(
         baseSnapshot({ agents_at_work: agents, agents_asks: true })

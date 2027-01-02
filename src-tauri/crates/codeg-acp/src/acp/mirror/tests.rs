@@ -224,7 +224,7 @@ async fn messages_between_agents_begin_a_turn_or_join_it() {
     let session = Session::start().await;
     session.prompt("cd-1", "Review the diff").await;
     session.text("Looking.").await;
-    session.mirror.delivered("cd-2", "<agent-message from=\"parent\">\nHurry.\n</agent-message>".into());
+    session.mirror.delivered("cd-2", "<codeg-message session_id=\"1\" relation=\"parent\">\nHurry.\n</codeg-message>".into());
     session.text("Done.").await;
     session.end("end_turn").await;
 
@@ -232,7 +232,7 @@ async fn messages_between_agents_begin_a_turn_or_join_it() {
     let expected = [
         ("user", "Review the diff"),
         ("reply", "Looking."),
-        ("user", "<agent-message from=\"parent\">\nHurry.\n</agent-message>"),
+        ("user", "<codeg-message session_id=\"1\" relation=\"parent\">\nHurry.\n</codeg-message>"),
         ("reply", "Done."),
     ];
     assert_eq!(told(&items), expected.map(|(kind, text)| (kind, text.to_owned())));

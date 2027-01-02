@@ -72,6 +72,7 @@ impl Collab {
             return Ok(stopped);
         }
         let root_id = svc::root_of(self.db(), conversation_id).await?;
+        let mut asked_in = HashSet::new();
         for id in &stopped.conversations {
             // What its run waited for to end: seen to right here.
             let run = svc::last_run_of(self.db(), *id).await?;
@@ -79,6 +80,7 @@ impl Collab {
                 let mut state = self.state();
                 if let Some(run) = run {
                     state.held.remove(&run.id);
+                    asked_in.extend(run.asked_in);
                 }
                 state.begun.remove(id);
                 state.flights.remove(id);
@@ -108,6 +110,9 @@ impl Collab {
                 self.settle_if_through(parent).await;
             }
         }
+        for run_id in asked_in {
+            self.settle_asker(&run_id).await;
+        }
         Ok(stopped)
     }
 
@@ -119,8 +124,8 @@ impl Collab {
                 return self.close_questions(conversation_id).await;
             };
             let by = match own.parent_id {
-                // Its name went with it: this was seen to before.
-                Some(_) if own.name_key.is_none() => return Ok(()),
+                // This was seen to before.
+                Some(_) if own.deleting => return Ok(()),
                 Some(_) => StoppedBy::User,
                 None => StoppedBy::Settled,
             };

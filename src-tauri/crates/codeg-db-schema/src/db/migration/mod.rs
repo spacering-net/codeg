@@ -88,6 +88,7 @@ mod m20261230_000002_left_route;
 mod m20261230_000003_custom_agent_client_capabilities;
 mod m20261231_000001_next_keep_all;
 mod m20261231_000002_agent_collab;
+mod m20270102_000001_agent_collab_ids;
 
 /// What some migrations froze of the app's code as it was when they were
 /// written, so what they convert never changes with it. Public so the root
@@ -192,6 +193,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261230_000003_custom_agent_client_capabilities::Migration),
             Box::new(m20261231_000001_next_keep_all::Migration),
             Box::new(m20261231_000002_agent_collab::Migration),
+            Box::new(m20270102_000001_agent_collab_ids::Migration),
         ]
     }
 }
@@ -321,6 +323,7 @@ mod tests {
             "m20261230_000003_custom_agent_client_capabilities",
             "m20261231_000001_next_keep_all",
             "m20261231_000002_agent_collab",
+            "m20270102_000001_agent_collab_ids",
         ];
         assert_eq!(names, released);
     }

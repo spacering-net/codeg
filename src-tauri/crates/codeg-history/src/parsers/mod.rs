@@ -3193,9 +3193,9 @@ mod route_sanitizer_tests {
     /// session that begins with a report gets none of it.
     #[test]
     fn a_message_between_agents_is_no_title() {
-        let introduced = "You are `a-name-of-thirty-two-characters`, started by another agent \
-                          session (`parent`). Your last reply is sent to it as your report.";
-        let report = "<agent-report from=\"ui\" agent_type=\"codex\" status=\"completed\">\nDone.";
+        let introduced = "You are session 10207. Session 10198 (A title long enough to be cut in \
+                          the middle) gave you the task below.";
+        let report = "<codeg-report session_id=\"10207\" title=\"UI\" status=\"completed\">\nDone.";
         for first in [introduced, report] {
             let title = super::title_from_user_text(&super::truncate_str(first, 80));
             let fixture = || Fixture {

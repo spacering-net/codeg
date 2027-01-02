@@ -138,7 +138,7 @@ describe("useConnectionLifecycle unmount teardown", () => {
 
   it("keeps an owner alive while an agent it started has work left", () => {
     // A disconnect would stop the agent with it.
-    conn.agentsAtWork = [{ conversation_id: 7, name: "tests" }]
+    conn.agentsAtWork = [{ conversation_id: 7, title: "tests" }]
 
     closeView()
 

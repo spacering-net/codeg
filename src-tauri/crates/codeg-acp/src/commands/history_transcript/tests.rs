@@ -2340,7 +2340,8 @@ async fn the_search_reads_the_items_the_view_shows() {
 async fn a_message_between_agents_is_one_that_was_delivered() {
     use crate::db::entities::collab_message::{self, Channel, MessageKind, MessageState};
 
-    let report = "<agent-report from=\"ui\" status=\"completed\">\nDone.\n</agent-report>";
+    let report = "<codeg-report session_id=\"7\" title=\"UI\" status=\"completed\">\nDone.\n\
+                  </codeg-report>";
     let said = |uuid: &str, second: i64, delivery: Option<&str>| {
         let mut content = vec![json!({"type": "text", "text": report})];
         content.extend(delivery.map(|id| {
@@ -2369,7 +2370,9 @@ async fn a_message_between_agents_is_one_that_was_delivered() {
         to_id: Set(to),
         kind: Set(MessageKind::Report),
         body: Set("Done.".to_owned()),
-        about: Set(None),
+        from_epoch: Set(0),
+        asked_in: Set(None),
+        about_id: Set(None),
         run_id: Set(None),
         question_id: Set(None),
         state: Set(MessageState::Delivered),

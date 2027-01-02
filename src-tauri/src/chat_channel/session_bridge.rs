@@ -27,7 +27,7 @@ pub struct ActiveSession {
     /// Stores raw_input by tool_call_id for detail extraction on completion.
     pub tool_call_inputs: HashMap<String, String>,
     /// The names of the agents it started that have work left.
-    pub agents: Vec<String>,
+    pub agents: Vec<(i32, String)>,
     /// Those among them that the chat hasn't been told of.
     pub new_agents: Vec<String>,
     pub last_flushed: Instant,

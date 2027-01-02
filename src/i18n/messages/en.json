@@ -4414,8 +4414,7 @@
           "waiting_for_agents": "waiting for other agents",
           "completed": "done",
           "failed": "failed",
-          "stopped": "stopped",
-          "idle": "idle"
+          "stopped": "stopped"
         },
         "message": {
           "delivered": "delivered",
@@ -4427,15 +4426,21 @@
           "report": "Report from <agent>{name}</agent>",
           "message": "Message from <agent>{name}</agent>",
           "notice": "About <agent>{name}</agent>",
+          "self": "About this conversation",
           "answer": "Your answer",
           "task": "What it was started for"
         },
-        "parent": "Main conversation",
         "toldTo": "Told",
         "stopped": "Stopped {name}",
         "wasIdle": "was idle",
         "listed": "Checked its agents",
         "agentCount": "{count, plural, one {# agent} other {# agents}}",
+        "group": {
+          "parent": "Started this conversation",
+          "siblings": "Started by the same conversation",
+          "own": "Started by this conversation",
+          "others": "Other conversations at work"
+        },
         "denied": "Refused, as nobody approved it in time",
         "again": "It may have received this before.",
         "userSpoke": "You wrote to it while it worked.",

@@ -45,9 +45,10 @@ pub struct Model {
     /// The task or message it began with.
     #[sea_orm(column_type = "Text")]
     pub request: String,
-    /// JSON `[i32]`: the conversations its report goes to.
-    #[sea_orm(column_type = "Text")]
-    pub recipients: String,
+    /// The run of the agent beside it whose message began this one: that one
+    /// isn't through before this is. Its report goes to its parent all the same.
+    #[sea_orm(column_type = "Text", nullable)]
+    pub asked_in: Option<String>,
     /// The user wrote to the agent while it ran.
     pub user_spoke: bool,
     /// It was told once to go on after requests nobody answered.

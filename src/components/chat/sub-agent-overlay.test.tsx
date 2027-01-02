@@ -40,30 +40,30 @@ describe("SubAgentOverlay", () => {
 
   it("opens from its chip into a row per agent, those done included", () => {
     renderOverlay([
-      agent({ conversation_id: 7, name: "tests", status: "running" }),
+      agent({ conversation_id: 7, title: "", status: "running" }),
       agent({
         conversation_id: 8,
-        name: "review",
         title: "Read the change",
+        agent_type: "claude_code",
         status: "completed",
       }),
     ])
-    expect(screen.queryByText("tests")).not.toBeInTheDocument()
+    expect(screen.queryByText("Read the change")).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole("button", { name: "Sub-agents 2" }))
     const rows = screen.getAllByTestId("collab-agent-row")
     expect(rows).toHaveLength(2)
     expect(rows[0]).toHaveTextContent("running")
     expect(rows[1]).toHaveTextContent("done")
-    // Its name, and what it is for: its title, else its task.
-    expect(rows[0]).toHaveTextContent(/tests.*Fix the failing tests/)
-    expect(rows[1]).toHaveTextContent(/review.*Read the change/)
+    // What it is for, its title or else its task, and who it is.
+    expect(rows[0]).toHaveTextContent(/Fix the failing tests.*Codex/)
+    expect(rows[1]).toHaveTextContent(/Read the change.*Claude Code/)
   })
 
   it("opens an agent's conversation, and stops the one with work left", () => {
     renderOverlay([
-      agent({ conversation_id: 7, name: "tests", status: "waiting_for_user" }),
-      agent({ conversation_id: 8, name: "review", status: "completed" }),
+      agent({ conversation_id: 7, title: "tests", status: "waiting_for_user" }),
+      agent({ conversation_id: 8, title: "review", status: "completed" }),
     ])
     fireEvent.click(screen.getByRole("button", { name: "Sub-agents 2" }))
     const [waiting, done] = screen.getAllByTestId("collab-agent-row")

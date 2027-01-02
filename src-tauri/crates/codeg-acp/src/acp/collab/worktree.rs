@@ -36,19 +36,23 @@ async fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 pub async fn refusal(dir: &Path) -> Option<String> {
     if git(dir, &["rev-parse", "--show-toplevel"]).await.is_err() {
         return Some(format!(
-            "`isolation: worktree` needs a git repository, and {} is in none.",
+            "A copy can only be made of a git repository, and {} is in none.",
             dir.display()
         ));
     }
     let head = git(dir, &["rev-parse", "--verify", "HEAD"]).await;
     head.is_err().then(|| {
-        "`isolation: worktree` needs a commit to start from, and this repository has none."
-            .to_owned()
+        "A copy is made from the last commit, and this repository has none yet.".to_owned()
     })
 }
 
-/// Make the worktree of the agent `name` from the repository `dir` is in.
-pub async fn make(dir: &Path, name: &str, conversation_id: i32) -> Result<Made, String> {
+/// Held while one is being made: git locks what two of one repository would
+/// both write to, and the second would fail.
+static MAKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Make the worktree for `branch`, a name nothing else has
+/// (`collab_service::reserve`), from the repository `dir` is in.
+pub async fn make(dir: &Path, branch: &str) -> Result<Made, String> {
     let top = PathBuf::from(git(dir, &["rev-parse", "--show-toplevel"]).await?);
     let prefix = git(dir, &["rev-parse", "--show-prefix"]).await?;
     let base = git(dir, &["rev-parse", "--verify", "HEAD"]).await?;
@@ -58,63 +62,50 @@ pub async fn make(dir: &Path, name: &str, conversation_id: i32) -> Result<Made, 
     let beside = top
         .parent()
         .ok_or_else(|| format!("{} has no directory beside it", top.display()))?;
-    let mut first_error = None;
-    // The name may be in use from an agent before.
-    for label in [name.to_owned(), format!("{name}-{conversation_id}")] {
-        let branch = format!("agent/{label}");
-        let candidate = beside.join(format!("{repository}-agent-{label}"));
-        let admitted = worktree_create_before(WorktreeCandidate {
-            folder_id: None,
-            repository_path: top.to_string_lossy().into_owned(),
-            path: candidate.to_string_lossy().into_owned(),
-            branch: branch.clone(),
-            origin: codeg_extension::hooks::Origin::Delegation,
-        })
-        .await
-        .map_err(|denied| denied.to_string())?;
-        let root = PathBuf::from(&admitted.path);
-        let added = git_worktree_add_at(
+    let admitted = worktree_create_before(WorktreeCandidate {
+        folder_id: None,
+        repository_path: top.to_string_lossy().into_owned(),
+        path: beside
+            .join(format!("{repository}-{}", branch.replace('/', "-")))
+            .to_string_lossy()
+            .into_owned(),
+        branch: branch.to_owned(),
+        origin: codeg_extension::hooks::Origin::Delegation,
+    })
+    .await
+    .map_err(|denied| denied.to_string())?;
+    let root = PathBuf::from(&admitted.path);
+    let added = {
+        let _making = MAKING.lock().await;
+        git_worktree_add_at(
             top.to_string_lossy().into_owned(),
-            branch.clone(),
+            branch.to_owned(),
             admitted.path.clone(),
             Some(base.clone()),
         )
-        .await;
-        match added {
-            Ok(()) => {
-                let workspace = if prefix.is_empty() {
-                    root.clone()
-                } else {
-                    root.join(prefix.trim_end_matches('/'))
-                };
-                let made = Made {
-                    root,
-                    workspace,
-                    branch,
-                    base,
-                };
-                if !made.workspace.is_dir() {
-                    remove_if_untouched(&made.root, &made.base, &made.branch).await;
-                    return Err(format!(
-                        "`{prefix}` is not in the last commit, so the copy of the repository has \
-                         no such directory"
-                    ));
-                }
-                return Ok(made);
-            }
-            Err(error) => {
-                let said = error.detail.clone().unwrap_or_else(|| error.message.clone());
-                first_error.get_or_insert(said);
-                if admitted.chosen_by_extension {
-                    break;
-                }
-            }
-        }
+        .await
+    };
+    added.map_err(|error| {
+        let said = error.detail.unwrap_or(error.message);
+        format!("a copy of the repository could not be made: {said}")
+    })?;
+    let workspace = match prefix.trim_end_matches('/') {
+        "" => root.clone(),
+        prefix => root.join(prefix),
+    };
+    if !workspace.is_dir() {
+        remove_if_untouched(&root, &base, branch).await;
+        return Err(format!(
+            "`{prefix}` is not in the last commit, so the copy of the repository has no such \
+             directory"
+        ));
     }
-    Err(format!(
-        "a copy of the repository could not be made: {}",
-        first_error.unwrap_or_default()
-    ))
+    Ok(Made {
+        root,
+        workspace,
+        branch: branch.to_owned(),
+        base,
+    })
 }
 
 /// Take the worktree `dir` is in away, with its branch, if it holds nothing
@@ -178,12 +169,12 @@ pub(super) mod tests {
     async fn an_agents_copy_starts_at_the_commit_and_goes_only_untouched() {
         let (_dir, top) = repository().await;
         assert_eq!(refusal(&top).await, None);
-        let first = make(&top.join("web"), "ui", 7).await.unwrap();
-        assert_eq!(first.branch, "agent/ui");
-        assert!(first.workspace.ends_with("shop-agent-ui/web"));
+        let in_web = top.join("web");
+        let both = tokio::join!(make(&in_web, "agent/ui-7"), make(&top, "agent/ui-8"));
+        let (first, second) = (both.0.unwrap(), both.1.unwrap());
+        assert!(first.workspace.ends_with("shop-agent-ui-7/web"));
         assert!(first.workspace.join("a.txt").is_file());
-        let second = make(&top, "ui", 8).await.unwrap();
-        assert_eq!(second.branch, "agent/ui-8");
+        assert!(make(&top, "agent/ui-8").await.is_err(), "there is one");
 
         std::fs::write(second.root.join("new.txt"), "new").unwrap();
         assert!(!remove_if_untouched(&second.workspace, &second.base, &second.branch).await);
@@ -191,7 +182,7 @@ pub(super) mod tests {
         // Another branch is somebody's, whatever it is called.
         git(&first.root, &["switch", "-qc", "agent/mine"]).await.unwrap();
         assert!(!remove_if_untouched(&first.workspace, &first.base, &first.branch).await);
-        git(&first.root, &["switch", "-q", "agent/ui"]).await.unwrap();
+        git(&first.root, &["switch", "-q", "agent/ui-7"]).await.unwrap();
         assert!(remove_if_untouched(&first.workspace, &first.base, &first.branch).await);
         assert!(!first.root.exists());
         assert!(!remove_if_untouched(&top, &first.base, &first.branch).await);

@@ -87,8 +87,9 @@ fn the_internal_suffix_goes_last_after_every_routing_frame() {
 #[test]
 fn a_message_between_agents_gets_no_routes() {
     let block = |text: &str| PromptInputBlock::Text { text: text.into() };
-    let report = "<agent-report from=\"ui\">\nask [@Codex](codeg://agent/codex) and \
-                  [@Reviewer](codeg://bot/9f2c)\n</agent-report>";
+    let report = "<codeg-report session_id=\"7\" title=\"UI\" status=\"completed\">\n\
+                  ask [@Codex](codeg://agent/codex) and [@Reviewer](codeg://bot/9f2c)\n\
+                  </codeg-report>";
     let frame = crate::acp::agent_mentions::render_operation_frame("cd-1").expect("a frame");
     let sent = |blocks, suffix| {
         prepare_agent_bound_prompt(AgentType::ClaudeCode, blocks, true, suffix).len()

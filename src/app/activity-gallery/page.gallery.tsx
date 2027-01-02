@@ -94,42 +94,28 @@ if (typeof window !== "undefined") {
 const COLLAB_ROOT_ID = 200
 const COLLAB_AGENTS = (
   [
+    ["completed", "Run the tests", "Run the test suite and say what fails."],
     [
-      "tests",
-      "completed",
-      "Run the tests",
-      "Run the test suite and say what fails.",
-    ],
-    [
-      "fix",
       "waiting_for_user",
       "Fix the CSV export",
       "Fix the CSV export of empty rows.",
     ],
+    ["running", "Update the manual", "Update the export page of the manual."],
     [
-      "docs",
-      "running",
-      "Update the manual",
-      "Update the export page of the manual.",
-    ],
-    [
-      "review",
       "waiting_for_limit",
       "Review the change",
       "Review the change once it is in.",
     ],
     [
-      "survey",
       "waiting_for_agents",
       "Find other callers",
       "Look for other callers of the export.",
     ],
-    ["old", "stopped", null, "Try the export with the previous schema."],
+    ["stopped", "", "Try the export with the previous schema."],
   ] as const
-).map(([name, status, title, task], index) => ({
+).map(([status, title, task], index) => ({
   conversation_id: COLLAB_ROOT_ID + index + 1,
   parent_id: COLLAB_ROOT_ID,
-  name,
   agent_type: index % 2 === 0 ? ("codex" as const) : ("claude_code" as const),
   bot_uid: null,
   title,
@@ -138,9 +124,22 @@ const COLLAB_AGENTS = (
   status,
   since: "2026-12-31T08:00:00Z",
   deleted: false,
-  run_id: `run-${name}`,
+  run_id: `run-${index}`,
   connection_id: null,
 }))
+const COLLAB_LIST = `You are session ${COLLAB_ROOT_ID}, in /Users/dev/work/codeg.
+
+Agents you started:
+  201 · Run the tests · codex · completed 2m ago
+  202 · Fix the CSV export · claude_code · waiting 1m for the user: Run \`pnpm test\`
+      last asked: Keep the header row as it is.
+  203 · Update the manual · codex · running for 4m
+      in /Users/dev/work/codeg-agent-manual-203, branch agent/manual-203
+
+Other sessions at work:
+  150 · New landing page · claude_code · running for 5m
+
+3 more ended earlier: call list_agents with cursor "1767312000000-180".`
 const COLLAB_TREE: CollabTree = {
   root_id: COLLAB_ROOT_ID,
   root_paused: false,
@@ -768,39 +767,47 @@ const AGENTS_TURN: MessageTurn = {
   duration_ms: 34000,
   blocks: [
     ...COLLAB_AGENTS.flatMap((agent) => [
-      toolUse(`start-${agent.name}`, "mcp__codeg-mcp__start_agent", {
+      toolUse(`start-${agent.conversation_id}`, "mcp__codeg-mcp__start_agent", {
         agent_type: agent.agent_type,
-        name: agent.name,
+        title: agent.title,
         task: agent.task,
       }),
       toolResult(
-        `start-${agent.name}`,
+        `start-${agent.conversation_id}`,
         JSON.stringify({
-          name: agent.name,
-          status: "started",
-          run_id: agent.run_id,
+          session_id: agent.conversation_id,
+          message: "Starting. Its report will wake you.",
         })
       ),
     ]),
     toolUse("tell", "mcp__codeg-mcp__tell_agent", {
-      name: "fix",
+      session_id: 202,
       message: "Keep the header row as it is.",
     }),
     toolResult(
       "tell",
-      JSON.stringify({ name: "fix", status: "delivered", message_id: 1 })
+      JSON.stringify({ session_id: 202, message_id: 1, message: "Delivered." })
     ),
-    toolUse("list", "mcp__codeg-mcp__list_agents", {}),
+    toolUse("tell-other", "mcp__codeg-mcp__tell_agent", {
+      session_id: 150,
+      message: "The export moved to lib/csv.ts.",
+    }),
     toolResult(
-      "list",
+      "tell-other",
       JSON.stringify({
-        agents: COLLAB_AGENTS.map(({ name, status }) => ({ name, status })),
+        session_id: 150,
+        message: "Not delivered: the user stopped it.",
       })
     ),
-    toolUse("stop", "mcp__codeg-mcp__stop_agent", { name: "old" }),
+    toolUse("list", "mcp__codeg-mcp__list_agents", {}),
+    toolResult("list", COLLAB_LIST),
+    toolUse("stop", "mcp__codeg-mcp__stop_agent", { session_id: 206 }),
     toolResult(
       "stop",
-      JSON.stringify({ name: "old", status: "stopped", note: "" })
+      JSON.stringify({
+        session_id: 206,
+        message: "Stopped. It sends no report. A message sets it going again.",
+      })
     ),
     { type: "text", text: "Their reports come back by themselves." },
   ],

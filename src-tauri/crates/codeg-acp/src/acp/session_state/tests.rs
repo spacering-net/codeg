@@ -2203,7 +2203,7 @@ fn agents(names: &[&str], mail: bool, asks: bool) -> AcpEvent {
             .zip(names)
             .map(|(id, name)| AgentAtWork {
                 conversation_id: id,
-                name: (*name).to_owned(),
+                title: (*name).to_owned(),
             })
             .collect(),
         mail,

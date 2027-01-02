@@ -21,8 +21,9 @@ import { NameDot } from "@/components/message/name-dot"
 import { useSessionViewerHost } from "@/components/message/session-viewer-host-context"
 import { useTurnAgent } from "@/components/message/turn-agent-context"
 import { useAgentPicks } from "@/components/message/use-agent-picks"
-import { useCollabIdentity } from "@/components/message/use-collab-identity"
+import { useCollabSession } from "@/components/message/use-collab-session"
 import { ShimmerText } from "@/components/ui/shimmer-text"
+import type { DelegationIdentity } from "@/hooks/use-delegation-card-model"
 import { useCollabAgentLive } from "@/hooks/use-collab-agent-live"
 import { useCollabSelect } from "@/hooks/use-collab-tree"
 import { useStopCollabAgent } from "@/hooks/use-stop-collab-agent"
@@ -35,16 +36,18 @@ import {
   runOfCall,
   speakingMessage,
   type AgentToolCall,
+  type ListedGroup,
 } from "@/lib/agent-tools"
 import {
+  collabAgent,
   collabAgentIsAtWork,
   collabMessage,
-  collabNameKey,
-  COLLAB_PARENT,
   type CollabAgent,
   type CollabAgentStatus,
   type CollabRun,
 } from "@/lib/collab"
+import { getAgentLabel } from "@/lib/custom-agents"
+import { coerceAgentType } from "@/lib/delegation-card"
 import { cn } from "@/lib/utils"
 import { ActivityRow } from "../activity-row"
 import { DetailBox } from "../detail-box"
@@ -72,7 +75,7 @@ export const StartAgentRow = memo(function StartAgentRow({
 }) {
   const call = agentToolCall(step.part)
   const work = useAgentWork(call)
-  if (!call?.name) return <GenericRow step={step} />
+  if (!call || !work.title) return <GenericRow step={step} />
   return (
     <AgentWorkRow
       step={step}
@@ -84,7 +87,7 @@ export const StartAgentRow = memo(function StartAgentRow({
 })
 
 /** `tell_agent`: what was said to whom, whether it got there, and what came of
- *  it. One to `parent` asks for no report. */
+ *  it, unless it went to the one that started this agent. */
 export const TellAgentRow = memo(function TellAgentRow({
   step,
 }: {
@@ -93,7 +96,7 @@ export const TellAgentRow = memo(function TellAgentRow({
   const t = useTranslations("Folder.chat.collab")
   const call = agentToolCall(step.part)
   const work = useAgentWork(call)
-  if (!call?.name) return <GenericRow step={step} />
+  if (!call || !work.title) return <GenericRow step={step} />
   return (
     <AgentWorkRow
       step={step}
@@ -105,13 +108,36 @@ export const TellAgentRow = memo(function TellAgentRow({
   )
 })
 
+type Delivery = "delivered" | "on_its_way" | "not_delivered" | "unknown"
+
+/** How `tell_agent` begins its answer, by what became of the message. */
+const DELIVERY_WORDS: ReadonlyArray<[string, Delivery]> = [
+  ["Delivered.", "delivered"],
+  ["On its way.", "on_its_way"],
+  ["Queued:", "on_its_way"],
+  ["Not delivered:", "not_delivered"],
+  ["It is not known", "unknown"],
+]
+
+function deliverySaid(answer: string | null): Delivery | null {
+  const said = DELIVERY_WORDS.find(([words]) => answer?.startsWith(words))
+  return said?.[1] ?? null
+}
+
+/** What keeps the message, as the answer says it. */
+const WHY_KEPT = /^(?:Queued|Not delivered): (.+?)(?:\. |\.?$)/s
+
 interface AgentWork {
+  identity: DelegationIdentity
+  title: string
   agent: CollabAgent | null
   run: CollabRun | null
   /** What the agent waits for the user with is answered here. */
   speaks: boolean
   /** Of a `tell_agent`: whether it arrived. */
-  delivery: "delivered" | "on_its_way" | "not_delivered" | "unknown" | null
+  delivery: Delivery | null
+  /** Why it hasn't. */
+  kept: string | null
 }
 
 function useAgentWork(call: AgentToolCall | null): AgentWork {
@@ -129,27 +155,29 @@ function useAgentWork(call: AgentToolCall | null): AgentWork {
       ? last.kind === "task"
       : last.id === call.messageId
   })
-  const delivery = useCollabSelect(
-    conversationId,
-    (tree): AgentWork["delivery"] => {
-      if (call?.tool !== "tell_agent") return null
-      const message = collabMessage(tree, call.messageId)
-      switch (message?.state) {
-        case "pending":
-        case "sending":
-          return "on_its_way"
-        case "dropped":
-          return message.dropped ?? "unknown"
-        case "delivered":
-          return "delivered"
-        default:
-          // What the call said, where the tree doesn't.
-          if (call.status === null) return null
-          return call.status === "delivered" ? "delivered" : "on_its_way"
-      }
+  const said = call?.tool === "tell_agent" ? deliverySaid(call.answer) : null
+  // A message to a session of another tree is in none here.
+  const delivery = useCollabSelect(conversationId, (tree): Delivery | null => {
+    if (call?.tool !== "tell_agent") return null
+    const message = collabMessage(tree, call.messageId)
+    switch (message?.state) {
+      case "pending":
+      case "sending":
+        return "on_its_way"
+      case "dropped":
+        return message.dropped ?? "unknown"
+      case "delivered":
+        return "delivered"
+      default:
+        return said
     }
-  )
-  return { agent, run, speaks, delivery }
+  })
+  const kept =
+    said !== null && said === delivery
+      ? (WHY_KEPT.exec(call?.answer ?? "")?.[1] ?? null)
+      : null
+  const { identity, title } = useCollabSession(agent, call ?? undefined)
+  return { identity, title, agent, run, speaks, delivery, kept }
 }
 
 /** How a run came out, or how its agent stands while it is the present one. */
@@ -172,13 +200,13 @@ const oneLine = (text: string | null): string | null =>
   text?.replace(/\s+/g, " ").trim() || null
 
 /**
- * An agent at a piece of work: `api-review · Payment change · GPT-6.3 Astra ·
- * High · 4 steps  done · 1m 34s`, its logo in the ring, and under it what it
- * does now or how its report begins, the way into its conversation and, while
- * it has work left, the stop.
+ * An agent at a piece of work: `Payment change · GPT-6.3 Astra · High · 4 steps
+ * done · 1m 34s`, its logo in the ring, and under it what it does now or how its
+ * report begins, the way into its conversation and, while it has work left, the
+ * stop.
  * What it waits for the user with is answered here too, on the row that had
- * the last word in what it does. The panel holds what it was asked, when the
- * line cuts it short, and the whole report.
+ * the last word in what it does. The panel holds what it was asked, and the
+ * whole report.
  */
 function AgentWorkRow({
   step,
@@ -192,15 +220,14 @@ function AgentWorkRow({
   work: AgentWork
   /** What it was asked, or told. */
   words: string | null
-  /** Ahead of its name; a row with one is a message, not the agent's own. */
+  /** Ahead of its title; a row with one is a message, not the agent's own. */
   lead?: string
 }) {
   const t = useTranslations("Folder.chat.activity")
   const tCollab = useTranslations("Folder.chat.collab")
   const statusText = useStatusText()
   const viewerHost = useSessionViewerHost()
-  const { agent, run, speaks, delivery } = work
-  const identity = useCollabIdentity(agent, call.agentType)
+  const { identity, title, agent, run, speaks, delivery } = work
   const live = useCollabAgentLive(agent)
   // What it does now is this row's only while it does what this row asked.
   const present = agent !== null && agent.run_id === run?.id
@@ -221,25 +248,23 @@ function AgentWorkRow({
   // Those of the turns before the one it is at, and that one's.
   const steps = (run?.steps ?? 0) + (progress?.steps ?? 0)
   const picks = useAgentPicks(lead ? null : agent)
-  // Its title stands for what it was asked, which the panel has.
-  const title = lead ? null : oneLine(call.title ?? agent?.title ?? null)
   const meta = [
     ...picks,
     ...(steps > 0 ? [t("header.steps", { count: steps })] : []),
   ].join(" · ")
-  const line = oneLine(words)
+  // The title stands for what it was started for, which the panel has.
+  const line = lead ? oneLine(words) : null
   const { ref: lineRef, truncated: lineCut } =
     useTruncation<HTMLSpanElement>(line)
 
   const wrong = call.error ?? (runStatus === "failed" ? run?.error : null)
   const report = run?.ended_at ? run.reply : null
-  const outcome = previewLine(wrong || report, PREVIEW_CHARS)
+  const outcome = previewLine(wrong || report || work.kept, PREVIEW_CHARS)
   const doing = progress?.lastStep ?? (says === "" ? t("row.thinking") : says)
   const denied = run?.denied ?? []
-  const isParent = collabNameKey(call.name ?? "") === COLLAB_PARENT
 
   const expandable =
-    (line !== null && (title !== null || lineCut || open)) ||
+    (line === null ? !!words?.trim() : lineCut || open) ||
     !!wrong ||
     !!report ||
     denied.length > 0
@@ -307,7 +332,7 @@ function AgentWorkRow({
             onOpenSession={showsAgent ? openSession : null}
             actions={
               showsAgent && present && collabAgentIsAtWork(agent) ? (
-                <StopAgent agent={agent} />
+                <StopAgent agent={agent} title={title} />
               ) : null
             }
           />
@@ -361,31 +386,20 @@ function AgentWorkRow({
         </DetailBox>
       )}
     >
-      {/* Its figures, and the words of one without a title, get whatever room
-          the rest leaves, and nothing runs past the line's end. */}
       <span className="flex min-w-0 items-baseline gap-1.5 overflow-hidden">
         {lead ? (
           <span className="shrink-0 text-activity-secondary">{lead}</span>
         ) : null}
         <span
           dir="auto"
-          className="max-w-[45%] shrink-0 truncate font-semibold text-foreground"
-          title={call.name ?? undefined}
+          className={cn(
+            "truncate font-semibold text-foreground",
+            lead ? "max-w-[45%] shrink-0" : "min-w-0"
+          )}
+          title={title}
         >
-          {isParent ? tCollab("parent") : (agent?.name ?? call.name)}
+          {title}
         </span>
-        {title ? (
-          <>
-            <NameDot />
-            <span
-              dir="auto"
-              className="min-w-0 truncate text-foreground"
-              title={title}
-            >
-              {title}
-            </span>
-          </>
-        ) : null}
         {meta ? (
           <>
             <NameDot />
@@ -394,7 +408,7 @@ function AgentWorkRow({
             </span>
           </>
         ) : null}
-        {line && !title ? (
+        {line ? (
           <span
             ref={lineRef}
             dir="auto"
@@ -424,11 +438,11 @@ function PanelPart({
   )
 }
 
-function StopAgent({ agent }: { agent: CollabAgent }) {
+function StopAgent({ agent, title }: { agent: CollabAgent; title: string }) {
   const t = useTranslations("Folder.chat.subAgentOverlay")
   const { stop, stopping } = useStopCollabAgent()
   const going = stopping.has(agent.conversation_id)
-  const label = t("stop", { name: agent.name })
+  const label = t("stop", { name: title })
   return (
     <button
       type="button"
@@ -449,6 +463,9 @@ function StopAgent({ agent }: { agent: CollabAgent }) {
   )
 }
 
+/** What `stop_agent` answers when there was nothing to stop. */
+const HAD_NO_WORK = /^It (?:had already finished|was not working)/
+
 /** `stop_agent`: one thin row. */
 export const StopAgentRow = memo(function StopAgentRow({
   step,
@@ -457,14 +474,19 @@ export const StopAgentRow = memo(function StopAgentRow({
 }) {
   const t = useTranslations("Folder.chat.collab")
   const call = agentToolCall(step.part)
-  if (!call?.name) return <GenericRow step={step} />
+  const { conversationId } = useTurnAgent()
+  const agent = useCollabSelect(conversationId, (tree) =>
+    collabAgent(tree, call?.sessionId)
+  )
+  const { title } = useCollabSession(agent, call ?? undefined)
+  if (!call || !title) return <GenericRow step={step} />
   return (
     <ThinRow
       step={step}
       icon={CircleStopIcon}
       error={call.error}
-      figure={call.status === "idle" ? t("wasIdle") : null}
-      label={t("stopped", { name: call.name })}
+      figure={HAD_NO_WORK.test(call.answer ?? "") ? t("wasIdle") : null}
+      label={t("stopped", { name: title })}
     />
   )
 })
@@ -478,48 +500,80 @@ export const ListAgentsRow = memo(function ListAgentsRow({
   const t = useTranslations("Folder.chat.collab")
   const call = agentToolCall(step.part)
   if (!call) return <GenericRow step={step} />
-  const { agents } = call
+  const { listed, answer } = call
+  const count = listed?.reduce((sum, group) => sum + group.sessions.length, 0)
   return (
     <ThinRow
       step={step}
       icon={UsersIcon}
       error={call.error}
-      figure={agents ? t("agentCount", { count: agents.length }) : null}
+      figure={count === undefined ? null : t("agentCount", { count })}
       detail={
-        agents && agents.length > 0 ? (
-          <ul className="space-y-1.5 px-4 py-3 text-sm">
-            {agents.map((agent) => (
-              <li
-                key={agent.name}
-                className="flex min-w-0 items-baseline gap-2"
-              >
-                <span
-                  dir="auto"
-                  className="max-w-[40%] shrink-0 truncate font-medium"
-                >
-                  {collabNameKey(agent.name) === COLLAB_PARENT
-                    ? t("parent")
-                    : agent.name}
-                </span>
-                <span
-                  dir="auto"
-                  className="min-w-0 flex-1 truncate text-activity-secondary"
-                >
-                  {oneLine(agent.title)}
-                </span>
-                <span className="activity-mono shrink-0 text-xs text-activity-secondary">
-                  {agent.status ? t(`status.${agent.status}`) : null}
-                  {agent.statusFor ? ` · ${agent.statusFor}` : null}
-                </span>
-              </li>
+        count ? (
+          <div className="space-y-3 px-4 py-3 text-sm">
+            {listed?.map((group) => (
+              <ListedSessions key={group.kind} group={group} />
             ))}
-          </ul>
+          </div>
+        ) : !listed && answer ? (
+          <p
+            dir="auto"
+            className="whitespace-pre-wrap break-words px-4 py-3 text-sm"
+          >
+            {answer}
+          </p>
         ) : null
       }
       label={t("listed")}
     />
   )
 })
+
+function ListedSessions({ group }: { group: ListedGroup }) {
+  const t = useTranslations("Folder.chat.collab")
+  return (
+    <section>
+      <h4 className="mb-1 text-xs text-activity-secondary">
+        {t(`group.${group.kind}`)}
+      </h4>
+      <ul className="space-y-1.5">
+        {group.sessions.map(({ id, title, agent, status, notes }) => {
+          const kind = coerceAgentType(agent)
+          return (
+            <li key={id}>
+              <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+                <span className="activity-mono shrink-0 text-xs text-activity-secondary">
+                  {id}
+                </span>
+                <span dir="auto" className="min-w-0 break-words font-medium">
+                  {title}
+                </span>
+                <span className="shrink-0 text-activity-secondary">
+                  {kind ? getAgentLabel(kind) : agent}
+                </span>
+                <span
+                  dir="auto"
+                  className="ms-auto min-w-0 break-words text-xs text-activity-secondary"
+                >
+                  {status}
+                </span>
+              </div>
+              {notes.map((note, index) => (
+                <p
+                  key={index}
+                  dir="auto"
+                  className="break-words text-xs text-activity-secondary"
+                >
+                  {note}
+                </p>
+              ))}
+            </li>
+          )
+        })}
+      </ul>
+    </section>
+  )
+}
 
 /** A call that only asks or orders: its words, a figure, and what went wrong
  *  or what came back in the panel. */

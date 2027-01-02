@@ -1081,7 +1081,7 @@ mod tests {
     fn agents_at_work(conn: &str, names: &[&str], mail: bool) -> EventEnvelope {
         let agents = names.iter().map(|name| crate::acp::types::AgentAtWork {
             conversation_id: 8,
-            name: (*name).to_owned(),
+            title: (*name).to_owned(),
         });
         env(
             conn,

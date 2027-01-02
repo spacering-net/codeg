@@ -917,6 +917,9 @@ impl SessionState {
                     note.status = FeedbackStatus::Failed;
                     note.delivery_error = Some(message.clone());
                 }
+                if let Some(refuse) = self.steer_refusals.remove(id) {
+                    let _ = refuse.send(());
+                }
             }
             AcpEvent::BackgroundActivity {
                 turns,

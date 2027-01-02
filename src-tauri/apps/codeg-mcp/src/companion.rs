@@ -20,7 +20,8 @@
 //! waits what that means there. A late cancel finds nothing and is ignored.
 //!
 //! What only counts once the agent has it — notes, a message, an answer — is
-//! confirmed after the response is written ([`SpawnResult::after_relay`]).
+//! confirmed after the response is written ([`SpawnResult::after_relay`]),
+//! unless the call was given up by then.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -1514,22 +1515,23 @@ async fn register_and_spawn_ask(
 /// the response is written it tells the parent so (`CommitFeedback`), which
 /// marks the pulled notes `Delivered` and the other agents' messages received;
 /// the listener does neither at read time. A cancel that suppresses the
-/// response, or a write that fails, commits nothing: they stay pending for the
-/// next check (at-least-once). The sole irreducible boundary is the agent
-/// crashing after the bytes are flushed to its stdin but before it reads them —
-/// at which point the note is moot (the agent will not act on it), the correct
-/// semantics for a delivered best-effort steering side-channel.
+/// response or comes before it is written, or a write that fails, commits
+/// nothing: they stay pending for the next check (at-least-once). The sole
+/// irreducible boundary is the agent crashing after the bytes are flushed to its
+/// stdin but before it reads them — at which point the note is moot (the agent
+/// will not act on it), the correct semantics for a delivered best-effort
+/// steering side-channel.
 async fn register_and_spawn_feedback(
     inflight: Arc<InflightCalls>,
     id: Value,
     socket: String,
     req: BrokerFeedbackRequest,
 ) -> LineAction {
-    let (key, cancelled) = inflight.register(&id).await;
+    let (key, mut cancelled) = inflight.register(&id).await;
     let future = Box::pin(async move {
         let answered = tokio::select! {
             biased;
-            _ = cancelled => {
+            _ = &mut cancelled => {
                 return SpawnResult {
                     response: None,
                     after_relay: None,
@@ -1537,10 +1539,10 @@ async fn register_and_spawn_feedback(
             }
             answered = client_feedback_round_trip(&socket, &req) => answered,
         };
-        inflight.take(&key).await;
         let outcome = match answered {
             Ok(resp) => resp.outcome,
             Err(e) => {
+                inflight.take(&key).await;
                 return SpawnResult {
                     response: Some(round_trip_failed(id, &e)),
                     after_relay: None,
@@ -1550,10 +1552,21 @@ async fn register_and_spawn_feedback(
         // Counted only when it is delivered, so the Nth empty result can tell
         // the model to stop polling.
         let response = ok(id, inflight.render_observed_feedback(&outcome));
+        let Some(receipt) = feedback_receipt(req.token, &outcome) else {
+            inflight.take(&key).await;
+            return SpawnResult {
+                response: Some(response),
+                after_relay: None,
+            };
+        };
         let after_relay: AfterRelay = Box::new(move |written| {
             Box::pin(async move {
-                if written {
-                    commit_feedback(&socket, &req.token, &outcome).await;
+                // At once: what isn't confirmed as the turn ends counts as lost.
+                let given_up = cancelled.try_recv().is_ok();
+                inflight.take(&key).await;
+                if written && !given_up {
+                    let told = client_commit_feedback(&socket, &receipt);
+                    let _ = tokio::time::timeout(CONFIRM_BUDGET, told).await;
                 }
             })
         });
@@ -1568,9 +1581,9 @@ async fn register_and_spawn_feedback(
     })
 }
 
-/// Tell the parent that the agent has the notes (`_commit_ids`) and the
-/// messages (`agent_messages`) of `outcome`.
-async fn commit_feedback(socket: &str, token: &str, outcome: &Value) {
+/// What tells the parent that the agent has the notes (`_commit_ids`) and the
+/// messages (`agent_messages`) of `outcome`, when it holds any.
+fn feedback_receipt(token: String, outcome: &Value) -> Option<BrokerCommitFeedbackRequest> {
     let ids: Vec<String> = outcome
         .get("_commit_ids")
         .and_then(|v| v.as_array())
@@ -1584,15 +1597,11 @@ async fn commit_feedback(socket: &str, token: &str, outcome: &Value) {
         .pointer("/agent_messages/delivery_id")
         .and_then(Value::as_str)
         .map(str::to_string);
-    if ids.is_empty() && delivery_id.is_none() {
-        return;
-    }
-    let req = BrokerCommitFeedbackRequest {
-        token: token.to_string(),
+    (!ids.is_empty() || delivery_id.is_some()).then_some(BrokerCommitFeedbackRequest {
+        token,
         ids,
         delivery_id,
-    };
-    let _ = tokio::time::timeout(CONFIRM_BUDGET, client_commit_feedback(socket, &req)).await;
+    })
 }
 
 /// Handle a `notifications/cancelled` notification. Looks up the in-flight
@@ -4455,15 +4464,24 @@ mod tests {
         let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
         assert_eq!(names, ["start_agent", "tell_agent", "list_agents", "stop_agent"]);
         let schema = |tool: usize| &tools[tool]["inputSchema"];
+        let embedded: Value = serde_json::from_str(TOOL_SCHEMA_JSON).unwrap();
         assert_eq!(
-            schema(0)["properties"]["isolation"]["enum"],
-            json!(["worktree"])
+            embedded[0]["inputSchema"]["required"],
+            json!(["agent_type", "title", "task"])
         );
-        for text in ["name", "title", "task", "options", "working_dir"] {
+        // Nobody says who the assistants are, so one may be named in its place.
+        assert_eq!(schema(0)["required"], json!(["title", "task"]));
+        for text in ["title", "task", "options", "working_dir", "worktree"] {
             assert_eq!(schema(0)["properties"][text]["type"], "string", "{text}");
         }
-        assert_eq!(schema(1)["required"], json!(["name", "message"]));
-        assert_eq!(schema(3)["required"], json!(["name"]));
+        assert_eq!(schema(1)["required"], json!(["session_id", "message"]));
+        assert_eq!(schema(3)["required"], json!(["session_id"]));
+        for of_one in [1, 3] {
+            let session_id = &schema(of_one)["properties"]["session_id"];
+            assert_eq!(session_id["type"], "integer");
+        }
+        assert_eq!(schema(2)["properties"]["cursor"]["type"], "string");
+        assert!(schema(2).get("required").is_none());
         // Every built-in agent can be started, in the embedded order.
         let agents = schema(0)["properties"]["agent_type"]["enum"]
             .as_array()
@@ -4486,7 +4504,7 @@ mod tests {
         let names = list_tool_names(dispatch_with_features(features, list).await);
         assert_eq!(names, ["tell_agent", "list_agents"]);
         for refused in ["start_agent", "stop_agent"] {
-            let line = agent_call(refused, json!({ "name": "ui" }));
+            let line = agent_call(refused, json!({ "session_id": 10207 }));
             let resp = unwrap_respond(dispatch_with_features(features, &line).await);
             assert!(resp.error.unwrap().message.contains("unknown tool"));
         }
@@ -4774,7 +4792,7 @@ mod tests {
             "method":"tools/call",
             "params": {
                 "name": "start_agent",
-                "arguments": {"name": "ui", "agent_type": "codex", "task": "x"}
+                "arguments": {"agent_type": "codex", "title": "t", "task": "x"}
             }
         }"#;
         let action = dispatch_line(&ctx(), inflight.clone(), line).await;
@@ -5034,7 +5052,7 @@ mod tests {
         let line = json!({
             "jsonrpc": "2.0", "id": 32, "method": "tools/call",
             "params": { "name": "start_agent",
-                        "arguments": {"name":"ui","agent_type":"codex","task":"x"} }
+                        "arguments": {"agent_type":"codex","title":"t","task":"x"} }
         })
         .to_string();
         let resp = unwrap_respond(dispatch_with_features(FEEDBACK_ONLY, &line).await);
@@ -6321,7 +6339,8 @@ mod tests {
     /// the user's words, in the text as in the structured content.
     #[test]
     fn what_other_agents_wrote_stands_apart_from_the_users_notes() {
-        let from_ui = "<agent-message from=\"ui\">\nThe API is up.\n</agent-message>";
+        let from_ui = "<codeg-message session_id=\"10208\" title=\"UI\">\nThe API is up.\n\
+                       </codeg-message>";
         let messages = json!({ "delivery_id": "cd-1", "text": from_ui });
         let alone = render_feedback_result(&json!({
             "count": 0, "feedback": [], "_commit_ids": [], "agent_messages": messages,
@@ -6444,7 +6463,7 @@ mod tests {
 
     /// The messages of other agents are confirmed with the notes, by their
     /// delivery, and alone when there are no notes. A response that couldn't be
-    /// written confirms nothing.
+    /// written, or that the agent gave up on meanwhile, confirms nothing.
     #[cfg(unix)]
     #[tokio::test]
     async fn feedback_confirms_the_agent_messages_it_passed_on() {
@@ -6466,16 +6485,27 @@ mod tests {
         });
         let mut ctx = ctx_with(FEEDBACK_ONLY);
         ctx.socket_path = sock;
-        for written in [false, true] {
-            let line = agent_call("check_user_feedback", json!({}));
-            let result = drive(&ctx, &line).await;
+        let check = agent_call("check_user_feedback", json!({}));
+        let cancel = r#"{"jsonrpc":"2.0","method":"notifications/cancelled",
+            "params":{"requestId":7}}"#;
+        // Not written; given up before it was written; written.
+        for (written, crossed) in [(false, false), (true, true), (true, false)] {
+            let inflight = Arc::new(InflightCalls::new());
+            let LineAction::Spawn(call) = dispatch_line(&ctx, inflight.clone(), &check).await
+            else {
+                panic!("expected Spawn");
+            };
+            let result = call.future.await;
             assert!(result.response.is_some());
+            if crossed {
+                dispatch_line(&ctx, inflight.clone(), cancel).await;
+            }
             result.after_relay.expect("a commit")(written).await;
+            let confirmed = std::mem::take(&mut *committed.lock().unwrap());
+            let expected = (written && !crossed).then(|| (Vec::new(), Some("cd-1".to_string())));
+            assert_eq!(confirmed, Vec::from_iter(expected), "{written} {crossed}");
+            assert!(inflight.inner.lock().await.is_empty());
         }
-        assert_eq!(
-            *committed.lock().unwrap(),
-            vec![(Vec::new(), Some("cd-1".to_string()))]
-        );
     }
 
     /// When a cancel wins the select, the companion suppresses the response AND
@@ -8480,14 +8510,14 @@ mod tests {
             BrokerMessage::AgentTool(req) => {
                 assert_eq!(req.token, "tok");
                 Some(match req.tool.as_str() {
-                    "stop_agent" => json!({ "text": "There is no agent.", "is_error": true }),
+                    "stop_agent" => json!({ "text": "There is no session 9.", "is_error": true }),
                     tool => json!({ "text": format!("{tool} {}", req.arguments) }),
                 })
             }
             _ => None,
         });
         let ctx = ctx_on(&sock);
-        let odd = json!({ "name": "ui", "task": 3 });
+        let odd = json!({ "session_id": "9", "task": 3 });
         for tool in ["start_agent", "tell_agent", "list_agents"] {
             // Whatever the arguments: the parent words what is wrong with them.
             let result = drive_call(&ctx, &agent_call(tool, odd.clone())).await;
@@ -8501,7 +8531,7 @@ mod tests {
         }
         let refused = drive_call(&ctx, &agent_call("stop_agent", odd)).await;
         assert_eq!(refused["isError"], true);
-        assert_eq!(refused["content"][0]["text"], "There is no agent.");
+        assert_eq!(refused["content"][0]["text"], "There is no session 9.");
 
         // What can't be read is an error the model can read.
         assert_eq!(render_agent_tool_result(&json!({ "tasks": [] }))["isError"], true);
@@ -8542,7 +8572,7 @@ mod tests {
         });
         let start = start_schema(&ctx_on(&sock)).await;
         let input = &start["inputSchema"];
-        assert_eq!(input["required"], json!(["name", "title", "task"]));
+        assert_eq!(input["required"], json!(["title", "task"]));
         let bot = input["properties"]["bot"]["description"].as_str().unwrap();
         assert!(bot.starts_with(BOT_DESCRIPTION), "{bot}");
         assert!(bot.contains("u3: Reviewer [Codex CLI] — Reviews diffs"), "{bot}");

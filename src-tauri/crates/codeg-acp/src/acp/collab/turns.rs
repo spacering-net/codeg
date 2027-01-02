@@ -21,7 +21,7 @@ use crate::db::service::pending_question_service;
 /// once its limit has reset: it is of the same run.
 pub(crate) const GOES_ON: &str = "goes-on";
 
-const ENDED_REFUSED: &str = "It ended without a reply, after requests nobody approved.";
+const ENDED_REFUSED: &str = "It ended without a reply, after requests nobody answered.";
 
 /// A turn that ended, as the connection put it down.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -292,7 +292,7 @@ impl Collab {
         let Some(now) = now.filter(|run| run.state.is_open()) else {
             return Ok(());
         };
-        if svc::waits_for_agents(self.db(), id).await? {
+        if !svc::waits_of(self.db(), id).await?.is_empty() {
             let to = RunState::WaitingForAgents;
             let said = Some(reply.as_str()).filter(|reply| !reply.trim().is_empty());
             svc::move_run(self.db(), &run.id, &RunState::OPEN, to, said).await?;
@@ -345,12 +345,26 @@ impl Collab {
         for id in told {
             self.wake(id);
         }
-        // Its parent's run may have waited for no more than this.
+        // The run of its parent, or of the one that set it going, may have
+        // waited for no more than this.
         let parent = svc::session(self.db(), run.conversation_id).await?;
         if let Some(parent) = parent.and_then(|own| own.parent_id) {
             self.settle_if_through(parent).await;
         }
+        if let Some(run_id) = &run.asked_in {
+            self.settle_asker(run_id).await;
+        }
         Ok(())
+    }
+
+    /// [`Self::settle_if_through`], of the one that set another going while it
+    /// was at the run `run_id`.
+    pub(super) async fn settle_asker(&self, run_id: &str) {
+        match svc::run(self.db(), run_id).await {
+            Ok(Some(run)) => self.settle_if_through(run.conversation_id).await,
+            Ok(None) => {}
+            Err(error) => log("who asked was not read", 0, &error),
+        }
     }
 
     /// The run of `conversation_id` waited for agents, and nothing comes from
@@ -361,7 +375,7 @@ impl Collab {
             let Some(run) = run.filter(|run| run.state == RunState::WaitingForAgents) else {
                 return Ok(());
             };
-            if svc::waits_for_agents(self.db(), conversation_id).await? {
+            if !svc::waits_of(self.db(), conversation_id).await?.is_empty() {
                 return Ok(());
             }
             let end = match run.reply.clone().filter(|reply| !reply.trim().is_empty()) {

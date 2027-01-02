@@ -26,7 +26,7 @@ const PREVIEW_CHARS = 240
 
 /**
  * What came from another agent while this one replied, where it came: `Report
- * from api-review  Both tests pass…`, all of it in the panel. So are Codeg's
+ * from Login API  Both tests pass…`, all of it in the panel. So are Codeg's
  * word on an agent, and the user's late answer to a question.
  */
 export const AgentMessageRow = memo(function AgentMessageRow({
@@ -38,7 +38,7 @@ export const AgentMessageRow = memo(function AgentMessageRow({
   const tActivity = useTranslations("Folder.chat.activity")
   const statusText = useStatusText()
   const { message } = step
-  const { identity, name } = useMessageSender(step)
+  const { lead, identity, title } = useMessageSender(message)
   const [open, setOpen] = useDisclosure(step.key, { defaultOpen: false })
   const outcome = message.kind === "report" ? message.status : "completed"
   const status = collabStepStatus(outcome)
@@ -91,7 +91,7 @@ export const AgentMessageRow = memo(function AgentMessageRow({
           dir="auto"
           className="max-w-[60%] shrink-0 truncate text-activity-secondary"
         >
-          {t.rich(`from.${message.kind}`, { name, agent })}
+          {t.rich(`from.${lead}`, { name: title, agent })}
         </span>
         <span
           dir="auto"

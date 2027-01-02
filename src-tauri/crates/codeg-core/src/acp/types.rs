@@ -1124,7 +1124,18 @@ pub enum ConfigStaleKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentAtWork {
     pub conversation_id: i32,
-    pub name: String,
+    /// What its conversation is called; empty when nobody named it.
+    pub title: String,
+}
+
+impl AgentAtWork {
+    /// What to call it among other work that runs.
+    pub fn label(&self) -> String {
+        match self.title.trim() {
+            "" => format!("#{}", self.conversation_id),
+            title => title.to_owned(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

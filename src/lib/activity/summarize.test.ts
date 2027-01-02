@@ -181,20 +181,24 @@ describe("summarizeActivity", () => {
     const summary = summarizeActivity([
       tool(
         "mcp__codeg-mcp__start_agent",
-        { name: "ui", task: "t" },
-        { output: '{"name":"ui","status":"started","run_id":"r1"}' }
+        { title: "UI", task: "t" },
+        { output: '{"session_id":7,"message":"Starting."}' }
       ),
       tool(
         "mcp__codeg-mcp__start_agent",
-        { name: "ui", task: "u" },
-        { output: "There is an agent `ui` already (running)." }
+        { title: "UI", task: "u" },
+        { output: "There are 8 agents at work already." }
       ),
       tool(
         "mcp__codeg-mcp__tell_agent",
-        { name: "ui", message: "m" },
-        { output: '{"name":"ui","status":"accepted","message_id":1}' }
+        { session_id: 7, message: "m" },
+        { output: '{"session_id":7,"message_id":1,"message":"Delivered."}' }
       ),
-      tool("mcp__codeg-mcp__list_agents", {}, { output: '{"agents":[]}' }),
+      tool(
+        "mcp__codeg-mcp__list_agents",
+        {},
+        { output: "You are session 1, in /work." }
+      ),
     ])
     expect(summary.counts.agents).toBe(2)
     expect(summary.failed).toBe(1)

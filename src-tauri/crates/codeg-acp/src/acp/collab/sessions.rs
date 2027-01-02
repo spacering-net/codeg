@@ -119,6 +119,10 @@ pub trait Sessions: Send + Sync + 'static {
     /// Take the turns of `conversation_id` that ended since, the oldest first.
     async fn ended_turns(&self, conversation_id: i32) -> Vec<EndedTurn>;
 
+    /// How what comes for `conversation_id` while it is in a turn gets into
+    /// that; `Nothing` where it isn't open.
+    async fn takes(&self, conversation_id: i32) -> Takes;
+
     /// Whether the agent has `tell_agent`: some take no tools of Codeg's.
     async fn reaches_others(&self, conversation_id: i32) -> bool;
 
@@ -151,6 +155,10 @@ pub trait Sessions: Send + Sync + 'static {
 
     /// The connection it is open on.
     async fn connection_of(&self, conversation_id: i32) -> Option<String>;
+
+    /// The conversations open here that are in a turn, each with when that
+    /// began, where that is known.
+    async fn in_a_turn(&self) -> Vec<(i32, Option<chrono::DateTime<chrono::Utc>>)>;
 
     /// When the agent last did anything, and what; `None` where it isn't open.
     async fn last_step(&self, conversation_id: i32) -> Option<LastStep>;

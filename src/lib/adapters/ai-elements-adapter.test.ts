@@ -2969,7 +2969,7 @@ describe("what stays in sight is what the search keeps", () => {
 
 describe("adaptTimelineTurn: what agents say to one another", () => {
   const REPORT =
-    '<agent-report from="ui" agent_type="codex" status="completed">\nBuilt.\n</agent-report>'
+    '<codeg-report session_id="7" title="UI" status="completed">\nBuilt.\n</codeg-report>'
   const delivered = (over: Partial<Extract<Item, { type: "user_message" }>>) =>
     ({
       ...user("u1", REPORT),
@@ -2992,7 +2992,7 @@ describe("adaptTimelineTurn: what agents say to one another", () => {
         {
           type: "agent-messages",
           deliveryId: "cd-1",
-          messages: [{ kind: "report", from: "ui", body: "Built." }],
+          messages: [{ kind: "report", sessionId: 7, body: "Built." }],
         },
         { type: "text", text: "Thanks." },
       ],
@@ -3014,7 +3014,7 @@ describe("adaptTimelineTurn: what agents say to one another", () => {
       delivered({ content: [{ type: "text", text }] })
     for (const text of [
       "Build the page.",
-      '<agent-message from="parent">\nGo on.\n</agent-message>',
+      '<codeg-message session_id="1" title="Page" relation="parent">\nGo on.\n</codeg-message>',
     ]) {
       const messages = adaptTimelineTurn(
         view([from(text), say("a1", "Thanks.")]),
@@ -3037,10 +3037,10 @@ describe("adaptTimelineTurn: what agents say to one another", () => {
   })
 
   it("draws the calls of a script that only sees to agents, not the script", () => {
-    const start = (id: string, name: string) =>
+    const start = (id: string, title: string) =>
       call(id, "codeg-mcp.start_agent", "codeg", {
         parent_id: "s1",
-        input: { name, agent_type: "codex", task: `Do ${name}` },
+        input: { title, agent_type: "codex", task: `Do ${title}` },
       })
     const script = (fields: Partial<Extract<Item, { type: "tool_call" }>>) =>
       call("s1", "execute", "codeg", {
@@ -3066,7 +3066,7 @@ describe("adaptTimelineTurn: what agents say to one another", () => {
       call(id, "codeg-mcp.start_agent", "codeg", {
         parent_id: "s1",
         status,
-        input: { name: id, agent_type: "codex", task: `Do ${id}` },
+        input: { title: id, agent_type: "codex", task: `Do ${id}` },
       })
     const script = (status: "completed" | "failed") =>
       call("s1", "execute", "codeg", { status, input: { code: "…" } })

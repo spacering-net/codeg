@@ -45,14 +45,14 @@ vi.mock("./sub-agent-session-dialog", () => ({
     childConversationId,
     childConnectionId,
     identity,
-    name,
+    title,
     headerActions,
   }: {
     open: boolean
     childConversationId: number
     childConnectionId: string | null
     identity: { assistantName: string | null }
-    name?: string
+    title?: string
     headerActions?: React.ReactNode
   }) =>
     open ? (
@@ -61,7 +61,7 @@ vi.mock("./sub-agent-session-dialog", () => ({
         data-conversation-id={childConversationId}
         data-connection-id={childConnectionId ?? ""}
         data-assistant-name={identity.assistantName ?? ""}
-        data-name={name ?? ""}
+        data-title={title ?? ""}
       >
         {headerActions}
       </div>
@@ -225,7 +225,7 @@ describe("SessionViewerHost", () => {
     )
   })
 
-  it("shows an agent's conversation where the tree has it open, by its name", () => {
+  it("shows an agent's conversation where the tree has it open, by its title", () => {
     function Opener() {
       const host = useSessionViewerHost()
       return (
@@ -246,7 +246,7 @@ describe("SessionViewerHost", () => {
     const viewer = screen.getByTestId("delegation-viewer")
     expect(viewer).toHaveAttribute("data-conversation-id", "7")
     expect(viewer).toHaveAttribute("data-connection-id", "conn-7")
-    expect(viewer).toHaveAttribute("data-name", "tests")
+    expect(viewer).toHaveAttribute("data-title", "tests")
 
     // Read here; written to in a tab, which the drawer makes way for.
     act(() =>

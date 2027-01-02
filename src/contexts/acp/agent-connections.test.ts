@@ -34,7 +34,10 @@ function connection(
     connectionId,
     status: "connected",
     isDelegationChild: false,
-    agentsAtWork: atWork.map((id) => ({ conversation_id: id, name: `a${id}` })),
+    agentsAtWork: atWork.map((id) => ({
+      conversation_id: id,
+      title: `a${id}`,
+    })),
     ...over,
   } as ConnectionState)
 }

@@ -51,8 +51,8 @@ interface Props {
   childConnectionId: string | null
   /** Who ran the task — titles the drawer; its agent drives the transcript. */
   identity: DelegationIdentity
-  /** What the agent that started it calls it. */
-  name?: string
+  /** What its conversation is called. */
+  title?: string
   /** Drawn at the header's end, before the close button (a way out of the
    *  drawer, such as opening the conversation as a tab). */
   headerActions?: ReactNode
@@ -64,7 +64,7 @@ export function SubAgentSessionDialog({
   childConversationId,
   childConnectionId,
   identity,
-  name,
+  title,
   headerActions,
 }: Props) {
   const t = useTranslations("Folder.chat.delegation")
@@ -93,16 +93,19 @@ export function SubAgentSessionDialog({
             <div className="flex items-center gap-3 border-b border-border px-4 py-2.5 pr-12">
               <DelegationIdentityAvatar identity={identity} size="header" />
               <span className="flex min-w-0 flex-1 items-baseline gap-2">
-                {name ? (
-                  <span className="min-w-0 truncate text-sm font-semibold text-foreground">
-                    {name}
+                {title ? (
+                  <span
+                    dir="auto"
+                    className="min-w-0 truncate text-sm font-semibold text-foreground"
+                  >
+                    {title}
                   </span>
                 ) : null}
                 <DelegationIdentityName
                   identity={identity}
                   className={cn(
                     "truncate text-sm",
-                    name
+                    title
                       ? "shrink-0 text-muted-foreground"
                       : "min-w-0 font-semibold text-foreground"
                   )}

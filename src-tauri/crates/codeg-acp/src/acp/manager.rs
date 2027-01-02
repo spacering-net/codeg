@@ -25,7 +25,7 @@ use crate::acp::connect_requests::{pick_taken, ConnectRequests, PickAnswer};
 use crate::acp::error::AcpError;
 use crate::acp::feedback::{
     bounded_feedback_batch, FeedbackItem, FeedbackStatus, PendingFeedback,
-    SessionFeedbackAccess, MAX_FEEDBACK_CHARS, MAX_FEEDBACK_RESPONSE_BYTES,
+    SessionFeedbackAccess, MAX_FEEDBACK_CHARS, MAX_FEEDBACK_RESPONSE_BYTES, STEER_REFUSAL_WAIT,
 };
 use crate::acp::plan_approval::{
     PlanApprovalAnswer, PlanApprovalDecision, RegisteredPlanApproval, SessionPlanApprovalAccess,
@@ -2803,10 +2803,11 @@ impl ConnectionManager {
     }
 
     /// Whether a message can be put into the running turn of the session of
-    /// `state`, and be known to have got there.
+    /// `state`, and be known to have got there. An agent that refused one in
+    /// this turn ([`Self::steer_delivery`]) gets no more till the next.
     pub(crate) fn steers(&self, state: &crate::acp::SessionState) -> bool {
         steers_natively(&session_capabilities(state))
-            && state.native_steering.is_none_or(|how| how.confirms_on_send())
+            && state.steer_refused_in != Some(hosted::turns_completed(state))
     }
 
     /// `message`, on its way into a running turn, as the extensions leave it:
@@ -2845,8 +2846,8 @@ impl ConnectionManager {
     }
 
     /// Put `message`, `acp::collab`'s, with the `frame` that names it into the
-    /// running turn `turn`, or nowhere: [`AcpError::NoActiveTurn`] when that is over.
-    /// Finishes once it began, whoever waits for it.
+    /// running turn `turn`, or nowhere: [`AcpError::NoActiveTurn`] when that is over,
+    /// or the agent refuses it. Finishes once it began, whoever waits for it.
     pub(crate) async fn steer_delivery(
         &self,
         conn_id: &str,
@@ -2886,18 +2887,46 @@ impl ConnectionManager {
             let steered = answer.await.map_err(|_| AcpError::ProcessExited)?;
             // A hosted agent says the message back. Of another one's only we
             // know, and it shows ahead of what the agent makes of it.
-            if matches!(steered, Ok(SteerOutcome::Injected | SteerOutcome::StartedNewTurn)) {
+            if matches!(
+                steered,
+                Ok(SteerOutcome::Injected | SteerOutcome::StartedNewTurn | SteerOutcome::Submitted)
+            ) {
                 let mirror = state.read().await.mirror.clone();
                 if let Some(mirror) = mirror {
                     mirror.delivered(&note_id, text);
                 }
             }
-            let _ = published.send(note_id);
-            steered
+            if !matches!(steered, Ok(SteerOutcome::Submitted)) {
+                let _ = published.send(note_id);
+                return steered;
+            }
+            // No receipt: it refuses it at once, or has it.
+            let (refuse, refused) = tokio::sync::oneshot::channel();
+            state
+                .write()
+                .await
+                .steer_refusals
+                .insert(note_id.clone(), refuse);
+            let _ = published.send(note_id.clone());
+            let _ = tokio::time::timeout(STEER_REFUSAL_WAIT, refused).await;
+            let mut state = state.write().await;
+            if state.steer_refusals.remove(&note_id).is_some() {
+                return steered;
+            }
+            state.steer_refused_in = Some(turn);
+            Err(AcpError::NoActiveTurn)
         });
-        steering
+        let steered = steering
             .await
-            .map_err(|error| AcpError::protocol(error.to_string()))?
+            .map_err(|error| AcpError::protocol(error.to_string()))??;
+        if steered != SteerOutcome::Submitted {
+            return Ok(steered);
+        }
+        match self.get_state(conn_id).await {
+            Some(_) => Ok(SteerOutcome::Injected),
+            // It went away meanwhile, and nobody can tell.
+            None => Err(AcpError::ProcessExited),
+        }
     }
 
     /// Have the agent work in `mode` as its parent does. Not the user's pick.
@@ -3921,14 +3950,14 @@ impl ConnectionManager {
                     .filter(|_| source.is_between_agents()),
             },
         };
-        // The user goes on in it: so do the agents, if they had stopped it.
-        if let (Some(collab), Some(cid), false) = (
-            self.collab(),
-            conversation_id_for_status,
-            source.is_between_agents() || source.goes_on(),
-        ) {
-            collab.user_wrote(cid).await;
-        }
+        // The user goes on in it once this is out: so do the agents, if they
+        // had stopped it.
+        let wrote = match (self.collab(), conversation_id_for_status) {
+            (Some(collab), Some(cid)) if !source.is_between_agents() && !source.goes_on() => {
+                Some((collab, cid, collab.stops_of(cid).await))
+            }
+            _ => None,
+        };
         // An extension rewrote what the person sees: the same message id
         // echoes the approved copy (`prompt_rewritten`, below), projected
         // from the same hydrated blocks as the `UserMessage` echo; and the
@@ -3995,6 +4024,9 @@ impl ConnectionManager {
                     reservation.consume();
                 }
                 prompt_guard.sent();
+                if let Some((collab, cid, stops)) = wrote {
+                    collab.user_wrote(cid, stops).await;
+                }
                 // Rewritten by an extension (plan §7.3 "显示"): the original
                 // is written first, then the sender's optimistic copy and
                 // every viewer's echo are replaced by the approved copy under
@@ -6948,6 +6980,27 @@ impl ConnectionManager {
         opened
     }
 
+    /// Every connection that hosts a conversation, without those on their way
+    /// out.
+    pub(crate) async fn with_conversations(&self) -> Vec<LiveConnection> {
+        let connections = self.connections.lock().await;
+        let mut out = Vec::new();
+        for conn in connections.values() {
+            let closing = session_host::of(&conn.id)
+                .is_some_and(|host| host.shell().close_cause().is_some());
+            let live = LiveConnection::of(conn).await;
+            let status = live.state.read().await.status.clone();
+            let gone = matches!(
+                status,
+                ConnectionStatus::Disconnected | ConnectionStatus::Error
+            );
+            if !closing && !gone && live.conversation_id.is_some() {
+                out.push(live);
+            }
+        }
+        out
+    }
+
     /// The connection a person's message goes out on: the one its sender names,
     /// or else the one the conversation is open on. For a conversation nobody
     /// has open that is an id no connection has, from where only a message that
@@ -7428,6 +7481,11 @@ impl ConnectionManager {
 
         self.let_calls_go(conn_id).await;
 
+        // A stop from here on holds, whenever the agent says that it has this.
+        let wrote = match (self.collab(), self.conversation_on(conn_id).await) {
+            (Some(collab), Some(id)) => Some((collab, id, collab.stops_of(id).await)),
+            _ => None,
+        };
         // Read again when the note is not taken (below).
         let stop_state = state.clone();
         let submitted = if native {
@@ -7515,9 +7573,8 @@ impl ConnectionManager {
         match submitted {
             Ok(item) => {
                 // An agent's report says that they had a word in it.
-                if let (Some(collab), Some(id)) = (self.collab(), self.conversation_on(conn_id).await)
-                {
-                    collab.user_wrote(id).await;
+                if let Some((collab, id, stops)) = wrote {
+                    collab.user_wrote(id, stops).await;
                 }
                 Ok(FeedbackSubmitOutcome::Submitted { item })
             }
@@ -7844,9 +7901,8 @@ impl ConnectionManager {
     /// can only fail when the agent process is gone/closing — i.e. the turn is
     /// being torn down, at which point the note is moot (the agent won't act on
     /// it). A mid-wait cancel is already handled upstream by the listener's
-    /// peer-close race (no commit), and a cancel after the round-trip completes
-    /// cannot suppress the response (the companion's inflight entry is already
-    /// consumed). So this is the right boundary for a best-effort steering
+    /// peer-close race (no commit), and after one that comes as the response is
+    /// being written the companion commits nothing either. So this is the right boundary for a best-effort steering
     /// side-channel; an end-to-end ack would only cover the moot teardown tail.
     ///
     /// The mark happens under a single write lock; only notes still `Pending`
@@ -12035,7 +12091,7 @@ mod tests {
         let message = Outgoing {
             conversation_id,
             delivery_id: "cd-1".into(),
-            text: "<agent-report from=\"ui\">Built.</agent-report>".into(),
+            text: "<codeg-report session_id=\"7\" title=\"ui\">Built.</codeg-report>".into(),
             asks: false,
         };
         let receipt = PromptReceipt {
@@ -13496,7 +13552,7 @@ mod tests {
                 .iter()
                 .map(|name| crate::acp::types::AgentAtWork {
                     conversation_id: 7,
-                    name: (*name).to_owned(),
+                    title: (*name).to_owned(),
                 })
                 .collect(),
             mail,
@@ -14872,6 +14928,70 @@ mod tests {
             .and_then(FeedbackSubmitOutcome::into_item)
             .unwrap();
         assert_eq!(taken.await.unwrap(), Some(4), "the loop checks it again");
+    }
+
+    /// An agent that gives no receipt has the message it doesn't refuse at
+    /// once. After a refusal nothing more goes into that turn.
+    #[tokio::test(start_paused = true)]
+    async fn a_delivery_without_a_receipt_has_arrived_unless_it_is_refused() {
+        use crate::acp::feedback::{MidTurnAdapter, NativeSteering};
+
+        let mgr = ConnectionManager::new();
+        let mut rx = mgr
+            .insert_test_connection_live("c1", AgentType::Antigravity, None, EventEmitter::Noop)
+            .await;
+        mark_native_steering_ready(&mgr, "c1").await;
+        let state = mgr.get_state("c1").await.unwrap();
+        state.write().await.native_steering = Some(NativeSteering::MidTurnPrompt(
+            MidTurnAdapter::AntigravityCli,
+        ));
+        let agent = Arc::clone(&state);
+        tokio::spawn(async move {
+            while let Some(command) = rx.recv().await {
+                let ConnectionCommand::Steer {
+                    reply, recorded, ..
+                } = command
+                else {
+                    panic!("expected a Steer command");
+                };
+                let _ = reply.send(Ok(SteerOutcome::Submitted));
+                let id = recorded.await.expect("it is on record first");
+                if id == "cd-2" {
+                    let message = "busy".to_owned();
+                    let mut agent = agent.write().await;
+                    agent.apply_event(&AcpEvent::FeedbackFailed { id, message });
+                    // The next prompt is there before the sender looks.
+                    agent.apply_event(&AcpEvent::UserMessage {
+                        message_id: "next".to_owned(),
+                        blocks: Vec::new(),
+                        origin: None,
+                    });
+                }
+            }
+        });
+        for (id, arrives) in [("cd-1", true), ("cd-2", false)] {
+            assert!(mgr.steers(&*state.read().await), "{id}");
+            let message = Outgoing {
+                conversation_id: 1,
+                delivery_id: id.to_owned(),
+                text: "All done.".to_owned(),
+                asks: false,
+            };
+            let frame = PromptInputBlock::Text {
+                text: id.to_owned(),
+            };
+            let steered = mgr.steer_delivery("c1", 0, frame, &message).await;
+            let as_expected = match arrives {
+                true => matches!(steered, Ok(SteerOutcome::Injected)),
+                false => matches!(steered, Err(AcpError::NoActiveTurn)),
+            };
+            assert!(as_expected, "{id}: {steered:?}");
+        }
+        let mut state = state.write().await;
+        assert!(state.steer_refusals.is_empty());
+        assert!(!mgr.steers(&state), "not in this turn");
+        state.turns_completed += 1;
+        assert!(mgr.steers(&state), "in the next");
     }
 
     /// [`answer_steer`] for a test that submits more than once: answers `n`

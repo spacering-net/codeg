@@ -314,7 +314,7 @@ describe("MessageListView: a reply that waited for the agents it started", () =>
     content: [
       {
         type: "text",
-        text: '<agent-report from="ui" agent_type="codex" status="completed">\nBuilt.\n</agent-report>',
+        text: '<codeg-report session_id="7" title="UI" status="completed">\nBuilt.\n</codeg-report>',
       },
     ],
   })

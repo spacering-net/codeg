@@ -37,7 +37,7 @@ export function sameAgentsAtWork(
     a.every(
       (agent, i) =>
         agent.conversation_id === b[i].conversation_id &&
-        agent.name === b[i].name
+        agent.title === b[i].title
     )
   )
 }

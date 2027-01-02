@@ -2093,10 +2093,10 @@ mod tests {
         })
     }
 
-    /// The JSON of an answer that is no error.
-    fn said(answer: Value) -> Value {
+    /// The words of an answer that is no error.
+    fn said(answer: Value) -> String {
         assert_eq!(answer["is_error"], false, "{answer}");
-        serde_json::from_str(answer["text"].as_str().unwrap()).unwrap()
+        answer["text"].as_str().unwrap().to_owned()
     }
 
     /// A conversation on `parent-conn`, token `tok`, and an agent `ui` it
@@ -2125,27 +2125,26 @@ mod tests {
     #[tokio::test]
     async fn the_agent_tools_are_called_as_the_conversation_of_the_token() {
         let db = fresh_in_memory_db().await;
-        let (parts, _, _) = a_parent_and_its_agent(&db).await;
+        let (parts, parent, ui) = a_parent_and_its_agent(&db).await;
         turned_on(&parts.collab);
         let listener = parts.listener();
 
         let seen = said(serve(listener.clone(), agent_tool("tok", "list_agents", json!({}))).await);
-        assert!(seen.get("you").is_none());
-        assert_eq!(seen["agents"][0]["name"], "ui");
-        assert_eq!(seen["agents"][0]["relation"], "child");
+        assert!(seen.starts_with(&format!("You are session {parent}, in ")), "{seen}");
+        assert!(seen.contains(&format!("Agents you started:\n  {ui} · ui · codex · ")), "{seen}");
         let seen = said(serve(listener.clone(), agent_tool("ui", "list_agents", Value::Null)).await);
-        assert_eq!(seen["you"]["name"], "ui");
-        assert_eq!(seen["agents"][0]["name"], "parent");
+        assert!(seen.starts_with(&format!("You are session {ui}, in ")), "{seen}");
+        assert!(seen.contains(&format!("Started you:\n  {parent} · ")), "{seen}");
 
         // What is refused is an error, in words.
-        let brief = json!({ "name": "docs", "agent_type": "codex", "task": "write" });
+        let brief = json!({ "title": "docs", "agent_type": "codex", "task": "write" });
         for (tool, arguments, why) in [
             ("start_agent", brief, "Codeg can't start agents here."),
-            ("start_agent", json!({ "name": "docs" }), "`task` is missing."),
+            ("start_agent", json!({ "title": "docs" }), "`task` is missing."),
             (
                 "tell_agent",
-                json!({ "name": "nobody", "message": "x" }),
-                "There is no agent `nobody` you can reach. There are: `ui`.",
+                json!({ "session_id": 999, "message": "x" }),
+                "There is no session 999. list_agents shows the ones you can message.",
             ),
             ("delegate_to_agent", json!({}), "There is no tool `delegate_to_agent`."),
         ] {
@@ -2153,8 +2152,8 @@ mod tests {
             assert_eq!(refused, json!({ "text": why, "is_error": true }));
         }
 
-        let stop = agent_tool("tok", "stop_agent", json!({ "name": "ui" }));
-        assert_eq!(said(serve(listener, stop).await)["status"], "stopped");
+        let stop = agent_tool("tok", "stop_agent", json!({ "session_id": ui }));
+        assert!(said(serve(listener, stop).await).contains("It had not begun, and is gone."));
     }
 
     /// Nobody calls without a token, before the conversation is there, or from
@@ -2179,7 +2178,7 @@ mod tests {
             ("new", "This session has no conversation yet."),
             ("sandboxed", "This agent has no such tool."),
         ] {
-            let stop = agent_tool(token, "stop_agent", json!({ "name": "ui" }));
+            let stop = agent_tool(token, "stop_agent", json!({ "session_id": ui }));
             let refused = serve(listener.clone(), stop).await;
             assert_eq!(refused, json!({ "text": why, "is_error": true }), "{token}");
         }
@@ -2209,12 +2208,13 @@ mod tests {
         let listener = parts.listener();
 
         let seen = serve(listener.clone(), agent_tool("last", "list_agents", json!({}))).await;
-        assert_eq!(said(seen)["agents"][0]["name"], "ui");
-        let nobody = json!({ "name": "nobody", "message": "x" });
+        assert!(said(seen).contains(&format!("  {ui} · ui · ")));
+        let nobody = json!({ "session_id": 999, "message": "x" });
         let told = serve(listener.clone(), agent_tool("last", "tell_agent", nobody)).await;
-        assert!(told["text"].as_str().unwrap().contains("`nobody`"), "{told}");
-        let brief = json!({ "name": "docs", "agent_type": "codex", "task": "write" });
-        for (tool, arguments) in [("start_agent", brief), ("stop_agent", json!({ "name": "ui" }))] {
+        assert!(told["text"].as_str().unwrap().contains("no session 999"), "{told}");
+        let brief = json!({ "title": "docs", "agent_type": "codex", "task": "write" });
+        let stop = json!({ "session_id": ui });
+        for (tool, arguments) in [("start_agent", brief), ("stop_agent", stop)] {
             let refused = serve(listener.clone(), agent_tool("last", tool, arguments)).await;
             let why = "This agent has no such tool.";
             assert_eq!(refused, json!({ "text": why, "is_error": true }), "{tool}");
@@ -2232,7 +2232,7 @@ mod tests {
     #[tokio::test]
     async fn a_message_is_picked_up_with_check_user_feedback() {
         let db = fresh_in_memory_db().await;
-        let (mut parts, ..) = a_parent_and_its_agent(&db).await;
+        let (mut parts, parent, ui) = a_parent_and_its_agent(&db).await;
         parts.collab = testing::picks_up(&db.conn, "parent-conn");
         turned_on(&parts.collab);
         let feedback = Arc::new(StubFeedback::default());
@@ -2240,7 +2240,7 @@ mod tests {
         parts.feedback = feedback.clone();
         let listener = parts.listener();
 
-        let tell = json!({ "name": "parent", "message": "The API is up." });
+        let tell = json!({ "session_id": parent, "message": "The API is up." });
         let telling = tokio::spawn(serve(listener.clone(), agent_tool("ui", "tell_agent", tell)));
         let check = || {
             BrokerMessage::Feedback(BrokerFeedbackRequest {
@@ -2257,7 +2257,8 @@ mod tests {
         assert_eq!(checked["count"], 1, "the user's notes alone are counted");
         assert_eq!(checked["feedback"][0]["text"], "use v2");
         let text = checked["agent_messages"]["text"].as_str().unwrap();
-        assert!(text.starts_with("<agent-message from=\"ui\""), "{text}");
+        let from = format!("<codeg-message session_id=\"{ui}\" title=\"ui\">");
+        assert!(text.starts_with(&from), "{text}");
         assert!(text.contains("The API is up."), "{text}");
         let again = serve(listener.clone(), check()).await;
         assert!(again.get("agent_messages").is_none(), "one call has it in hand");
@@ -2278,7 +2279,8 @@ mod tests {
         assert!(feedback.committed.lock().await.is_empty(), "a stranger confirms nothing");
         assert!(!telling.is_finished(), "nor that it arrived");
         assert!(serve(listener.clone(), commit("tok")).await.is_null());
-        assert_eq!(said(telling.await.unwrap())["status"], "delivered");
+        let told = said(telling.await.unwrap());
+        assert!(told.contains("\"message\":\"Delivered. "), "{told}");
         assert_eq!(feedback.committed.lock().await.len(), 1);
         let after = serve(listener, check()).await;
         assert!(after.get("agent_messages").is_none());

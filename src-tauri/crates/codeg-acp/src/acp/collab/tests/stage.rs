@@ -15,7 +15,7 @@ use tokio::sync::{oneshot, Semaphore};
 use crate::acp::collab::sessions::{
     LastStep, LeftRunning, Look, Outgoing, Running, SendError, Sessions, Settled, Takes,
 };
-use crate::acp::collab::tools::{Answer, Caller, Launch, Starts, START, STOP, TELL};
+use crate::acp::collab::tools::{Answer, Caller, Launch, Starts, LIST, START, STOP, TELL};
 use crate::acp::collab::{Collab, CollabConfig, EndedTurn, Me, Timing};
 use crate::acp::types::AcpEvent;
 use crate::db::entities::collab_message::{MessageKind, MessageState};
@@ -199,8 +199,9 @@ impl Stage {
 
     /// The user begins a turn with `id`.
     pub async fn user_begins(&self, id: i32) {
+        let stops = self.engine().stops_of(id).await;
         self.begin(id, Turn { delivery_id: None, own: false });
-        self.engine().user_wrote(id).await;
+        self.engine().user_wrote(id, stops).await;
     }
 
     /// The agent `id` begins one by itself.
@@ -426,6 +427,11 @@ impl Sessions for Stage {
         self.take_ended(id)
     }
 
+    async fn takes(&self, id: i32) -> Takes {
+        let inner = self.inner();
+        inner.agents.get(&id).map_or(Takes::Nothing, |agent| agent.takes)
+    }
+
     async fn reaches_others(&self, _: i32) -> bool {
         true
     }
@@ -483,6 +489,12 @@ impl Sessions for Stage {
         let inner = self.inner();
         let agent = inner.agents.get(&id).filter(|agent| agent.open)?;
         Some(connection(id, agent.opened))
+    }
+
+    async fn in_a_turn(&self) -> Vec<(i32, Option<chrono::DateTime<Utc>>)> {
+        let inner = self.inner();
+        let agents = inner.agents.iter().filter(|(_, agent)| agent.turn.is_some());
+        agents.map(|(id, _)| (*id, None)).collect()
     }
 
     async fn last_step(&self, id: i32) -> Option<LastStep> {
@@ -630,11 +642,18 @@ impl Rig {
         serde_json::from_str(&answer.text).expect("JSON")
     }
 
-    /// Have `from` start an agent: its conversation.
+    /// Have `from` start an agent called `name`: its conversation.
     pub async fn starts(&self, from: i32, name: &str) -> i32 {
-        let args = json!({ "name": name, "agent_type": "codex", "task": format!("do {name}") });
-        self.done(from, START, args).await;
-        self.named(name).await
+        let args = json!({ "title": name, "agent_type": "codex", "task": format!("do {name}") });
+        let said = self.done(from, START, args).await;
+        i32::try_from(said["session_id"].as_i64().unwrap()).unwrap()
+    }
+
+    /// The list, as `from` gets it.
+    pub async fn lists(&self, from: i32, args: Value) -> String {
+        let answer = self.call(from, LIST, args).await;
+        assert!(!answer.is_error, "{}", answer.text);
+        answer.text
     }
 
     /// [`Self::starts`], once it has its task.
@@ -654,19 +673,16 @@ impl Rig {
         id
     }
 
-    pub async fn tells(&self, from: i32, name: &str, message: &str) -> Value {
-        self.done(from, TELL, json!({ "name": name, "message": message })).await
+    /// What the one that did is told, besides the ids.
+    pub async fn tells(&self, from: i32, to: i32, message: &str) -> String {
+        let said = self.done(from, TELL, json!({ "session_id": to, "message": message })).await;
+        assert_eq!(said["session_id"], to);
+        said["message"].as_str().unwrap().to_owned()
     }
 
-    pub async fn stops(&self, from: i32, name: &str) -> Value {
-        self.done(from, STOP, json!({ "name": name })).await
-    }
-
-    pub async fn named(&self, name: &str) -> i32 {
-        let rows = svc::members(&self.db.conn, self.root).await.unwrap();
-        // The last one of that name: the others are gone.
-        let row = rows.iter().rev().find(|row| row.name.as_deref() == Some(name));
-        row.unwrap_or_else(|| panic!("no {name}")).conversation_id
+    pub async fn stops(&self, from: i32, id: i32) -> String {
+        let said = self.done(from, STOP, json!({ "session_id": id })).await;
+        said["message"].as_str().unwrap().to_owned()
     }
 
     /// How many messages got to `to`.

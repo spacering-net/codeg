@@ -2,7 +2,7 @@
  * Shared parsing + state-resolution helpers for `delegate_to_agent`
  * delegation cards.
  *
- * Of conversations from before agents started agents by name (`start_agent`):
+ * Of conversations from before agents started agents with `start_agent`:
  * nothing here runs any more, it is read back and shown. Shared so that every
  * surface that lists a delegation resolves the same agent type / task / status
  * / child from the same logic.

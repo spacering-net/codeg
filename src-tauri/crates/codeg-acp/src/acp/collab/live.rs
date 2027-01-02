@@ -32,6 +32,7 @@ use crate::acp::ext_launch::LaunchPurpose;
 use crate::acp::manager::{ConnectionBusy, ConnectionManager, LiveConnection};
 use crate::acp::prompt_admission;
 use crate::acp::prompt_receipt::{PromptReceipt, PromptReceiptSink, ReceiptVia};
+use crate::acp::session_state::SessionState;
 use crate::acp::turn_end_hold::{
     should_hold, wait_until_settled, HoldOutcome, HoldTiming,
 };
@@ -156,8 +157,8 @@ impl LiveSessions {
         let mut folder_id = there.folder_id;
         let mut dir = self.dir_of(folder_id).await?;
         if svc::wants_worktree(row) {
-            let name = row.name.clone().unwrap_or_default();
-            let made = worktree::make(Path::new(&dir), &name, id).await?;
+            let branch = row.worktree_branch.as_deref().unwrap_or_default();
+            let made = worktree::make(Path::new(&dir), branch).await?;
             let root = made.workspace.to_string_lossy().into_owned();
             let conn = &self.db.conn;
             let kept = async {
@@ -432,20 +433,24 @@ impl LiveSessions {
         if !hosted::turn_in_flight(&state) && !own && state.status != ConnectionStatus::Prompting {
             return None;
         }
-        let takes = if self.manager.steers(&state) {
-            Takes::Steer
-        } else if state.feedback_tool_available {
-            Takes::Pull
-        } else {
-            Takes::Nothing
-        };
         Some(Running {
             connection_id: live.id.clone(),
             turn: hosted::turns_completed(&state),
             delivery_id: state.collab_delivery.clone().filter(|_| !own),
             own,
-            takes,
+            takes: self.takes_in(&state),
         })
+    }
+
+    /// How a message gets into a turn of the session of `state`.
+    fn takes_in(&self, state: &SessionState) -> Takes {
+        if self.manager.steers(state) {
+            Takes::Steer
+        } else if state.feedback_tool_available {
+            Takes::Pull
+        } else {
+            Takes::Nothing
+        }
     }
 
     /// Have the agent do no more without asking than its parent now may: before
@@ -761,6 +766,18 @@ impl Sessions for LiveSessions {
         }
     }
 
+    async fn takes(&self, conversation_id: i32) -> Takes {
+        // An assistant hears of it with its next delivery (`personal_agent`).
+        let there = conversation_service::get_by_id(&self.db.conn, conversation_id).await;
+        if there.is_ok_and(|there| there.kind == conversation::ConversationKind::Personal) {
+            return Takes::Nothing;
+        }
+        match self.manager.connection_of(conversation_id).await {
+            Some(live) => self.takes_in(&*live.state.read().await),
+            None => Takes::Nothing,
+        }
+    }
+
     async fn reaches_others(&self, conversation_id: i32) -> bool {
         match self.manager.connection_of(conversation_id).await {
             Some(live) => live.state.read().await.agent_tools_available,
@@ -834,6 +851,21 @@ impl Sessions for LiveSessions {
 
     async fn connection_of(&self, conversation_id: i32) -> Option<String> {
         Some(self.manager.connection_of(conversation_id).await?.id)
+    }
+
+    async fn in_a_turn(&self) -> Vec<(i32, Option<DateTime<Utc>>)> {
+        let mut out = Vec::new();
+        for live in self.manager.with_conversations().await {
+            let Some(id) = live.conversation_id else {
+                continue;
+            };
+            if self.turn_of(&live).await.is_none() {
+                continue;
+            }
+            let state = live.state.read().await;
+            out.push((id, state.live_message.as_ref().map(|reply| reply.started_at)));
+        }
+        out
     }
 
     async fn last_step(&self, conversation_id: i32) -> Option<LastStep> {
@@ -961,7 +993,7 @@ mod tests {
     /// put into the copy made for it.
     #[tokio::test]
     async fn the_worktree_of_an_agent_that_never_began_goes_with_it() {
-        use crate::acp::collab::testing::start_under;
+        use crate::acp::collab::testing::start_in;
         use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
 
         let (_dir, top) = worktree::tests::repository().await;
@@ -972,8 +1004,9 @@ mod tests {
         let sessions =
             LiveSessions::new(ConnectionManager::new(), db, top.clone(), EventEmitter::Noop);
         for (name, touched) in [("ui", false), ("docs", true)] {
-            let id = start_under(&conn, root, name).await;
-            let made = worktree::make(&top, name, id).await.unwrap();
+            let id = start_in(&conn, root, name, Some(name)).await;
+            let own = svc::session(&conn, id).await.unwrap().unwrap();
+            let made = worktree::make(&top, &own.worktree_branch.unwrap()).await.unwrap();
             let path = made.workspace.to_string_lossy().into_owned();
             let own = folder_service::ensure_worktree_folder_closed(&conn, &path, folder)
                 .await

@@ -18,6 +18,8 @@ import {
   collabTreeFixture,
 } from "@/lib/collab-test-fixtures"
 import { rememberAgentOptions } from "@/lib/known-agent-options"
+import type { DbConversationSummary } from "@/lib/types"
+import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { ContentPartsRenderer } from "../../content-parts-renderer"
 import { resetDisclosureStore } from "../disclosure-store"
 
@@ -95,14 +97,19 @@ function call(
 
 const START = call(
   "start_agent",
-  { name: "tests", agent_type: "codex", task: "Fix the failing tests" },
-  { output: '{"name":"tests","status":"started","run_id":"r1"}' }
+  { title: "tests", agent_type: "codex", task: "Fix the failing tests" },
+  { output: '{"session_id":7,"message":"Starting. Its report will wake you."}' }
 )
-const TELL = call(
-  "tell_agent",
-  { name: "tests", message: "Also the docs" },
-  { output: '{"name":"tests","status":"accepted","message_id":2}' }
-)
+const tell = (session_id: number, message: string, answer: object) =>
+  call(
+    "tell_agent",
+    { session_id, message },
+    { output: JSON.stringify({ session_id, ...answer }) }
+  )
+const TELL = tell(7, "Also the docs", {
+  message_id: 2,
+  message: "On its way. When it is done, its report is sent to you.",
+})
 
 function run(over: Partial<CollabRun> = {}): CollabRun {
   return {
@@ -163,24 +170,30 @@ beforeEach(() => {
 })
 
 describe("start_agent", () => {
-  it("says who it is, what it was started for and how it stands", () => {
+  it("says what it was started for and how it stands", () => {
     given({ status: "running" })
     draw([START])
+    // Which agent it is, its logo says; all it was asked, its panel.
     expect(row()).toHaveTextContent("tests")
-    // Which agent it is, its logo says.
-    expect(row()).toHaveTextContent("Fix the failing tests")
+    expect(row()).not.toHaveTextContent("Fix the failing tests")
     expect(within(row()).getByText("running")).toBeInTheDocument()
     expect(row()).toHaveAttribute("data-status", "running")
+    fireEvent.click(row().querySelector(":scope > button")!)
+    expect(row()).toHaveTextContent("Fix the failing tests")
   })
 
-  it("has its name, its title, what was picked and its steps on the line", () => {
-    given({ status: "completed", options: "model=gpt-6.3-astra&effort=high" }, [
-      { ...DONE, steps: 12 },
-    ])
-    const input = { ...JSON.parse(START.input!), title: "Get them green" }
-    draw([{ ...START, input: JSON.stringify(input) }])
+  it("has its title now, what was picked and its steps on the line", () => {
+    given(
+      {
+        title: "Get them green",
+        status: "completed",
+        options: "model=gpt-6.3-astra&effort=high",
+      },
+      [{ ...DONE, steps: 12 }]
+    )
+    draw([START])
     expect(row()).toHaveTextContent(
-      "tests·Get them green·gpt-6.3-astra · high · 12 steps"
+      "Get them green·gpt-6.3-astra · high · 12 steps"
     )
   })
 
@@ -213,10 +226,11 @@ describe("start_agent", () => {
     expect(row()).toHaveTextContent("tests·ASTRA · HIGH")
   })
 
-  it("leaves out what it wasn't given", () => {
-    given({ status: "running" })
-    draw([START])
-    expect(row()).toHaveTextContent("testsFix the failing tests")
+  it("goes by its task without a title", () => {
+    given({ title: "", status: "running", task: "Fix **them**\n\nAll." })
+    const input = { agent_type: "codex", task: "Fix **them**\n\nAll." }
+    draw([{ ...START, input: JSON.stringify(input) }])
+    expect(row()).toHaveTextContent(/Fix them(?!.*All)/)
   })
 
   it("leads into its conversation, and stops it", () => {
@@ -283,12 +297,12 @@ describe("start_agent", () => {
     expect(screen.queryByRole("button", { name: "Stop tests" })).toBeNull()
   })
 
-  it("says why it was refused, and nothing of whoever has the name", () => {
+  it("says why it was refused, and nothing of one started for the same", () => {
     given({ status: "running" })
-    const why = "There is an agent `tests` already (running)."
+    const why = "There are 8 agents at work already."
     draw([{ ...START, output: null, state: "output-error", errorText: why }])
     expect(row()).toHaveAttribute("data-status", "failed")
-    expect(row()).toHaveTextContent("There is an agent tests already")
+    expect(row()).toHaveTextContent(why)
     expect(
       screen.queryByRole("button", { name: /Open conversation/ })
     ).toBeNull()
@@ -297,7 +311,7 @@ describe("start_agent", () => {
 
 describe("a start_agent that came to nothing without a word", () => {
   it.each(["failed" as const, "cancelled" as const])(
-    "stays %s, and has nothing of whoever has the name",
+    "stays %s, and has nothing of one started for the same",
     (itemStatus) => {
       given({ status: "running" })
       h.requests = [PERMISSION]
@@ -346,48 +360,107 @@ describe("tell_agent", () => {
 
   it("shows nothing of the parent's work on a word to it", () => {
     // Read in an agent's own conversation, whose parent is an agent too.
-    given(
-      { status: "running", parent_id: 9 },
-      [run()],
-      [message({ id: 9, from_id: 1, kind: "message" })]
+    h.tree = collabTreeFixture(
+      [
+        collabAgentFixture({ run_id: "r1", title: "Plan", parent_id: 9 }),
+        collabAgentFixture({ conversation_id: 1, parent_id: 7 }),
+      ],
+      { runs: [run()], messages: [message({ id: 9, kind: "message" })] }
     )
     h.requests = [PERMISSION]
-    const output = '{"name":"parent","status":"delivered","message_id":9}'
-    draw([call("tell_agent", { name: "parent", message: "Port?" }, { output })])
+    draw([tell(7, "Port?", { message_id: 9, message: "Delivered." })])
+    expect(row()).toHaveTextContent("ToldPlanPort?")
     expect(within(row()).getByText("delivered")).toBeInTheDocument()
     expect(screen.queryByTestId("prompts")).toBeNull()
     expect(within(row()).queryAllByRole("button")).toHaveLength(0)
   })
 
-  it("says only that a word to the parent arrived", () => {
-    const output = '{"name":"parent","status":"delivered","message_id":9}'
-    draw([call("tell_agent", { name: "parent", message: "Port?" }, { output })])
-    expect(row()).toHaveTextContent("Main conversation")
-    expect(within(row()).getByText("delivered")).toBeInTheDocument()
+  it.each([
+    ["Delivered. If it answers, its message will wake you.", "delivered", null],
+    [
+      "Queued: it waits for the user. Do not wait for it.",
+      "on its way",
+      "it waits for the user",
+    ],
+    [
+      "Not delivered: the user stopped it.",
+      "not delivered",
+      "the user stopped it",
+    ],
+    ["It is not known whether it arrived.", "may not have arrived", null],
+  ])(
+    "goes by the answer for a session of another tree: %s",
+    (said, word, why) => {
+      draw([tell(150, "It moved.", { message: said })])
+      expect(row()).toHaveTextContent("ToldConversation #150It moved.")
+      expect(within(row()).getByText(word)).toBeInTheDocument()
+      if (why) expect(within(row()).getByText(why)).toBeInTheDocument()
+      else expect(row()).not.toHaveTextContent(said.split(". ")[0])
+    }
+  )
+
+  it("calls such a session what the workspace does", () => {
+    useAppWorkspaceStore.setState({
+      conversations: [
+        { id: 150, title: "Home page", agent_type: "codex" },
+      ] as DbConversationSummary[],
+    })
+    draw([tell(150, "It moved.", { message: "Delivered." })])
+    expect(row()).toHaveTextContent("ToldHome pageIt moved.")
+    useAppWorkspaceStore.setState({ conversations: [] })
   })
 })
 
 describe("list_agents and stop_agent", () => {
-  it("counts the agents, and lists how each stood", () => {
-    const output = JSON.stringify({
-      agents: [
-        { name: "ui", status: "waiting_for_limit", status_for: "4m" },
-        { name: "docs", status: "completed", task: "Write them" },
-        { name: "qa", status: "completed", title: "Try it all" },
-      ],
-    })
-    draw([call("list_agents", {}, { output })])
-    expect(row()).toHaveTextContent("3 agents")
+  const list = (output: string) => call("list_agents", {}, { output })
+
+  it("counts the sessions, and lists each group as it stood", () => {
+    draw([
+      list(
+        [
+          "You are session 1, in /work.",
+          "",
+          "Agents you started:",
+          "  7 · Login API · codex · running for 23m, quiet for 18m",
+          "      last asked: The expiry too",
+          "",
+          "Other sessions at work:",
+          "  150 · Home page · claude_code · running for 5m",
+        ].join("\n")
+      ),
+    ])
+    expect(row()).toHaveTextContent("2 agents")
+    expect(row()).not.toHaveTextContent("Login API")
     fireEvent.click(row().querySelector(":scope > button")!)
-    expect(row()).toHaveTextContent("waiting for usage limit · 4m")
-    expect(row()).toHaveTextContent("Write them")
-    expect(row()).toHaveTextContent("Try it all")
+    expect(row()).toHaveTextContent(
+      "Started by this conversation7Login APICodexrunning for 23m, quiet for 18m" +
+        "last asked: The expiry too"
+    )
+    expect(row()).toHaveTextContent(
+      "Other conversations at work150Home pageClaude Coderunning for 5m"
+    )
   })
 
-  it("names the one it stopped", () => {
-    const output = '{"name":"ui","status":"idle"}'
-    draw([call("stop_agent", { name: "ui" }, { output })])
-    expect(row()).toHaveTextContent("Stopped ui")
+  it("shows the words of a list it can't read", () => {
+    draw([list("You are session 1.\nA later version's list")])
+    expect(row()).toHaveAttribute("data-status", "succeeded")
+    fireEvent.click(row().querySelector(":scope > button")!)
+    expect(row()).toHaveTextContent("A later version's list")
+  })
+
+  it("names the one it stopped, or that had nothing to stop", () => {
+    given({ title: "Login API" })
+    const stop = (message: string) =>
+      call(
+        "stop_agent",
+        { session_id: 7 },
+        { output: JSON.stringify({ session_id: 7, message }) }
+      )
+    const { unmount } = draw([stop("Stopped. It sends no report.")])
+    expect(row()).toHaveTextContent("Stopped Login API")
+    expect(row()).not.toHaveTextContent("was idle")
+    unmount()
+    draw([stop("It had already finished.")])
     expect(row()).toHaveTextContent("was idle")
   })
 

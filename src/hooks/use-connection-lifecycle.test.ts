@@ -85,7 +85,7 @@ describe("shouldDisconnectOnUnmount", () => {
     expect(
       shouldDisconnectOnUnmount({
         ...IDLE_OWNER,
-        agentsAtWork: [{ conversation_id: 7, name: "tests" }],
+        agentsAtWork: [{ conversation_id: 7, title: "tests" }],
       })
     ).toBe(false)
   })
@@ -109,7 +109,7 @@ describe("shouldDisconnectOnUnmount", () => {
         backgroundOutstanding: 5,
         asyncTasks: [asyncTask("running")],
         remoteControl: { session_url: null },
-        agentsAtWork: [{ conversation_id: 7, name: "tests" }],
+        agentsAtWork: [{ conversation_id: 7, title: "tests" }],
       })
     ).toBe(true)
   })

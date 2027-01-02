@@ -4414,8 +4414,7 @@
           "waiting_for_agents": "في انتظار وكلاء آخرين",
           "completed": "اكتمل",
           "failed": "فشل",
-          "stopped": "متوقف",
-          "idle": "خامل"
+          "stopped": "متوقف"
         },
         "message": {
           "delivered": "تم التسليم",
@@ -4427,15 +4426,21 @@
           "report": "تقرير من <agent>{name}</agent>",
           "message": "رسالة من <agent>{name}</agent>",
           "notice": "بخصوص <agent>{name}</agent>",
+          "self": "بخصوص هذه المحادثة",
           "answer": "إجابتك",
           "task": "المهمة المطلوبة"
         },
-        "parent": "المحادثة الرئيسية",
         "toldTo": "رسالة إلى",
         "stopped": "إيقاف {name}",
         "wasIdle": "كان خاملًا",
         "listed": "الاطلاع على الوكلاء",
         "agentCount": "{count, plural, one {وكيل واحد} two {وكيلان} few {# وكلاء} many {# وكيلًا} other {# وكيل}}",
+        "group": {
+          "parent": "بدأت هذه المحادثة",
+          "siblings": "بدأتها المحادثة نفسها",
+          "own": "بدأتها هذه المحادثة",
+          "others": "محادثات أخرى قيد العمل"
+        },
         "denied": "رُفض لأن أحدًا لم يوافق عليه في الوقت المناسب",
         "again": "ربما استلم هذا من قبل.",
         "userSpoke": "كتبتَ إليه أثناء عمله.",

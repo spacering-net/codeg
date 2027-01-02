@@ -638,19 +638,19 @@ describe("extractSubAgentSources", () => {
       ...toolCall(
         id,
         "mcp__codeg-mcp__start_agent",
-        JSON.stringify({ name: id, agent_type: "codex", task: "Test it" })
+        JSON.stringify({ title: id, agent_type: "codex", task: "Test it" })
       ),
       ...over,
     })
     const sources = extractSubAgentSources(
       [
         start("tests", {
-          output: '{"name":"tests","status":"started","run_id":"r1"}',
+          output: '{"session_id":7,"message":"Starting."}',
         }),
         start("docs", { state: "input-available" }),
-        start("taken", {
+        start("refused", {
           state: "output-error",
-          errorText: "There is an agent `taken` already (running).",
+          errorText: "There are 8 agents at work already.",
         }),
       ],
       42
@@ -659,9 +659,9 @@ describe("extractSubAgentSources", () => {
       {
         parentToolUseId: "tests",
         conversationId: 42,
-        started: { name: "tests", runId: "r1" },
+        started: { title: "tests", sessionId: 7 },
       },
-      { parentToolUseId: "docs", started: { name: "docs", runId: null } },
+      { parentToolUseId: "docs", started: { title: "docs", sessionId: null } },
     ])
   })
 

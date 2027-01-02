@@ -241,7 +241,7 @@ impl MidTurnPrompts {
         match receipt {
             Receipt::Submitted { note_id, steer_id } => {
                 if response.is_err() {
-                    record_steer_rejected(agent_type, &sid.0, &steer_id).await;
+                    record_steer_rejected(agent_type, &sid.0, &steer_id);
                 }
                 event = note_id.and_then(|id| submitted_settlement(id, &response));
                 if response.is_err() {
@@ -320,14 +320,17 @@ impl MidTurnPrompts {
         {
             if let Receipt::Submitted { note_id, steer_id } = receipt {
                 if response.is_err() {
-                    record_steer_rejected(agent_type, &sid.0, &steer_id).await;
+                    record_steer_rejected(agent_type, &sid.0, &steer_id);
                 }
                 if let Some(id) = note_id {
                     let still_sent = |s: &SessionState| {
-                        s.status != ConnectionStatus::Prompting
-                            && s.feedback
-                                .iter()
-                                .any(|f| f.id == id && f.status == FeedbackStatus::Sent)
+                        // A delivery is no note, and its sender waits to hear
+                        // of a refusal whatever turn it is.
+                        s.steer_refusals.contains_key(&id)
+                            || (s.status != ConnectionStatus::Prompting
+                                && s.feedback
+                                    .iter()
+                                    .any(|f| f.id == id && f.status == FeedbackStatus::Sent))
                     };
                     if let Some(event) = submitted_settlement(id.clone(), &response) {
                         // Only until the next turn opens (`StatusChanged(Prompting)`,
@@ -421,6 +424,32 @@ mod tests {
                 .is_ok_and(|r| r.stop_reason == StopReason::Cancelled),
             "without concurrent prompts the original answer stands"
         );
+    }
+
+    /// A refusal that comes after Stop, with the next turn open already, gets
+    /// to who waits for it.
+    #[tokio::test]
+    async fn the_sender_of_a_delivery_hears_of_a_refusal_after_stop() {
+        let agent = AgentType::Antigravity;
+        let mut state = SessionState::new("c1".into(), agent, None, "w".into(), None);
+        state.status = ConnectionStatus::Prompting;
+        let (refuse, refused) = oneshot::channel();
+        state.steer_refusals.insert("cd-1".into(), refuse);
+        let prompts = MidTurnPrompts::default();
+        let completion = Completion {
+            ordinal: 1,
+            receipt: Receipt::Submitted {
+                note_id: Some("cd-1".into()),
+                steer_id: "s1".into(),
+            },
+            response: Err(agent_client_protocol::Error::invalid_params().data("busy")),
+        };
+        prompts.responses.push(async { completion }.boxed());
+        let state = Arc::new(RwLock::new(state));
+        prompts
+            .drain_cancelled(state, EventEmitter::Noop, agent, SessionId::new("s"))
+            .await;
+        refused.await.expect("told");
     }
 
     #[test]

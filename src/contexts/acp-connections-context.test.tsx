@@ -906,7 +906,7 @@ describe("AcpConnectionsProvider preview-tab release (disconnectIfIdle)", () => 
       seq: 2,
       connection_id: "spawned-conn",
       type: "agents_at_work",
-      agents: [{ conversation_id: 9, name: "tests" }],
+      agents: [{ conversation_id: 9, title: "tests" }],
     })
 
     await act(async () => {
@@ -933,7 +933,7 @@ describe("AcpConnectionsProvider preview-tab release (disconnectIfIdle)", () => 
     h.denormalizeSnapshot.mockReturnValue({
       ...snapshotBase(),
       eventSeq: 5,
-      agentsAtWork: [{ conversation_id: 9, name: "tests" }],
+      agentsAtWork: [{ conversation_id: 9, title: "tests" }],
     })
     hydrateSnapshot(handlers, {
       event_seq: 5,
@@ -1459,7 +1459,7 @@ describe("AcpConnectionsProvider active key across a view's lifetime", () => {
         seq: 2,
         connection_id: "spawned-conn",
         type: "agents_at_work",
-        agents: [{ conversation_id: 9, name: "tests" }],
+        agents: [{ conversation_id: 9, title: "tests" }],
       })
 
       view.rerender(tree([]))
@@ -4807,7 +4807,7 @@ describe("desktop: an agent already parked when this window attaches", () => {
               ...snapshotBase(),
               connectionId: PARENT,
               eventSeq: 5,
-              agentsAtWork: [{ conversation_id: AGENT, name: "migrate" }],
+              agentsAtWork: [{ conversation_id: AGENT, title: "migrate" }],
             }
           : {
               ...snapshotBase(),

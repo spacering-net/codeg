@@ -231,9 +231,6 @@ export interface AgentMessageStep {
   type: "agent-message"
   key: string
   message: AgentMessage
-  /** The delivery it came with, and its place there. */
-  deliveryId: string | null
-  index: number
 }
 
 /** A command that moved its process to the background, as the task's row

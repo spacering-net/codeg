@@ -29,16 +29,15 @@ export type CollabRunState =
 
 export type CollabStoppedBy = "user" | "parent" | "settled"
 
-/** An agent another one started: a conversation of its own, with a name. */
+/** An agent another one started: a conversation of its own. */
 export interface CollabAgent {
   conversation_id: number
   parent_id: number
-  name: string
   agent_type: AgentType
   /** The owner's assistant it runs as (its `uid`). */
   bot_uid: string | null
-  /** What it is for in a few words, where that was given. */
-  title: string | null
+  /** Its conversation's title now; empty when it has none. */
+  title: string
   task: string
   /** What the user picked for it, as `model=…&effort=…`. */
   options: string | null
@@ -109,14 +108,14 @@ export interface CollabAtWork {
   asking: number[]
 }
 
-/** The one that started an agent, as that agent calls it. */
-export const COLLAB_PARENT = "parent"
-
 type Tree = CollabTree | null | undefined
 
-/** What two names that count as the same come to (`acp/collab/names.rs`). */
-export function collabNameKey(name: string): string {
-  return name.trim().normalize("NFKC").toLowerCase()
+/** A session's id, written as a number or as its digits. */
+export function sessionIdOf(value: unknown): number | null {
+  if (typeof value === "string") {
+    return /^\d+$/.test(value.trim()) ? Number(value) : null
+  }
+  return Number.isInteger(value) ? (value as number) : null
 }
 
 export function collabRun(
@@ -143,22 +142,6 @@ export function collabAgent(
   return (
     tree.agents.find((agent) => agent.conversation_id === conversationId) ??
     null
-  )
-}
-
-/** The agent called `name`. A name is free again once its agent is deleted, so
- *  the one that is there comes first, and the latest of those deleted next. */
-export function collabAgentNamed(
-  tree: Tree,
-  name: string | null | undefined
-): CollabAgent | null {
-  if (!tree || !name) return null
-  const key = collabNameKey(name)
-  const called = tree.agents.filter(
-    (agent) => collabNameKey(agent.name) === key
-  )
-  return (
-    called.find((agent) => !agent.deleted) ?? called[called.length - 1] ?? null
   )
 }
 

@@ -17,7 +17,7 @@
  * that kept only the count still resolves to "nothing to render".
  *
  * What other agents wrote comes in a part of its own,
- *   { "agent_messages": { "delivery_id": "cd-…", "text": "<agent-report …" } }
+ *   { "agent_messages": { "delivery_id": "cd-…", "text": "<codeg-report …" } }
  * or, in the text, behind a line that says so. It is not the user's.
  */
 
@@ -33,7 +33,7 @@ export interface FeedbackCheckOutcome {
   /** The received notes. Empty means the check found no new feedback. */
   entries: FeedbackEntry[]
   /** What other agents sent meanwhile, which comes with the same check. */
-  fromAgents?: { deliveryId: string | null; messages: AgentMessage[] }
+  fromAgents?: AgentMessage[]
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -84,12 +84,9 @@ function parseEntries(raw: unknown): FeedbackEntry[] {
 const FROM_AGENTS =
   /(?:^|\n\n)Messages from other agents, not from the user[^\n]*:\n\n(?=<)/
 
-function fromAgentsOf(
-  text: string,
-  deliveryId: string | null
-): FeedbackCheckOutcome["fromAgents"] {
+function fromAgentsOf(text: string): AgentMessage[] | undefined {
   const messages = parseAgentMessages(text)
-  return messages.length > 0 ? { deliveryId, messages } : undefined
+  return messages.length > 0 ? messages : undefined
 }
 
 const NUMBERED_LINE_RE = /^\s*\d+\.\s+(.+?)\s*$/gm
@@ -120,12 +117,7 @@ export function parseFeedbackCheckOutcome(
   if (env) {
     const agents = asRecord(env.agent_messages)
     const fromAgents =
-      typeof agents?.text === "string"
-        ? fromAgentsOf(
-            agents.text,
-            typeof agents.delivery_id === "string" ? agents.delivery_id : null
-          )
-        : undefined
+      typeof agents?.text === "string" ? fromAgentsOf(agents.text) : undefined
     if (Array.isArray(env.feedback)) {
       return { entries: parseEntries(env.feedback), fromAgents }
     }
@@ -142,11 +134,11 @@ export function parseFeedbackCheckOutcome(
   //   "No new feedback from the user. Continue with your current plan."
   //   "N message(s) arrived while you were working … \n1. <text>\n2. <text>\n"
   //   (older companions: "The user sent N message(s) … ")
-  //   "Messages from other agents, not from the user (…):\n\n<agent-report …"
+  //   "Messages from other agents, not from the user (…):\n\n<codeg-report …"
   const line = FROM_AGENTS.exec(text)
   const own = line ? text.slice(0, line.index) : text
   const fromAgents = line
-    ? fromAgentsOf(text.slice(line.index + line[0].length), null)
+    ? fromAgentsOf(text.slice(line.index + line[0].length))
     : undefined
   if (
     /the user sent\b|message\(s\) arrived while you were working/i.test(own)

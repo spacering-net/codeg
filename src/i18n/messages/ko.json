@@ -4414,8 +4414,7 @@
           "waiting_for_agents": "다른 에이전트 대기",
           "completed": "완료",
           "failed": "실패",
-          "stopped": "중지됨",
-          "idle": "대기 중"
+          "stopped": "중지됨"
         },
         "message": {
           "delivered": "전달됨",
@@ -4427,15 +4426,21 @@
           "report": "<agent>{name}</agent>의 보고",
           "message": "<agent>{name}</agent>의 메시지",
           "notice": "<agent>{name}</agent> 관련",
+          "self": "이 대화 관련",
           "answer": "내 답변",
           "task": "맡은 작업"
         },
-        "parent": "상위 대화",
         "toldTo": "보냄",
         "stopped": "{name} 중지",
         "wasIdle": "이미 대기 중",
         "listed": "하위 대화 확인",
         "agentCount": "대화 {count}개",
+        "group": {
+          "parent": "이 대화를 시작한 대화",
+          "siblings": "같은 대화에서 시작됨",
+          "own": "이 대화에서 시작됨",
+          "others": "작업 중인 다른 대화"
+        },
         "denied": "제때 승인되지 않아 거부됨",
         "again": "이전에 이미 받았을 수 있습니다.",
         "userSpoke": "작업하는 동안 내가 말을 걸었습니다.",

@@ -758,10 +758,12 @@ function describeUncached(part: AdaptedToolCallPart): ToolDescriptor {
     case "list-agents":
     case "stop-agent": {
       const call = agentToolCall(part)
+      const whom =
+        call?.title ?? (call?.sessionId != null ? `#${call.sessionId}` : null)
       return {
         ...base,
         status: call?.error && status === "succeeded" ? "failed" : status,
-        target: call?.name ? { text: call.name } : null,
+        target: whom ? { text: whom } : null,
       }
     }
     case "completion": {

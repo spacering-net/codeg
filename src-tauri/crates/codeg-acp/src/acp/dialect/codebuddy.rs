@@ -574,7 +574,7 @@ mod tests {
     #[test]
     fn deferred_unwraps_codebuddy_mcp_tool_name() {
         // CodeBuddy wraps MCP calls as `{toolName, params}` via DeferExecuteTool.
-        let input = r#"{"params":{"agent_type":"codex","name":"build","task":"build"},"toolName":"mcp__codeg-mcp__start_agent"}"#;
+        let input = r#"{"params":{"agent_type":"codex","title":"Build","task":"build"},"toolName":"mcp__codeg-mcp__start_agent"}"#;
         assert_eq!(
             deferred_tool_name(Some(input)).as_deref(),
             Some("mcp__codeg-mcp__start_agent")
@@ -603,7 +603,7 @@ mod tests {
     fn deferred_output_peels_codebuddy_content_wrapper() {
         // The answer of `start_agent` comes double-wrapped, as a `{text,type}`
         // content part whose inner `text` is the JSON its card reads.
-        let inner = r#"{"name":"ui","run_id":"666da381","status":"started"}"#;
+        let inner = r#"{"session_id":7,"message":"Starting."}"#;
         let wrapped = serde_json::json!({ "text": inner, "type": "text" }).to_string();
         assert_eq!(unwrap_deferred_output(&wrapped).as_deref(), Some(inner));
         assert_eq!(CodeBuddy.tool_text(wrapped), inner);
@@ -615,7 +615,7 @@ mod tests {
             // Plain (non-deferred) tool output passes through untouched.
             "build succeeded",
             // An answer already in the bare shape has no top-level `type`.
-            r#"{"name":"ui","run_id":"x","status":"started"}"#,
+            r#"{"session_id":7,"message":"Starting."}"#,
             // Wrong discriminator value.
             r#"{"type":"image","text":"x"}"#,
             // Missing inner `text`.
@@ -791,7 +791,7 @@ mod tests {
             Some("DeferExecuteTool"),
             "pending",
             Some(serde_json::json!({
-                "params": {"agent_type": "codex", "name": "x", "task": "x"},
+                "params": {"agent_type": "codex", "title": "x", "task": "x"},
                 "toolName": "mcp__codeg-mcp__start_agent",
             })),
             Some(serde_json::json!({"codebuddy.ai/toolName": "Agent"})),

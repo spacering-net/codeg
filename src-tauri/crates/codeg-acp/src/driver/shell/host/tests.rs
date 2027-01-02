@@ -1581,7 +1581,7 @@ async fn a_prompt_said_back_shows_without_what_codeg_added() {
 async fn a_message_between_agents_is_no_prompt_of_the_users() {
     let (h, _wire) = harness(every_capability());
     let sink = h.shell.event_sink(&h.emitter);
-    let report = "<agent-report from=\"ui\" status=\"completed\">\nDone.\n</agent-report>";
+    let report = "<codeg-report session_id=\"7\" title=\"ui\" status=\"completed\">\nDone.\n</codeg-report>";
     let frame = crate::acp::agent_mentions::render_operation_frame("cd-1").expect("a frame");
     let bare = frame.replace('\u{1e}', " ");
     let said = |text: &str, op_id: Option<&str>| ItemBody::UserMessage {

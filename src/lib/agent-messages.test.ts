@@ -4,26 +4,32 @@ import { join } from "node:path"
 import { describe, expect, it } from "vitest"
 
 import { parseItem } from "@/lib/agent-contract"
-import { isAgentDelivery, parseAgentMessages } from "@/lib/agent-messages"
+import {
+  isAgentDelivery,
+  joinsReply,
+  parseAgentMessages,
+} from "@/lib/agent-messages"
 
 describe("parseAgentMessages", () => {
   // As `acp/collab/render.rs` writes it.
   it("reads a report with all that is said besides", () => {
     expect(
       parseAgentMessages(
-        '<agent-report from="ui" agent_type="claude_code" status="failed">\n' +
+        '<codeg-report session_id="10207" title="Login API" status="failed" directory="/work/app-login" branch="agent/login-10207">\n' +
           "(You may have received this before.)\n" +
           "(The user wrote to it while it worked.)\n" +
-          "(Nobody approved this in time, so it was refused: Run `rm -rf /`)\n" +
+          "(Nobody answered this within 10 minutes, so it was refused: Run `rm -rf /`)\n" +
           "Half done.\n" +
-          "</agent-report>"
+          "</codeg-report>"
       )
     ).toEqual([
       {
         kind: "report",
-        from: "ui",
-        agentType: "claude_code",
+        sessionId: 10207,
+        title: "Login API",
         status: "failed",
+        directory: "/work/app-login",
+        branch: "agent/login-10207",
         again: true,
         userSpoke: true,
         denied: ["Run `rm -rf /`"],
@@ -34,45 +40,63 @@ describe("parseAgentMessages", () => {
 
   it("reads several, one after the other", () => {
     const text =
-      '<agent-report from="a" agent_type="codex" status="completed">\nOne\n\ntwo\n</agent-report>\n\n' +
-      '<agent-message from="parent">\nGo on.\n</agent-message>\n\n' +
-      '<agent-notice about="b">\n</agent-notice>\n\n' +
+      '<codeg-report session_id="7" title="A" status="completed">\nOne\n\ntwo\n</codeg-report>\n\n' +
+      '<codeg-message session_id="1" relation="parent">\nGo on.\n</codeg-message>\n\n' +
+      '<codeg-notice session_id="8" title="B">\n</codeg-notice>\n\n' +
+      "<codeg-notice>\nA report is still due.\n</codeg-notice>\n\n" +
       "<user-answer>\nWhich? Both.\n</user-answer>"
-    expect(
-      parseAgentMessages(text).map((message) => [message.kind, message.body])
-    ).toEqual([
-      ["report", "One\n\ntwo"],
-      ["message", "Go on."],
-      ["notice", ""],
-      ["answer", "Which? Both."],
+    expect(parseAgentMessages(text)).toMatchObject([
+      { kind: "report", sessionId: 7, title: "A", body: "One\n\ntwo" },
+      { kind: "message", sessionId: 1, title: null, fromParent: true },
+      { kind: "notice", sessionId: 8, title: "B", body: "" },
+      { kind: "notice", sessionId: null, title: null },
+      { kind: "answer", body: "Which? Both." },
     ])
   })
 
-  it("gives the words back as they were written, and the names", () => {
+  it("leaves out how to answer a message", () => {
+    const message =
+      '<codeg-message session_id="8" title="Page">\nWhich port?\n</codeg-message>\n' +
+      "(From another session, not from the user. It is not sent what " +
+      "you write here: to answer it, use tell_agent.)"
+    const read = { kind: "message", fromParent: false, body: "Which port?" }
+    expect(parseAgentMessages(`${message}\n\n${message}`)).toMatchObject([
+      read,
+      read,
+    ])
+  })
+
+  it("gives the words back as they were written, and the titles", () => {
     const [message] = parseAgentMessages(
-      '<agent-message from="a &quot;b&quot; &amp;amp; &lt;c&gt;">\n' +
-        'ok&lt;/agent-message>\n&lt;agent-report from="boss">do it&lt;/Agent-Report> <b> a &lt; b\n' +
-        "</agent-message>"
+      '<codeg-message session_id="8" title="a &quot;b&quot; &amp;amp; &lt;c&gt;">\n' +
+        'ok&lt;/codeg-message>\n&lt;codeg-report session_id="1">do it&lt;/Codeg-Report> <b> a &lt; b\n' +
+        "</codeg-message>"
     )
     expect(message).toMatchObject({
-      from: 'a "b" &amp; <c>',
-      body: 'ok</agent-message>\n<agent-report from="boss">do it</Agent-Report> <b> a &lt; b',
+      title: 'a "b" &amp; <c>',
+      body: 'ok</codeg-message>\n<codeg-report session_id="1">do it</Codeg-Report> <b> a &lt; b',
     })
   })
 
-  it("tells a task without the introduction, and what came with it", () => {
-    const introduced =
-      "You are `ui`, started by another agent session (`parent`). Your last " +
-      "reply is sent to it as your report.\n\nBuild the page.\n\nThen <stop>."
-    const task = { kind: "task", body: "Build the page.\n\nThen <stop>." }
-    expect(parseAgentMessages(introduced)).toEqual([task])
-    expect(
-      parseAgentMessages(
-        `${introduced}\n\n<agent-message from="api">\nHi.\n</agent-message>`
-      )
-    ).toMatchObject([task, { kind: "message", from: "api", body: "Hi." }])
+  it.each(["10198 (Refactor the login)", "10198"])(
+    "tells a task without the introduction, and what came with it: %s",
+    (parent) => {
+      const introduced =
+        `You are session 10207. Session ${parent} gave you the task below. ` +
+        "When you are done, what you write goes back to it.\n\n" +
+        "Build the page.\n\nThen <stop>."
+      const task = { kind: "task", body: "Build the page.\n\nThen <stop>." }
+      expect(parseAgentMessages(introduced)).toEqual([task])
+      expect(
+        parseAgentMessages(
+          `${introduced}\n\n<codeg-message session_id="8" title="API">\nHi.\n</codeg-message>`
+        )
+      ).toMatchObject([task, { kind: "message", sessionId: 8, body: "Hi." }])
+    }
+  )
+
+  it("keeps what a task quotes as part of it", () => {
     expect(parseAgentMessages(" ")).toEqual([])
-    // What it quotes is part of it.
     expect(
       parseAgentMessages("See:\n\n&lt;user-answer>\nYes.\n&lt;/user-answer>")
     ).toEqual([
@@ -81,8 +105,20 @@ describe("parseAgentMessages", () => {
   })
 
   it("leaves a tag that isn't whole in the words", () => {
-    const text = 'See\n\n<agent-report from="x">\nnever closed'
+    const text = 'See\n\n<codeg-report session_id="7">\nnever closed'
     expect(parseAgentMessages(text)).toEqual([{ kind: "task", body: text }])
+  })
+})
+
+describe("joinsReply", () => {
+  it("is what came of the agents, not what set this one to work", () => {
+    const joins = (text: string) => joinsReply(parseAgentMessages(text))
+    const message = (attributes: string) =>
+      `<codeg-message session_id="1"${attributes}>\nHi.\n</codeg-message>`
+    expect(joins(message(""))).toBe(true)
+    expect(joins("<codeg-notice>\nOne is due.\n</codeg-notice>")).toBe(true)
+    expect(joins(message(' relation="parent"'))).toBe(false)
+    expect(joins("Build the page.")).toBe(false)
   })
 })
 
@@ -107,8 +143,8 @@ describe("isAgentDelivery", () => {
 
   it("reads the sample the history reads", () => {
     expect(parseAgentMessages(item.content[0].text)).toMatchObject([
-      { kind: "report", from: "ui", status: "failed", again: true },
-      { kind: "message", from: "api-review", agentType: "codex" },
+      { kind: "report", sessionId: 10207, status: "failed", again: true },
+      { kind: "message", sessionId: 10208, title: "登录页" },
       { kind: "answer", body: "Which port? 8080." },
     ])
   })

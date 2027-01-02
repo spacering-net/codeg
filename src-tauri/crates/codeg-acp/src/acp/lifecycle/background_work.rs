@@ -683,7 +683,7 @@ mod tests {
                 .iter()
                 .map(|name| AgentAtWork {
                     conversation_id: 99,
-                    name: (*name).to_owned(),
+                    title: (*name).to_owned(),
                 })
                 .collect(),
             mail: false,

@@ -260,7 +260,7 @@
         "content": [
           {
             "type": "text",
-            "text": "<agent-report from=\"ui\" agent_type=\"codex\" status=\"completed\">\nThe page is built.\n</agent-report>"
+            "text": "<codeg-report session_id=\"7\" title=\"ui\" status=\"completed\">\nThe page is built.\n</codeg-report>"
           }
         ],
         "op_id": "cd-1"

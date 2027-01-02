@@ -325,7 +325,7 @@ fn running_work(state: &SessionState, agent_type: AgentType) -> Vec<String> {
         }
     }
     for agent in &state.agents_at_work {
-        push(&agent.name, &mut out);
+        push(&agent.label(), &mut out);
     }
     out.truncate(MAX_RUNNING_LISTED);
     out
@@ -805,7 +805,7 @@ mod tests {
                 .iter()
                 .map(|name| crate::acp::types::AgentAtWork {
                     conversation_id: 7,
-                    name: (*name).to_owned(),
+                    title: (*name).to_owned(),
                 })
                 .collect(),
             mail,
@@ -1018,7 +1018,7 @@ mod tests {
                 .into_iter()
                 .map(|name| crate::acp::types::AgentAtWork {
                     conversation_id: 7,
-                    name: name.to_owned(),
+                    title: name.to_owned(),
                 })
                 .collect();
             let left = AcpEvent::AgentsAtWork {

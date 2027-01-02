@@ -12,7 +12,7 @@ use codeg_protocol::acp::delegation::types::{
 use codeg_protocol::agent::PickReason;
 use serde_json::Value;
 
-use super::tools::{Caller, Launch, Starts};
+use super::tools::{copy_name, Caller, Launch, Starts};
 use super::{log, options, worktree, CollabConfig};
 use crate::acp::connection::session_host;
 use crate::acp::delegation::assistants::AssistantLookup;
@@ -148,7 +148,7 @@ impl Starts for LiveStarts {
             pick.fixed = pick.fixed.or(fixed);
         }
         let (folder_id, dir) = self.folder(caller, args).await?;
-        if args.get("isolation").and_then(Value::as_str) == Some("worktree") {
+        if copy_name(args)?.is_some() {
             if let Some(why) = worktree::refusal(Path::new(&dir)).await {
                 return Err(why);
             }

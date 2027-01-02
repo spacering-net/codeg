@@ -234,8 +234,9 @@ impl Hosted {
             (transcript.seq(), names, output_at)
         });
         for agent in &state.agents_at_work {
-            if running.len() < MAX_RUNNING_LISTED && !running.contains(&agent.name) {
-                running.push(agent.name.clone());
+            let label = agent.label();
+            if running.len() < MAX_RUNNING_LISTED && !running.contains(&label) {
+                running.push(label);
             }
         }
         TurnEndProbe {

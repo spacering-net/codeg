@@ -883,30 +883,29 @@ describe("MessageNavList", () => {
 
     it("names an agent it started, says how it stands, and opens it", () => {
       collab.tree = collabTreeFixture([
-        collabAgentFixture({ name: "tests", status: "completed" }),
+        collabAgentFixture({ title: "Green tests", status: "completed" }),
       ])
       const started = {
         parentToolUseId: "tu-s",
         conversationId: 1,
         started: {
           tool: "start_agent" as const,
-          name: "tests",
+          sessionId: 7,
           agentType: "codex" as const,
           title: "Get the tests green",
           task: "Fix the failing tests",
           message: null,
-          runId: null,
           messageId: null,
-          status: "started",
-          agents: null,
+          answer: "Starting.",
+          listed: null,
           failed: false,
           error: null,
         },
       }
       renderList({ entries: [{ ...entries[1], subAgents: [started] }] })
       const agent = screen.getByTestId("nav-sub-agent")
-      expect(agent).toHaveTextContent("tests")
-      expect(agent).toHaveTextContent("Get the tests green")
+      // By its title as it is now, with who it is under it.
+      expect(agent).toHaveTextContent(/Green tests.*Codex/)
       expect(within(agent).getByText("done")).toBeInTheDocument()
       fireEvent.click(agent)
       expect(opened).toEqual([{ kind: "collab", conversationId: 7 }])

@@ -2113,10 +2113,11 @@ pub(super) fn codeg_submit_auto_allow_option(req: &RequestPermissionRequest, giv
 /// (`history_search`), a usage sync (`usage_summary`), a session's
 /// transcript id brought up to date as opening it does (`get_session_info`).
 ///
-/// `list_agents`, `tell_agent` and `stop_agent` reach only agents that were
-/// started already: a word to them gives nobody a right they lack, and an agent nobody
-/// watches would otherwise wait for an approval to say anything at all.
-/// `start_agent` asks: what it starts may be allowed more than who starts it.
+/// `list_agents`, `tell_agent` and `stop_agent` start nobody: a word to a
+/// session gives it no right it lacks, whether to act on it is its own to
+/// judge, and an agent nobody watches would otherwise wait for an approval to
+/// say anything at all. `start_agent` asks: what it starts may be allowed more
+/// than who starts it.
 ///
 /// Not here: `pr_status` (it starts and stops watches, and reads the forge
 /// as the owner), `dispatch_wait` (it settles what a turn is handed), and the
