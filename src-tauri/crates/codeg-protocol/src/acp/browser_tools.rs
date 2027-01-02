@@ -25,6 +25,7 @@
 //!   group is not advertised in the first place.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -553,8 +554,14 @@ pub trait BrowserToolAccess: Send + Sync {
     /// Run the caller's own code on one shared page. Needs the tab shared at
     /// `control`, the `browser_eval` switch on, AND the person to approve this
     /// particular snippet — so this call blocks on a human and can take as
-    /// long as one takes to read it.
-    async fn eval(&self, tab_id: &str, request: EvalRequest) -> BrowserEvalOutcome;
+    /// long as one takes to read it, but answers within `max_wait`: a snippet
+    /// nobody approved by then isn't run.
+    async fn eval(
+        &self,
+        tab_id: &str,
+        request: EvalRequest,
+        max_wait: Option<Duration>,
+    ) -> BrowserEvalOutcome;
 
     /// Open a tab, point one somewhere else, or close one.
     ///
@@ -597,7 +604,12 @@ impl BrowserToolAccess for NoBrowserTabs {
         BrowserCaptureOutcome::refused(tab_id, ERROR_UNAVAILABLE, NO_BROWSER_NOTE)
     }
 
-    async fn eval(&self, tab_id: &str, _request: EvalRequest) -> BrowserEvalOutcome {
+    async fn eval(
+        &self,
+        tab_id: &str,
+        _request: EvalRequest,
+        _max_wait: Option<Duration>,
+    ) -> BrowserEvalOutcome {
         BrowserEvalOutcome::refused(tab_id, ERROR_UNAVAILABLE, NO_BROWSER_NOTE)
     }
 
@@ -948,7 +960,7 @@ mod tests {
             BrowserActOutcome::control_required("t9").note
         );
 
-        let unavailable = NoBrowserTabs.eval("t9", EvalRequest::default()).await;
+        let unavailable = NoBrowserTabs.eval("t9", EvalRequest::default(), None).await;
         assert_eq!(unavailable.error.as_deref(), Some(ERROR_UNAVAILABLE));
 
         let wire = serde_json::to_value(BrowserEvalOutcome::ran(

@@ -177,14 +177,15 @@ impl ModelLimitSources {
     /// `models-dev:v10:catalog:a59b3d5747195aa7d1f16d39a357d0c5e9cf85d9`).
     /// `<N>` moves with the cached shape: v2 through 2.2.x, v4 by 2.4.3, v5 in
     /// 2.4.6–2.5.0, v7 in 2.5.1, v9 in 2.6.0–2.6.6 (no release wrote v8), v10
-    /// in 2.6.7. Each version writes only its own key, and 2.6.x also deletes
-    /// the older keys when it starts (a 2.6.7 run leaves only v10), so the
-    /// newest key present is read: the catalog of the newest OpenCode that ran
-    /// here (an older one run since refreshes only its own, older key).
+    /// in 2.6.7, v11 in 2.7.0. Each version writes only its own key, and from
+    /// 2.6.0 also deletes the older keys when it starts (a 2.7.0 run leaves
+    /// only v11), so the newest key present is read: the catalog of the newest
+    /// OpenCode that ran here (an older one run since refreshes only its own,
+    /// older key).
     /// [`index_cached_catalog`] reads every shape.
     pub fn database_catalog_keys(&self) -> Vec<String> {
         const DEFAULT_SOURCE: &str = "https://models.opencode.ai";
-        const VERSIONS: [u32; 9] = [10, 9, 8, 7, 6, 5, 4, 3, 2];
+        const VERSIONS: [u32; 10] = [11, 10, 9, 8, 7, 6, 5, 4, 3, 2];
         if !self.database_catalog || self.catalog_file.is_some() {
             return Vec::new();
         }
@@ -944,7 +945,7 @@ mod tests {
             models_url: url.map(str::to_string),
             ..sources(root.path())
         };
-        let default_keys: Vec<String> = [10, 9, 8, 7, 6, 5, 4, 3, 2]
+        let default_keys: Vec<String> = [11, 10, 9, 8, 7, 6, 5, 4, 3, 2]
             .iter()
             .map(|version| format!("models-dev:v{version}:catalog"))
             .collect();
@@ -955,14 +956,14 @@ mod tests {
             with_url(Some("https://models.opencode.ai")).database_catalog_keys(),
             default_keys
         );
-        // The keys a real OpenCode 2.6.7, 2.6.6, 2.5.1 and 2.2.0 wrote for
-        // these mirrors.
+        // 2.7.0's key comes first; the others are the keys a real OpenCode
+        // 2.6.7, 2.6.6, 2.5.1 and 2.2.0 wrote for these mirrors.
         let keys = with_url(Some("http://127.0.0.1:18556")).database_catalog_keys();
         assert_eq!(
             keys.first().map(String::as_str),
-            Some("models-dev:v10:catalog:a59b3d5747195aa7d1f16d39a357d0c5e9cf85d9")
+            Some("models-dev:v11:catalog:a59b3d5747195aa7d1f16d39a357d0c5e9cf85d9")
         );
-        for older in ["v9", "v7"] {
+        for older in ["v10", "v9", "v7"] {
             assert!(keys.contains(&format!(
                 "models-dev:{older}:catalog:a59b3d5747195aa7d1f16d39a357d0c5e9cf85d9"
             )));

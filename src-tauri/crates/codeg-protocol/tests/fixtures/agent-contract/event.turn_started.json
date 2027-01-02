@@ -1,0 +1,8 @@
+{
+  "seq": 6,
+  "connection_id": "conn-1",
+  "type": "turn.started",
+  "turn_id": "turn-2",
+  "attempt": 1,
+  "origin": "agent"
+}

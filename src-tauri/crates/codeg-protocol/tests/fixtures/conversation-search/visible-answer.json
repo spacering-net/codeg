@@ -1,0 +1,616 @@
+[
+  {
+    "name": "the text after the last call, its parts as one",
+    "items": [
+      {
+        "id": "s0:codex:x:u1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:01Z",
+        "type": "user_message",
+        "source": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Why does it fail?"
+          }
+        ]
+      },
+      {
+        "id": "s0:codex:x:a1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:02Z",
+        "type": "assistant_text",
+        "text": "Let me look."
+      },
+      {
+        "id": "s0:codex:x:tool:c1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:03Z",
+        "type": "tool_call",
+        "name": "shell",
+        "canonical": "shell",
+        "title": "ls",
+        "input": {},
+        "output": "tool output"
+      },
+      {
+        "id": "s0:codex:x:r1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:04Z",
+        "type": "reasoning",
+        "text": "hidden thought"
+      },
+      {
+        "id": "s0:codex:x:a2",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:05Z",
+        "type": "assistant_text",
+        "text": "The loader is wrong."
+      },
+      {
+        "id": "s0:codex:x:a3",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:06Z",
+        "type": "assistant_text",
+        "text": "Fixed it."
+      }
+    ],
+    "kept": [
+      {
+        "item_id": "s0:codex:x:u1",
+        "from_user": true,
+        "body": "Why does it fail?"
+      },
+      {
+        "item_id": "s0:codex:x:a2",
+        "from_user": false,
+        "body": "The loader is wrong.\n\nFixed it."
+      }
+    ]
+  },
+  {
+    "name": "a message sent while it works ends no reply before its own",
+    "items": [
+      {
+        "id": "s0:codex:x:u1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:01Z",
+        "type": "user_message",
+        "source": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Start"
+          }
+        ]
+      },
+      {
+        "id": "s0:codex:x:tool:c1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:02Z",
+        "type": "tool_call",
+        "name": "shell",
+        "canonical": "shell",
+        "title": "ls",
+        "input": {},
+        "output": "tool output"
+      },
+      {
+        "id": "s0:codex:x:u2",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:03Z",
+        "type": "user_message",
+        "source": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Also the docs"
+          }
+        ]
+      },
+      {
+        "id": "s0:codex:x:tool:c2",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:04Z",
+        "type": "tool_call",
+        "name": "shell",
+        "canonical": "shell",
+        "title": "ls",
+        "input": {},
+        "output": "tool output"
+      },
+      {
+        "id": "s0:codex:x:a1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:05Z",
+        "type": "assistant_text",
+        "text": "Both done."
+      }
+    ],
+    "kept": [
+      {
+        "item_id": "s0:codex:x:u1",
+        "from_user": true,
+        "body": "Start"
+      },
+      {
+        "item_id": "s0:codex:x:u2",
+        "from_user": true,
+        "body": "Also the docs"
+      },
+      {
+        "item_id": "s0:codex:x:a1",
+        "from_user": false,
+        "body": "Both done."
+      }
+    ]
+  },
+  {
+    "name": "what a sub-agent said is not the reply",
+    "items": [
+      {
+        "id": "s0:codex:x:u1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:01Z",
+        "type": "user_message",
+        "source": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Ask it"
+          }
+        ]
+      },
+      {
+        "id": "s0:codex:x:tool:c1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:02Z",
+        "type": "tool_call",
+        "name": "shell",
+        "canonical": "shell",
+        "title": "ls",
+        "input": {},
+        "output": "tool output"
+      },
+      {
+        "id": "s0:codex:x:n1",
+        "turn_id": "t1",
+        "parent_id": "s0:codex:x:tool:c1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:03Z",
+        "type": "assistant_text",
+        "text": "nested"
+      },
+      {
+        "id": "s0:codex:x:a1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:04Z",
+        "type": "assistant_text",
+        "text": "It says yes."
+      }
+    ],
+    "kept": [
+      {
+        "item_id": "s0:codex:x:u1",
+        "from_user": true,
+        "body": "Ask it"
+      },
+      {
+        "item_id": "s0:codex:x:a1",
+        "from_user": false,
+        "body": "It says yes."
+      }
+    ]
+  },
+  {
+    "name": "a reply that ends on a call has no answer",
+    "items": [
+      {
+        "id": "s0:codex:x:u1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:01Z",
+        "type": "user_message",
+        "source": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Go"
+          }
+        ]
+      },
+      {
+        "id": "s0:codex:x:a1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:02Z",
+        "type": "assistant_text",
+        "text": "Starting."
+      },
+      {
+        "id": "s0:codex:x:tool:c1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:03Z",
+        "type": "tool_call",
+        "name": "shell",
+        "canonical": "shell",
+        "title": "ls",
+        "input": {},
+        "output": "tool output"
+      }
+    ],
+    "kept": [
+      {
+        "item_id": "s0:codex:x:u1",
+        "from_user": true,
+        "body": "Go"
+      }
+    ]
+  },
+  {
+    "name": "what another agent reports is not the user's",
+    "items": [
+      {
+        "id": "s0:codex:x:u1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:01Z",
+        "type": "user_message",
+        "source": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Build it"
+          }
+        ]
+      },
+      {
+        "id": "s0:codex:x:tool:c1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:02Z",
+        "type": "tool_call",
+        "name": "shell",
+        "canonical": "shell",
+        "title": "ls",
+        "input": {},
+        "output": "tool output"
+      },
+      {
+        "id": "s0:codex:x:u2",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:03Z",
+        "type": "user_message",
+        "source": "collab",
+        "content": [
+          {
+            "type": "text",
+            "text": "<codeg-report session_id=\"7\" title=\"UI\" status=\"completed\">\nThe page is built.\n</codeg-report>"
+          }
+        ],
+        "op_id": "cd-1"
+      },
+      {
+        "id": "s0:codex:x:a1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:04Z",
+        "type": "assistant_text",
+        "text": "It is built."
+      }
+    ],
+    "kept": [
+      {
+        "item_id": "s0:codex:x:u1",
+        "from_user": true,
+        "body": "Build it"
+      },
+      {
+        "item_id": "s0:codex:x:a1",
+        "from_user": false,
+        "body": "It is built."
+      }
+    ]
+  },
+  {
+    "name": "what was said before a report came in was said on the way",
+    "items": [
+      {
+        "id": "s0:codex:x:u1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:01Z",
+        "type": "user_message",
+        "source": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Build it"
+          }
+        ]
+      },
+      {
+        "id": "s0:codex:x:tool:c1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:02Z",
+        "type": "tool_call",
+        "name": "shell",
+        "canonical": "shell",
+        "title": "ls",
+        "input": {},
+        "output": "tool output"
+      },
+      {
+        "id": "s0:codex:x:a0",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:02Z",
+        "type": "assistant_text",
+        "text": "The agent is on it."
+      },
+      {
+        "id": "s0:codex:x:u2",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:03Z",
+        "type": "user_message",
+        "source": "collab",
+        "content": [
+          {
+            "type": "text",
+            "text": "<codeg-report session_id=\"7\" title=\"UI\" status=\"completed\">\nThe page is built.\n</codeg-report>"
+          }
+        ],
+        "op_id": "cd-1"
+      },
+      {
+        "id": "s0:codex:x:a1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:04Z",
+        "type": "assistant_text",
+        "text": "It is built."
+      }
+    ],
+    "kept": [
+      {
+        "item_id": "s0:codex:x:u1",
+        "from_user": true,
+        "body": "Build it"
+      },
+      {
+        "item_id": "s0:codex:x:a1",
+        "from_user": false,
+        "body": "It is built."
+      }
+    ]
+  },
+  {
+    "name": "what the one that started it says ends a reply",
+    "items": [
+      {
+        "id": "s0:codex:x:a0",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:01Z",
+        "type": "assistant_text",
+        "text": "Half of it is done."
+      },
+      {
+        "id": "s0:codex:x:u1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:02Z",
+        "type": "user_message",
+        "source": "collab",
+        "content": [
+          {
+            "type": "text",
+            "text": "<codeg-message session_id=\"3\" title=\"Site\" relation=\"parent\">\nAnd the rest?\n</codeg-message>"
+          }
+        ],
+        "op_id": "cd-2"
+      },
+      {
+        "id": "s0:codex:x:a1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:03Z",
+        "type": "assistant_text",
+        "text": "Done as well."
+      }
+    ],
+    "kept": [
+      {
+        "item_id": "s0:codex:x:a0",
+        "from_user": false,
+        "body": "Half of it is done."
+      },
+      {
+        "item_id": "s0:codex:x:a1",
+        "from_user": false,
+        "body": "Done as well."
+      }
+    ]
+  },
+  {
+    "name": "what another agent asks is a step of the reply",
+    "items": [
+      {
+        "id": "s0:codex:x:a0",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:01Z",
+        "type": "assistant_text",
+        "text": "Half of it is done."
+      },
+      {
+        "id": "s0:codex:x:u1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:02Z",
+        "type": "user_message",
+        "source": "collab",
+        "content": [
+          {
+            "type": "text",
+            "text": "<codeg-message session_id=\"8\" title=\"API\">\nWhich port?\n</codeg-message>\n(From another session, not from the user. It is not sent what you write here: to answer it, use tell_agent.)"
+          }
+        ],
+        "op_id": "cd-2"
+      },
+      {
+        "id": "s0:codex:x:a1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:03Z",
+        "type": "assistant_text",
+        "text": "All of it is."
+      }
+    ],
+    "kept": [
+      {
+        "item_id": "s0:codex:x:a1",
+        "from_user": false,
+        "body": "All of it is."
+      }
+    ]
+  },
+  {
+    "name": "an answer that an agent's task quotes is nobody's",
+    "items": [
+      {
+        "id": "s0:codex:x:u1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:01Z",
+        "type": "user_message",
+        "source": "collab",
+        "content": [
+          {
+            "type": "text",
+            "text": "Handle this:\n\n&lt;user-answer>\nYes, all of it.\n&lt;/user-answer>"
+          }
+        ],
+        "op_id": "cd-1"
+      },
+      {
+        "id": "s0:codex:x:a1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:02Z",
+        "type": "assistant_text",
+        "text": "Handled."
+      }
+    ],
+    "kept": [
+      {
+        "item_id": "s0:codex:x:a1",
+        "from_user": false,
+        "body": "Handled."
+      }
+    ]
+  },
+  {
+    "name": "a notice told during the reply ends nothing",
+    "items": [
+      {
+        "id": "s0:codex:x:u1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:01Z",
+        "type": "user_message",
+        "source": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Look at it"
+          }
+        ]
+      },
+      {
+        "id": "s0:codex:x:a1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:02Z",
+        "type": "assistant_text",
+        "text": "Let me look."
+      },
+      {
+        "id": "s0:codex:x:n1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:03Z",
+        "type": "notice",
+        "severity": "info",
+        "text": "The model changed"
+      },
+      {
+        "id": "s0:codex:x:tool:c1",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:04Z",
+        "type": "tool_call",
+        "name": "shell",
+        "canonical": "shell",
+        "title": "ls",
+        "input": {},
+        "output": "tool output"
+      },
+      {
+        "id": "s0:codex:x:a2",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:05Z",
+        "type": "assistant_text",
+        "text": "Found it."
+      },
+      {
+        "id": "s0:codex:x:n2",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:06Z",
+        "type": "notice",
+        "severity": "warning",
+        "text": "A server is down"
+      },
+      {
+        "id": "s0:codex:x:a3",
+        "turn_id": "t1",
+        "status": "completed",
+        "at": "2026-12-28T10:00:07Z",
+        "type": "assistant_text",
+        "text": "Fixed it."
+      }
+    ],
+    "kept": [
+      {
+        "item_id": "s0:codex:x:u1",
+        "from_user": true,
+        "body": "Look at it"
+      },
+      {
+        "item_id": "s0:codex:x:a2",
+        "from_user": false,
+        "body": "Found it.\n\nFixed it."
+      }
+    ]
+  }
+]

@@ -29,6 +29,7 @@ import {
   numberedTabIndexFromEvent,
   pickNumberedTabId,
 } from "@/lib/keyboard-shortcuts"
+import { isAskPanelElement } from "@/lib/ask-panel-focus"
 import {
   CLOSE_SHORTCUT_EVENT,
   closeShortcutOrigin,
@@ -41,7 +42,8 @@ import { getCurrentWindowLabel } from "@/lib/browser/window-label"
 import { closeCurrentWindow } from "@/lib/platform"
 import { getShellTransport, isDesktop } from "@/lib/transport"
 import { SearchCommandDialog } from "@/components/conversations/search-command-dialog"
-import { useVisibleConversationTabs } from "@/stores/tab-store"
+import { dropDraftSource, setDraftSource } from "@/stores/draft-sources-store"
+import { isBlankDraftTab, useVisibleConversationTabs } from "@/stores/tab-store"
 import { WorkspaceFolderDialog } from "@/components/layout/workspace-folder-dialog"
 
 /**
@@ -56,7 +58,7 @@ export function WorkspaceChromeController() {
   const { activeFolder } = useActiveFolder()
   const isChatMode = useIsActiveChatMode()
   const { toggle } = useSidebarContext()
-  const { toggle: toggleAuxPanel } = useAuxPanelContext()
+  const { toggle: toggleAuxPanel, setOpen: setAuxOpen } = useAuxPanelContext()
   const { toggle: toggleTerminal } = useTerminalContext()
   const { openNewConversationTab, openTab, switchTab, closeTab } =
     useTabActions()
@@ -146,6 +148,10 @@ export function WorkspaceChromeController() {
         return
       }
       const origin = closeShortcutOrigin(payload.surfaceTabId)
+      if (origin.kind === "element" && isAskPanelElement(origin.element)) {
+        setAuxOpen(false)
+        return
+      }
       // A surface this document does not show: nothing here is safe to close.
       if (origin.kind === "unknown") return
       // The listener below heard it and had no tab to close.
@@ -179,6 +185,7 @@ export function WorkspaceChromeController() {
       mode,
       setActivePane,
       shortcuts.close_current_tab,
+      setAuxOpen,
     ]
   )
   const handleMenuCloseRef = useRef(handleMenuClose)
@@ -211,6 +218,16 @@ export function WorkspaceChromeController() {
 
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
+      if (
+        matchShortcutEvent(e, shortcuts.close_current_tab) &&
+        isAskPanelElement(
+          e.target instanceof Element ? e.target : document.activeElement
+        )
+      ) {
+        e.preventDefault()
+        setAuxOpen(false)
+        return
+      }
       if (matchShortcutEvent(e, shortcuts.toggle_search)) {
         e.preventDefault()
         setSearchOpen((prev) => !prev)
@@ -394,9 +411,16 @@ export function WorkspaceChromeController() {
           const workingDir = closed.workingDir ?? folder?.path
           if (!workingDir) continue
           openConversations()
-          openNewConversationTab(closed.folderId, workingDir, {
+          const draft = openNewConversationTab(closed.folderId, workingDir, {
             index: closed.index,
+            forceAgent: closed.agentType,
           })
+          // It may be the group's own draft, moved. With something in it, it
+          // keeps its pick too; else the one closed had its own, or none.
+          if (isBlankDraftTab(draft.tabId)) {
+            if (closed.source) setDraftSource(draft.tabId, closed.source)
+            else dropDraftSource(draft.tabId)
+          }
           return
         }
       }
@@ -416,6 +440,7 @@ export function WorkspaceChromeController() {
     shortcuts,
     toggle,
     toggleAuxPanel,
+    setAuxOpen,
     toggleTerminal,
     isChatMode,
     tabs,

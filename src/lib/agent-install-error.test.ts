@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest"
 
-import { getInstallErrorHintKey } from "./agent-install-error"
+import {
+  getInstallErrorHintKey,
+  isInstallCancelled,
+} from "./agent-install-error"
 
 describe("getInstallErrorHintKey", () => {
   it("maps the real Volta 'could not remove directory' error to the file-lock key", () => {
@@ -23,6 +26,15 @@ describe("getInstallErrorHintKey", () => {
     expect(getInstallErrorHintKey(msg)).toBe("errors.windowsFileLocked")
   })
 
+  it("tells an install that changed nothing", () => {
+    // As `prepare_npx_agent` answers it.
+    const message =
+      "ACP protocol error: Kimi Code 2.12.0 was installed, but Codeg starts " +
+      "/Users/me/.kimi-code/bin/kimi (version 0.29.2), which it finds first. " +
+      "Remove or rename that one to use 2.12.0."
+    expect(getInstallErrorHintKey(message)).toBe("errors.otherCopyStarted")
+  })
+
   it.each([
     // A generic Volta error must NOT misfire as the file-lock hint.
     "VOLTA ERROR: something went wrong",
@@ -38,5 +50,15 @@ describe("getInstallErrorHintKey", () => {
     "",
   ])("returns undefined for non-lock errors: %s", (msg) => {
     expect(getInstallErrorHintKey(msg)).toBeUndefined()
+  })
+})
+
+describe("isInstallCancelled", () => {
+  it("tells a stopped install from a failed one", () => {
+    // As `acp_prepare_npx_agent` answers it.
+    expect(
+      isInstallCancelled("ACP protocol error: the install was cancelled")
+    ).toBe(true)
+    expect(isInstallCancelled("the download failed: timed out")).toBe(false)
   })
 })

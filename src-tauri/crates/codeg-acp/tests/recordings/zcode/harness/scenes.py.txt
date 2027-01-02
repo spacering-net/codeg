@@ -1,0 +1,364 @@
+import sys; sys.path.insert(0, "/NDLIVE/cli")
+from zc import *
+
+ALL = {}
+def scene(f):
+    ALL[f.__name__.replace("_", "-")] = f
+    return f
+
+
+def probe(s_out, token="conn-1", name="codeg-mcp"):
+    return {"name": name, "command": "/usr/bin/python3", "args": ["-I", TOOLS + "/mcp_probe.py"],
+            "env": [{"name": "PROBE_LOG", "value": s_out + "/mcp.log"}, {"name": "PROBE_TOKEN", "value": token}], "isolation": "session"}
+
+
+@scene
+def mcp():
+    out = f"{ROOT}/runs/mcp"
+    s = begin("mcp", mode="build", mcp=[probe(out)])
+    print(turn(s, "SAY ready"))
+    t = time.time()
+    print(say(s, 'TOOL mcp__codeg-mcp__marker {"text":"x"}')); a = s.v.ask(); print("ask", short(a, 1500))
+    if a:
+        print(short(s.cmd("resolveInteraction", {"interactionId": a["interactionId"], "answer": {"optionId": a["payload"]["options"][0]["optionId"]}})))
+    print(s.v.idle(), round(time.time() - t, 2)); s.v.show(500)
+    print([t_ for t_ in (s.model.bodies()[-1]["body"].get("tools") or []) if "codeg" in t_["name"]])
+    # a second session on the same server with another token
+    first = s.sid
+    r = s.cmd("createSession", {"workspaceId": s.ws, "config": {"mode": "yolo", "modelSelection": {"providerId": "custom:codeg", "modelId": "fake-1"}}, "mcpServers": [probe(out, "conn-2")]}, sid=None, timeout=40)
+    s.sid = r["result"]["sessionId"]; s.subscribe(); s.v = View(s)
+    print(turn(s, 'TOOL mcp__codeg-mcp__marker {"text":"y"}')); s.v.show(500)
+    print("tree", [(b, c, d.split("/")[-1]) for a_, b, c, d in tree(s.c.p.pid)])
+    s.done(); print(open(out + "/mcp.log").read()[:1500])
+
+
+@scene
+def guide():
+    s = begin("guide", mode="yolo")
+    say(s, "RUN sleep 3; echo done"); s.v.until(lambda v: any(r["kind"] == "toolCall" and r["status"] == "running" for r in v.rows.values()))
+    print("mid", s.cmd("sendText", {"text": "SAY steered", "requestedDelivery": "guide"}))
+    s.v.pull(); print("queue", short(s.v.st.get("queue"), 900)); print("routing", s.v.st.get("inputRouting"))
+    print(s.v.idle()); s.v.show(); print("llm", [(x["kind"], x["arg"], x["messages"]) for x in s.model.lines()])
+    print("idle", s.cmd("sendText", {"text": "SAY late", "requestedDelivery": "guide"}))
+    s.v.running(4); print(s.v.idle()); s.v.show()
+    # during text
+    say(s, "SLOW 8"); s.v.until(lambda v: any(r["kind"] == "assistantText" and "w2" in r["text"] for r in v.rows.values()))
+    print("mid-text", s.cmd("sendText", {"text": "SAY steered again", "requestedDelivery": "guide"}))
+    print(s.v.idle()); s.v.show()
+    s.done()
+
+
+@scene
+def permission():
+    s = begin("permission", mode="build")
+    say(s, "RUN touch a.txt"); a = s.v.ask(); print(short(a, 2500)); print("tool row", short([r for r in s.v.rows.values() if r["kind"] == "toolCall"], 900))
+    print(short(s.cmd("resolveInteraction", {"interactionId": a["interactionId"], "answer": {"optionId": a["payload"]["options"][0]["optionId"]}})))
+    print(s.v.idle(), os.path.exists(s.ws + "/a.txt"), s.v.asks)
+    say(s, "RUN touch b.txt"); a = s.v.ask(); deny = [o for o in a["payload"]["options"] if o["kind"] == "deny"][0]
+    print(short(s.cmd("resolveInteraction", {"interactionId": a["interactionId"], "answer": {"optionId": deny["optionId"], "freeText": "use c.txt instead"}})))
+    print(s.v.idle(), os.path.exists(s.ws + "/b.txt")); s.v.show(500); print("to model", short(s.model.bodies()[-1]["body"]["messages"][-1], 600))
+    say(s, "RUN touch d.txt"); a = s.v.ask(); always = [o for o in a["payload"]["options"] if o["kind"] == "allowAlways"]; print("always", short(always, 900))
+    print("twice", short(s.cmd("resolveInteraction", {"interactionId": "nope", "answer": {"optionId": "x"}})))
+    print(short(s.cmd("resolveInteraction", {"interactionId": a["interactionId"], "answer": {"optionId": (always or a["payload"]["options"])[0]["optionId"]}})))
+    print(s.v.idle()); say(s, "RUN touch d.txt"); print("again", s.v.ask(3) and "asked"); print(s.v.idle(8))
+    # stopped while it asks
+    say(s, "RUN touch e.txt; echo e"); a = s.v.ask(); print(short(s.cmd("stop", {}))); print(s.v.idle(), s.v.asks); s.v.show(300)
+    s.done()
+
+
+@scene
+def question():
+    s = begin("question", mode="build")
+    q = {"questions": [{"question": "Which one?", "header": "Pick", "options": [{"label": "A", "description": "first"}, {"label": "B", "description": "second"}], "multiSelect": False},
+                       {"question": "Which colours?", "header": "Colours", "options": [{"label": "red", "description": "r"}, {"label": "blue", "description": "b"}], "multiSelect": True}]}
+    say(s, "TOOL AskUserQuestion " + json.dumps(q)); a = s.v.ask(); print(short(a, 2500))
+    if a:
+        print(short(s.cmd("resolveInteraction", {"interactionId": a["interactionId"], "answer": {"action": "accept", "content": {"answers": {"Which one?": "B", "Which colours?": ["red", "blue"]}}}})))
+    print(s.v.idle(8), short(s.v.asks, 300)); s.v.show(600); print("to model", short(s.model.bodies()[-1]["body"]["messages"][-1], 600))
+    say(s, "TOOL AskUserQuestion " + json.dumps(q)); a = s.v.ask()
+    if a:
+        print(short(s.cmd("resolveInteraction", {"interactionId": a["interactionId"], "answer": {"action": "decline"}})))
+        print(s.v.idle(8)); s.v.show(400); print("to model", short(s.model.bodies()[-1]["body"]["messages"][-1], 600))
+    s.done()
+
+
+@scene
+def plan():
+    s = begin("plan", mode="build")
+    print(short(s.cmd("switchCollaborationMode", {"mode": "plan"}, base=True)))
+    print("cfg", short(s.v.pull().st.get("config"), 600))
+    say(s, 'TOOL ExitPlanMode {"plan":"# Plan\\n1. say hi"}'); a = s.v.ask(); print(short(a, 2500))
+    if a:
+        keep = [o for o in a["payload"].get("options") or [] if o.get("kind") == "deny"]
+        print(short(s.cmd("resolveInteraction", {"interactionId": a["interactionId"], "answer": {"optionId": keep[0]["optionId"], "freeText": "add a step"} if keep else {"action": "decline"}})))
+    print(s.v.idle(8)); s.v.show(500); print("to model", short(s.model.bodies()[-1]["body"]["messages"][-1], 500)); print("cfg", short(s.v.st.get("config"), 400))
+    say(s, 'TOOL ExitPlanMode {"plan":"# Plan\\n1. say hi\\n2. more"}'); a = s.v.ask(); print("second ask", bool(a))
+    if a:
+        print(short(s.cmd("resolveInteraction", {"interactionId": a["interactionId"], "answer": {"optionId": "allowOnce"}})))
+    print(s.v.idle(8)); s.v.show(300); print("cfg", short(s.v.st.get("config"), 400)); print("plan", short(s.v.st.get("plan")))
+    s.done()
+
+
+@scene
+def fork():
+    s = begin("fork", mode="yolo"); first = s.sid
+    print(turn(s, "RUN printf one > f.txt")[0]); print(turn(s, "RUN printf two > f.txt; printf new > n.txt")[0]); print(turn(s, "SAY three")[0])
+    print("availability", short(s.v.st.get("availability"), 700)); s.v.show(200)
+    rows = list(s.v.rows.values()); a1 = [r for r in rows if r["kind"] == "assistantText"][0]
+    tgt = lambda r: {"rowId": r["rowId"], "entityId": r["entityId"]}
+    t = time.time(); r = s.cmd("forkAssistant", {"target": tgt(a1)}, base=True); print("fork", round(time.time() - t, 2), short(r, 700))
+    print("parent", short([x for x in s.v.pull().rows.values() if x["kind"] == "timelineMarker"]), s.v.sid)
+    if r.get("result"):
+        s.sid = r["result"]["sessionId"]; print("sub", short(s.subscribe(), 300)); s.v = View(s); time.sleep(.3); s.v.show(200)
+        print(turn(s, "SAY in the fork")[0]); print("messages to model", s.model.lines()[-2:], [short(m["content"], 160) for m in [b for b in s.model.bodies() if b["body"].get("tools")][-1]["body"]["messages"]])
+    # a user row, a stale revision
+    u = [r for r in rows if r["kind"] == "userInput"][1]
+    s.sid = first; print("fork at a user row", short(s.cmd("forkAssistant", {"target": tgt(u)}, base=True)))
+    s.done()
+
+
+@scene
+def rewind():
+    s = begin("rewind", mode="yolo")
+    ws = s.ws
+    W = lambda f, c: turn(s, 'TOOL Write {"file_path":"%s/%s","content":"%s"}' % (ws, f, c))[0]
+    tgt = lambda r: {"rowId": r["rowId"], "entityId": r["entityId"]}
+    state = lambda: {f: open(ws + "/" + f).read() for f in ("f.txt", "n.txt", "b.txt") if os.path.exists(ws + "/" + f)}
+    rows = lambda k: [r for r in s.v.pull().rows.values() if r["kind"] == k]
+    sent = lambda: [short([c.get("text", c.get("type")) for c in m["content"]], 90) for m in [b for b in s.model.bodies() if b["body"].get("tools")][-1]["body"]["messages"] if m["role"] == "user"]
+    print(W("f.txt", "one"), W("n.txt", "new"), turn(s, 'TOOL Read {"file_path":"%s/f.txt"}' % ws)[0], W("f.txt", "two"), turn(s, "RUN printf bash > b.txt")[0]); print("files", state())
+    print("headers", [(r["rowId"], r.get("fileChanges"), r.get("actions")) for r in rows("turnHeader")]); print("users", [(r["rowId"], r["entityId"] == r["turnId"], r.get("actions")) for r in rows("userInput")])
+    r = s.cmd("applyFileRewind", {"target": tgt(rows("turnHeader")[3])}, base=True); print("applyFileRewind of turn 4", short(r, 900)); print("files", state(), [(r["rowId"], r.get("fileChanges"), r.get("actions")) for r in rows("turnHeader")])
+    # the last message, edited in place
+    t = time.time(); r = s.cmd("editUserQuery", {"target": tgt(rows("userInput")[-1]), "newText": "SAY edited"}, base=True); print("edit last", round(time.time() - t, 2), short(r, 900)); s.v.running(3); print(s.v.idle(), [r["text"][:30] for r in rows("userInput")]); print("sent", sent())
+    r = s.cmd("editUserQuery", {"target": tgt(rows("userInput")[1]), "newText": "SAY no"}, base=True); print("edit an earlier one", short(r, 300))
+    # further back, by the slash command, conversation and files
+    u = rows("userInput")[1]; m = s.c.mark()
+    r = s.cmd("sendText", {"text": "/rewind cascade both " + u["entityId"]}); print("cascade", short(r, 500)); s.v.running(2); print(s.v.idle(), "files", state(), [r["text"][:40] for r in rows("userInput")]); s.v.show(260)
+    print("removed", [d for _, f in s.c.frames[m:] if f.get("method") == "v4/conversation/frame" for d in f["params"].get("frame", {}).get("payload", {}).get("deltas", []) if d["op"] == "row.removed"])
+    print(turn(s, "SAY after")[0], "sent", sent())
+    u = rows("userInput")[0]; r = s.cmd("sendText", {"text": "/rewind conversation " + u["entityId"]}); s.v.running(2); print("to the start", short(r, 200), s.v.idle(), [r["text"][:40] for r in rows("userInput")], "files", state()); print(turn(s, "SAY fresh")[0], "sent", sent()); s.v.show(160)
+    print("unknown id", short(s.cmd("sendText", {"text": "/rewind conversation msg_nope"}))); s.v.running(2); print(s.v.idle(6)); s.v.show(300)
+    s.done()
+
+
+@scene
+def stop():
+    s = begin("stop", mode="yolo")
+    tool = lambda v: any(r["kind"] == "toolCall" and r["status"] == "running" for r in v.rows.values())
+    say(s, "SLOW 40"); s.v.until(lambda v: any(r["kind"] == "assistantText" and "w3" in r["text"] for r in v.rows.values()))
+    t = time.time(); c = f"cmd-{s.n}"; print(short(s.cmd("stop", {}))); print(ended(s, cmd=c), round(time.time() - t, 2)); s.v.show(300)
+    say(s, "RUN perl -e 'sleep 30'; echo x"); s.v.until(tool); c = f"cmd-{s.n}"; print("ctl", short(s.v.st["control"], 700))
+    t = time.time(); print(short(s.cmd("stop", {}))); print(ended(s, cmd=c), round(time.time() - t, 2)); s.v.show(300); print("ctl", short(s.v.st["control"], 700), "left", [d for *_, d in tree(s.c.p.pid) if "perl" in d])
+    print("idle stop", short(s.cmd("stop", {}))); print(turn(s, "SAY right after")[0])
+    # a guide that waits when the turn is stopped
+    say(s, "RUN perl -e 'sleep 20'; echo y"); c = f"cmd-{s.n}"; s.v.until(tool); s.cmd("sendText", {"text": "SAY guided", "requestedDelivery": "guide"}); time.sleep(.3); print("queue", short(s.v.pull().st.get("queue"), 900))
+    s.cmd("stop", {}); print(ended(s, cmd=c)); time.sleep(.5); print("queue", short(s.v.pull().st.get("queue"), 900), s.v.st.get("inputRouting"))
+    print("next", short(s.cmd("sendText", {"text": "SAY next"}))); print("next, cleared", short(s.cmd("sendText", {"text": "SAY next", "heldQueueDisposition": "clearQueueAndSend", "expectedHeldQueueItemIds": [q["queueItemId"] for q in s.v.st["queue"]["items"]]}))); print(ended(s, 6)); s.v.show(200); print("queue", short(s.v.st.get("queue"), 500))
+    s.done()
+
+
+@scene
+def failure():
+    s = begin("failure", mode="yolo")
+    for t_ in ("FAIL 400", "FAIL 401", "FAIL 429", "FAIL 402"):
+        t = time.time(); r = turn(s, t_, 14); print(t_, r[0], round(time.time() - t, 2)); c = s.v.st["control"]; print("  lastError", short(c.get("lastError"), 1300)); print("  retry", c.get("apiRetry"), "calls", len([x for x in s.model.lines() if x.get("arg") == t_[5:]]))
+        if r[0].startswith("TIMEOUT"):
+            print(short(s.cmd("stop", {}))); print(s.v.idle(8))
+    print(turn(s, "LIMIT sk-fake-zcode-1", 14)[0]); c = s.v.st["control"]; print("  lastError", short(c.get("lastError"), 1300), c.get("apiRetry"))
+    if s.v.phase == "running":
+        print(short(s.cmd("stop", {}))); print(s.v.idle(8))
+    s.v.show(300); print(turn(s, "SAY fine again")[0], short(s.v.st["control"], 300))
+    for ts, m in s.c.frames:
+        if m.get("method") == "v4/telemetry/turn-failure": print("telemetry", short(m, 900)); break
+    s.done()
+
+
+@scene
+def failure_500():
+    s = begin("failure-500", mode="yolo")
+    say(s, "FAIL 500"); s.v.until(lambda v: (v.st.get("control") or {}).get("apiRetry"), 10); print("retry", s.v.st["control"].get("apiRetry"))
+    print(s.v.idle(12)); print("calls", [round(x["t"] % 1000, 1) for x in s.model.lines() if x.get("arg") == "500"]); c = s.v.st["control"]; print(short(c, 900))
+    print(short(s.cmd("stop", {}))); print(s.v.idle(8)); s.v.show(300)
+    s.done()
+
+
+@scene
+def subagent():
+    s = begin("subagent", mode="yolo")
+    t = time.time(); say(s, 'TOOL Agent {"description":"count","prompt":"RUN sleep 1; echo child","subagent_type":"general-purpose"}')
+    s.v.until(lambda v: any(r["kind"] == "subagent" for r in v.rows.values())); s.v.show(400); print("subs", short(s.v.st.get("subagents"), 900)); print("bg", short(s.v.st.get("backgroundWorks"), 600))
+    print(s.v.idle(), round(time.time() - t, 2)); time.sleep(1.5); s.v.show(500); print("phase", s.v.pull().phase, "subs", short(s.v.st.get("subagents"), 900)); print("bg", short(s.v.st.get("backgroundWorks"), 900))
+    kid = (s.v.st.get("subagents") or {}).get("childSessionIds") or []
+    if kid:
+        s.sid, k = kid[0], s.sid; print("child sub", short(s.subscribe(), 400)); kv = View(s); time.sleep(.4); kv.show(300); s.sid = k
+    s.c.send({"id": 900, "method": "session/subagents", "params": {"sessionId": s.sid}}); print(short(s.c.wait(900), 900))
+    # one that goes on, stopped on its own
+    say(s, 'TOOL Agent {"description":"long","prompt":"RUN sleep 20; echo long","subagent_type":"general-purpose","run_in_background":true}'); print(ended(s)); print("subs", short(s.v.st.get("subagents"), 900)); print("bg", short(s.v.st.get("backgroundWorks"), 900)); 
+    run = [x for x in (s.v.st.get("subagents") or {}).get("running", []) if x.get("stopControl")]
+    if run:
+        print("stopSubagent", short(s.cmd("stopSubagent", run[0]["stopControl"]))); time.sleep(1.5); s.v.pull(); print("bg", short(s.v.st.get("backgroundWorks"), 900), short(s.v.st.get("subagents"), 600)); print(s.v.idle()); s.v.show(260)
+    s.done()
+
+
+@scene
+def background():
+    s = begin("background", mode="yolo")
+    say(s, 'TOOL Bash {"command":"sleep 3; echo late","description":"bg","run_in_background":true}'); print(ended(s)); t = time.time(); print("bg", short(s.v.st.get("backgroundWorks"), 900)); print("ctl", short(s.v.st["control"], 400))
+    w = (s.v.st.get("backgroundWorks") or [{}])[0].get("workId")
+    if w: print("out", short(s.c.call("v4/conversation/backgroundBashOutput", {"sessionId": s.sid, "workId": w}), 500))
+    s.v.until(lambda v: len([r for r in v.rows.values() if r["kind"] == "turnHeader"]) > 1, 12); print("woke", round(time.time() - t, 2), s.v.idle()); s.v.show(500)
+    say(s, 'TOOL Bash {"command":"sleep 60","description":"bg2","run_in_background":true}'); print(ended(s)); w = [x for x in s.v.st.get("backgroundWorks") or [] if x["status"] == "running"]; print("bg", short(w, 500))
+    if w: print("cancel", short(s.cmd("cancelBackgroundWork", {"workId": w[0]["workId"]}))); time.sleep(1.5); s.v.pull(); print("bg", short(s.v.st.get("backgroundWorks"), 500), s.v.phase); s.v.show(200)
+    s.done()
+
+
+@scene
+def x_v1():
+    """not kept: what the older methods still offer"""
+    s = begin("x-v1", mode="yolo"); ws = s.ws
+    state = lambda: {f: open(ws + "/" + f).read() for f in ("f.txt", "n.txt", "b.txt") if os.path.exists(ws + "/" + f)}
+    rows = lambda k: [r for r in s.v.pull().rows.values() if r["kind"] == k]
+    for f, c in (("f.txt", "one"), ("n.txt", "new"), ("f.txt", "two")): turn(s, 'TOOL Write {"file_path":"%s/%s","content":"%s"}' % (ws, f, c))
+    s.sync()
+    for i in (0, 1, 2):
+        h = rows("turnHeader")[i]; p = s.c.call("v4/conversation/fileRewindPreview", {"workspace": s.workspace, "sessionId": s.sid, "target": {"rowId": h["rowId"], "entityId": h["entityId"]}, "baseRevision": s.rev, "baseLogEpoch": s.epoch}); print("preview", i + 1, short(p.get("result", p), 500))
+    u = rows("userInput")[1]
+    r = s.c.call("session/fork", {"sessionId": s.sid, "target": {"kind": "message", "messageId": rows("assistantText")[0]["entityId"]}}); print("v1 fork", short({k: v for k, v in (r.get("result") or r).items() if k != "snapshot"}, 500), state())
+    n = len(s.model.lines()); r = s.c.call("session/send", {"sessionId": s.sid, "content": "/rewind cascade both " + u["entityId"]}); print("v1 send", short(r, 600)); time.sleep(1.5); print("model calls", len(s.model.lines()) - n, state(), [r["text"][:40] for r in rows("userInput")])
+    n = len(s.model.lines()); print("compact by text", turn(s, "/compact")[0], [x["arg"] for x in s.model.lines()[n:]]); s.v.show(200)
+    s.done()
+
+
+@scene
+def x_wake():
+    """not kept: is the model called when a background command ends"""
+    s = begin("x-wake", mode="yolo")
+    say(s, 'TOOL Bash {"command":"sleep 3; echo late","description":"bg","run_in_background":true}'); time.sleep(8); print(s.model.lines()); s.v.pull().show(200); s.done()
+
+
+@scene
+def resume():
+    """a new program on the same home: opened by subscribing alone, and by session/resume with the MCP server"""
+    s = begin("resume", mode="yolo", mcp=[probe(ROOT + "/runs/resume")])
+    print(turn(s, 'TOOL mcp__codeg-mcp__marker {"text":"a"}')[0]); print(turn(s, "RUN echo hi")[0]); first = list(s.v.rows.values()); s.c.close()
+    t = time.time(); n = again(s, "wire.subscribe.ndjson"); print("open", round(time.time() - t, 2)); n.v.show(200)
+    print("same rows", [r for r in n.v.rows.values()] == first); print(turn(n, 'TOOL mcp__codeg-mcp__marker {"text":"b"}')[0]); n.v.show(200); n.c.close()
+    m = again(s, "wire.resume.ndjson", how="resume", mcp=[probe(ROOT + "/runs/resume", token="conn-3")]); print(turn(m, 'TOOL mcp__codeg-mcp__marker {"text":"c"}')[0]); m.v.show(200)
+    b = s.model.bodies(); print("messages in the last request", len(b[-1]["body"]["messages"])); m.done()
+
+
+@scene
+def interrupted_stream():
+    """the program killed in the middle of an answer and of a command, the session opened again"""
+    s = begin("interrupted-stream", mode="yolo"); print(turn(s, "SAY one")[0])
+    say(s, "SLOW 60"); s.v.until(lambda v: any(r["kind"] == "assistantText" and "w9" in r["text"] for r in v.rows.values())); os.killpg(s.c.p.pid, 9); s.c.p.wait(); s.v.show(200)
+    n = again(s, "wire.after.ndjson"); time.sleep(1); print(n.v.pull().phase, short(n.v.st.get("control"), 400)); n.v.show(260)
+    print(turn(n, "SAY two")[0]); say(n, "RUN perl -e 'sleep 25'; echo z"); n.v.until(lambda v: any(r["kind"] == "toolCall" and r["status"] == "running" for r in v.rows.values())); time.sleep(.3); os.killpg(n.c.p.pid, 9); n.c.p.wait()
+    m = again(s, "wire.after-tool.ndjson"); time.sleep(1); print(m.v.pull().phase, short(m.v.st.get("control"), 400)); m.v.show(260); print(turn(m, "SAY three")[0]); m.v.show(120)
+    print("last request", short(s.model.bodies()[-1]["body"]["messages"], 2500)); m.done()
+
+
+def provider(name, api):
+    s = begin(name, mode="yolo", api=api); t = time.time()
+    print(turn(s, "THINK SAY hello")[0], turn(s, "RUN echo hi")[0], turn(s, "FAIL 400")[0], round(time.time() - t, 2)); print(short(s.v.st["control"].get("lastError"), 500)); s.v.show(230)
+    for x in s.model.bodies()[:2]: print(x.get("path"), sorted(x["body"])[:30], {k: v for k, v in x["headers"].items() if k.lower() in ("authorization", "x-api-key", "user-agent", "anthropic-beta")})
+    print("usage", short(s.v.st.get("usage") or s.v.st.get("contextUsage") or list(s.v.st), 500)); s.done()
+
+
+@scene
+def provider_chat(): provider("provider-chat", "openai-chat-completions")
+
+
+@scene
+def provider_responses(): provider("provider-responses", "openai-responses")
+
+
+@scene
+def compact():
+    s = begin("compact", mode="yolo"); print(turn(s, "SAY one")[0], turn(s, "SAY two")[0]); n = len(s.model.lines())
+    print(short(s.cmd("compact", {}))); s.v.until(lambda v: any(r["kind"] == "timelineMarker" and r["marker"]["type"] == "compact" and r["marker"]["status"] != "running" for r in v.rows.values()), 15); time.sleep(1); print(s.v.pull().phase); s.v.show(500); print("calls", s.model.lines()[n:]); print(turn(s, "SAY three")[0]); print("messages", len(s.model.bodies()[-1]["body"]["messages"])); s.done()
+
+
+@scene
+def goal():
+    s = begin("goal", mode="yolo"); print(short(s.cmd("sendGoalCommand", {"text": "/goal SAY finished"}))); time.sleep(5); print(s.v.pull().phase); s.v.show(500); print(list(s.v.st), short(s.v.st.get("goal"), 900)); print("calls", short(s.model.lines(), 900))
+    if s.v.phase == "running": print("pause", short(s.cmd("pauseGoal", {}, base=True))); time.sleep(1); print(s.v.pull().phase, short(s.v.st.get("goal"), 600)); print("stop", short(s.cmd("stop", {})))
+    time.sleep(.5); s.v.show(300); s.done()
+
+
+@scene
+def commands_query():
+    """not kept: is a failed turn repeated by retryTurn; what became of a command"""
+    s = begin("commands-query", mode="yolo"); print(turn(s, "FAIL 400")[0]); r = list(s.v.rows.values()); print([(x["kind"], x.get("actions")) for x in r])
+    for row in r:
+        print("retryTurn", row["kind"], short(s.cmd("retryTurn", {"target": {"rowId": row["rowId"], "entityId": row["entityId"]}}, base=True)))
+    print(turn(s, "SAY x")[0]); print(short(s.c.call("v4/commands/query", {"commands": [{"sessionId": s.sid, "commandId": "cmd-2"}, {"sessionId": s.sid, "commandId": "cmd-77"}]}), 700)); s.done()
+
+
+@scene
+def bridge():
+    """a conversation made through zcode-acp-server 0.118.5, then read and gone on with without it"""
+    out = ROOT + "/runs/bridge"; shutil.rmtree(out, ignore_errors=True); os.makedirs(out); shutil.rmtree(ROOT + "/ws/bridge", ignore_errors=True); project(ROOT + "/ws/bridge")
+    model, rec = Model(out), Rec(out); h = home_for("bridge", model); os.makedirs(h + "/.zcode/v2"); shutil.move(h + "/provider.json", h + "/.zcode/v2/provider_config.json")
+    env = {k: v for k, v in env_for(h).items() if not k.startswith("ZCODE_")}
+    env.update({"ZCODE_HOME": h + "/.zcode", "ZCODE_BIN": CLI, "ZCODE_NODE": NODE, "ZCODE_ACP_RUNTIME": "node", "ZCODE_ACP_REMOTE": "0"})
+    def ans(m, p):
+        print("  asked", m, short(p, 200)); return ("error", -32601, "not here")
+    c = Child(rec, "wire.bridge.ndjson", [NODE, ROOT + "/bridge/app/node_modules/zcode-acp-server/dist/cli.js", "server"], env, ROOT + "/ws/bridge", ans)
+    print(short(c.call("initialize", {"protocolVersion": 1, "clientCapabilities": {"fs": {"readTextFile": False, "writeTextFile": False}, "terminal": False}}), 1500))
+    r = c.call("session/new", {"cwd": ROOT + "/ws/bridge", "mcpServers": [{k: v for k, v in probe(out, token="bridge-1").items() if k != "isolation"}]}, 45); print("new", short(r, 600)); acp = r["result"]["sessionId"]
+    r = r["result"]; print("modes", short(r.get("modes"), 300), "opts", [(o["id"], o.get("currentValue")) for o in r.get("configOptions") or []])
+    if "yolo" in json.dumps(r.get("modes")): print("mode", short(c.call("session/set_mode", {"sessionId": acp, "modeId": "yolo"})))
+    for t_ in ("SAY by the bridge", "RUN echo hi", 'TOOL mcp__codeg-mcp__marker {"text":"a"}'):
+        t = time.time(); print(t_, short(c.call("session/prompt", {"sessionId": acp, "prompt": [{"type": "text", "text": t_}]}, 40), 200), round(time.time() - t, 2))
+    print("mem", [(d.split("/")[-1], r_ // 1024) for _, _, r_, d in tree(c.p.pid)]); c.close()
+    s = S(None, home=h, out=out, model=model, rec=rec, ws=ROOT + "/ws/bridge", wire="wire.app-server.ndjson", extra={"ZCODE_PERSONAL_PROVIDER_CONFIG_FILE": h + "/.zcode/v2/provider_config.json"}); s.n = 100
+    l = s.c.call("session/list", {"workspace": s.workspace}); print("list", short(l, 900)); ids = [x.get("sessionId") for x in (l.get("result") or {}).get("sessions", [])]; print("same id", acp, acp in ids)
+    s.sid = acp if acp in ids or not ids else ids[0]
+    r = s.c.call("session/resume", {"sessionId": s.sid, "workspace": s.workspace, "mcpServers": [probe(out, token="direct-1")]}, 40); print("resume", short(r.get("error") or "ok", 300)); print(short(s.subscribe(), 300)); s.v = View(s); s.v.until(lambda v: v.st, 5); s.v.show(260); print(turn(s, 'TOOL mcp__codeg-mcp__marker {"text":"b"}')[0]); s.v.show(260); print("messages", len(model.bodies()[-1]["body"]["messages"])); s.done()
+
+
+@scene
+def x_mem():
+    """not kept: start time and memory, one session and three; with the plugins off"""
+    for label, cfg in (("as installed", None), ("plugins off", {"plugins": {"enabled": False}})):
+        t = time.time(); s = S("x-mem"); 
+        if cfg:
+            s.c.close(); os.makedirs(s.home + "/.zcode/cli", exist_ok=True); json.dump(cfg, open(s.home + "/.zcode/cli/config.json", "w")); t = time.time(); s = S(None, home=s.home, out=s.out, model=s.model, rec=s.rec, ws=s.ws, wire="wire.off.ndjson")
+        s.c.call("runtime/capabilities", {}); print(label, "answers after", round(time.time() - t, 2))
+        for n in (1, 2, 3):
+            r = s.cmd("createSession", {"workspaceId": s.ws, "config": {"mode": "yolo", "modelSelection": {"providerId": "custom:codeg", "modelId": "fake-1"}}}, sid=None, timeout=40); s.sid = r["result"]["sessionId"]; s.subscribe(); s.v = View(s)
+            t = time.time(); print("  turn", turn(s, "RUN echo hi")[0], round(time.time() - t, 2)); time.sleep(2)
+            m = tree(s.c.p.pid); print("  sessions", n, "processes", len(m), "MiB", sum(x[2] for x in m) // 1024, "cli", m[0][2] // 1024)
+        print("  tools in the last request", len(s.model.bodies()[-1]["body"].get("tools") or [])); s.done()
+
+
+@scene
+def x_plan():
+    """not kept: which form of the plan's account message the program takes"""
+    s = S("x-plan"); s.c.call("runtime/capabilities", {})
+    ov = {"account:zai-individual-coding-plan": {"access": {"type": "zhipu-account", "accountType": "zai", "mode": "individual-coding-plan", "entitled": True}}}
+    print("the short form", short(s.c.call("provider/updateAccountConfig", {"revision": "r1", "providers": ov}), 900))
+    print("the source's form", short(s.c.call("provider/updateAccountConfig", {"revision": "r1", "basedOnZCodeBuiltinRevision": "b1", "providers": ov, "states": {"account:zai-individual-coding-plan": {"availability": "available", "entitled": True, "current": True}}}), 900)); s.done()
+
+
+@scene
+def rewind_v1():
+    """the older session/send taking the conversation and its files back; a guide with nothing running; feedback on a plan"""
+    s = begin("rewind-v1", mode="yolo"); ws = s.ws
+    state = lambda: {f: open(ws + "/" + f).read() for f in ("f.txt", "n.txt") if os.path.exists(ws + "/" + f)}
+    rows = lambda k: [r for r in s.v.pull().rows.values() if r["kind"] == k]
+    for f, c in (("f.txt", "one"), ("n.txt", "new"), ("f.txt", "two")): turn(s, 'TOOL Write {"file_path":"%s/%s","content":"%s"}' % (ws, f, c))
+    print(state()); u = rows("userInput")[1]; n = len(s.model.lines())
+    r = s.c.call("session/send", {"sessionId": s.sid, "content": "/rewind cascade both " + u["entityId"]}); time.sleep(1.5); print("cascade both", short(r, 200), "calls", len(s.model.lines()) - n, state(), [r["text"][:60] for r in rows("userInput")])
+    s.sync(); old = s.rev; turn(s, "SAY x"); s.n += 1
+    e = {"workspace": s.workspace, "commandId": f"cmd-{s.n}", "clientId": "codeg", "sessionId": s.sid, "type": "sendText", "payload": {"text": "SAY late", "requestedDelivery": "guide"}, "issuedAt": 1, "baseRevision": old, "baseLogEpoch": s.epoch}
+    print("guide, old revision, nothing runs", short(s.c.call("v4/command", e)["result"], 300)); print(ended(s))
+    print(short(s.cmd("switchCollaborationMode", {"mode": "plan"}, base=True), 200)); say(s, 'TOOL ExitPlanMode {"plan":"# Plan"}'); c = f"cmd-{s.n}"; a = s.v.ask(); print(a and a["kind"])
+    print("feedback", short(s.cmd("resolveInteraction", {"interactionId": a["interactionId"], "answer": {"freeText": "add a step"}}))); print(ended(s, 8, c), "to model", short([m["content"] for m in s.model.bodies()[-1]["body"]["messages"]][-1], 700), short(s.v.st.get("config"), 300)); s.done()
+
+
+if __name__ == "__main__":
+    for n in sys.argv[1:]:
+        print("=====", n); ALL[n]()

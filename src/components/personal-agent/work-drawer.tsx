@@ -192,27 +192,16 @@ function ConversationWork({
   if (open ? liveId !== null && liveId !== attachId : liveId !== attachId) {
     setAttachId(liveId)
   }
-  const dispatchId = now.dispatchId
   useEffect(() => {
     if (!open || attachId == null || agentType == null) return
     attachDelegationChild({
       connectionId: attachId,
-      // No parent tool call: an identity mapping, as the task viewer's.
+      // An identity mapping, as the task viewer's.
       parentConnectionId: attachId,
-      parentToolUseId: `personal-agent-dispatch-${dispatchId ?? attachId}`,
       agentType,
-      // It opens onto a turn already under way.
-      hydrate: true,
     })
     return () => detachDelegationChild(attachId)
-  }, [
-    open,
-    attachId,
-    agentType,
-    dispatchId,
-    attachDelegationChild,
-    detachDelegationChild,
-  ])
+  }, [open, attachId, agentType, attachDelegationChild, detachDelegationChild])
   if (now.conversationId == null || agentType == null) return null
   return (
     <SubAgentSessionDialog
@@ -226,7 +215,6 @@ function ConversationWork({
         assistantName: now.assistantName,
         botUid: null,
       }}
-      kickoffTask={now.prompt}
       headerActions={
         <>
           <ActivityReturnButton />

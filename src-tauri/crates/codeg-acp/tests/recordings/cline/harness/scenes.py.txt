@@ -1,0 +1,127 @@
+import sys; sys.path.insert(0, "/NDLIVE/tools")
+from acp import *
+V = os.environ.get("CLINE_TEST_VERSION", "3.0.77")
+ARGV = [f"{LIVE}/cline/bin/{V}/package/bin/cline", "--acp"]
+ALL = {}
+def scene(f): ALL[f.__name__.replace("_", "-")] = f; return f
+FORMATS = {"responses": ("openai-responses", "openai", "/v1"), "chat": ("openai-chat", "openai-compatible", "/v1"), "anthropic": ("anthropic", "anthropic", "/v1"), "gemini": ("gemini", "gemini", "/v1beta")}
+
+
+def files(c, kind, pid="codeg-7", folder="source", key="sk-fake-in-file", path=None, client=True, protocol=True, models=("fake-1", "fake-2"), suffix=None):
+    """providers.json and models.json in a folder of their own, as Codeg would write them"""
+    proto, cl, suf = FORMATS[kind]; d = f"{c.home}/{folder}"; os.makedirs(d, exist_ok=True); url = c.model.url + (suf if suffix is None else suffix)
+    head = {"provider": pid, "model": models[0], "baseUrl": url, **({"apiKey": key} if key else {}), **({"protocol": proto} if protocol else {}), **({"client": cl} if client else {})}
+    json.dump({"version": 1, "modes": {}, "lastUsedProvider": pid, "providers": {pid: {"settings": head, "updatedAt": "2026-12-28T00:00:00.000Z", "tokenSource": "manual"}}}, open(d + "/providers.json", "w"), indent=1)
+    json.dump({"version": 1, "providers": {pid: {"provider": {"name": "My Provider", "baseUrl": url, "defaultModelId": models[0], **({"protocol": proto} if protocol else {}), **({"client": cl} if client else {}), "capabilities": ["tools", "reasoning"]}, "models": {m: {"id": m, "name": m.title(), "contextWindow": 123000, "capabilities": ["streaming", "tools", "images"]} for m in models}}}}, open(d + "/models.json", "w"), indent=1)
+    return {"CLINE_PROVIDER_SETTINGS_PATH": d + "/providers.json", "CLINE_PROVIDER": pid, "CLINE_MODEL": models[0], "CLINE_API_KEY": "sk-fake-cline-env"}
+
+
+def start(c, extra=None, wire="wire.ndjson", **k):
+    e = {"CLINE_DATA_DIR": c.home + "/cline/data", "CLINE_DIR": c.home + "/cline", "CLINE_NO_AUTO_UPDATE": "1", "CLINE_TELEMETRY_DISABLED": "1", **(extra or {})}
+    return Acp(c.rec, wire, ARGV, base_env(c.home, e), c.ws, **k)
+
+
+def hubs(stop=False):
+    """processes of this Cline that outlive the one started (its hub)"""
+    rows = [x.split(None, 3) for x in subprocess.run(["ps", "-axo", "pid=,ppid=,rss=,comm="], capture_output=True, text=True).stdout.splitlines()]; mine = [r for r in rows if r[3].startswith(f"{LIVE}/cline/bin/")]
+    for r in mine if stop else (): os.kill(int(r[0]), signal.SIGTERM)
+    return [(r[0], r[1], int(r[2]) // 1024) for r in mine]
+
+
+def opts(r): return [(o["id"], o.get("currentValue"), [v.get("value") for v in o.get("options") or []][:6]) for o in (r or {}).get("configOptions") or []]
+
+
+def fmt(kind, name=None, **k):
+    c = Case("cline", name or "provider-" + kind); env = files(c, kind, **k); a = start(c, env); print("init", short(a.init, 700)); sid = a.new(); print("new", opts(a.opened) or short(a.opened, 600))
+    if not sid: a.close(); c.done(); return
+    print("turn", a.prompt(sid, "SAY hello"), repr(a.text())[:200]); n = a.c.mark(); print("tool", a.prompt(sid, "RUN echo hi"), a.kinds(n)); print("asked", [m for m, _ in a.asked]); n = a.c.mark(); print("fail", a.prompt(sid, "FAIL 401"), repr(a.text(n))[:300]); print("sent", c.sent()); a.close()
+    b = start(c, env, "wire.load.ndjson"); n = b.c.mark(); print("load", opts(b.call("session/load", {"sessionId": sid, "cwd": c.ws, "mcpServers": []}))[:2], b.kinds(n)); k = len(c.model.bodies()); print("two", b.prompt(sid, "SAY two"), c.sent(k)); b.close(); print("left running", hubs()); hubs(True); c.done()
+
+
+@scene
+def provider_responses(): fmt("responses")
+@scene
+def provider_chat(): fmt("chat")
+@scene
+def provider_anthropic(): fmt("anthropic")
+@scene
+def provider_gemini(): fmt("gemini")
+
+
+def raw(c, pid="codeg-7"): return json.dumps(json.load(open(c.home + "/source/providers.json")))[:900]
+
+
+@scene
+def old_settings():
+    """globalState.json and secrets.json of the older Cline in the data folder, a private provider file beside"""
+    c = Case("cline", "old-settings"); d = c.home + "/cline/data"; os.makedirs(d + "/settings"); env = files(c, "chat")
+    json.dump({"mode": "act", "actModeApiProvider": "anthropic", "planModeApiProvider": "openai", "actModeApiModelId": "claude-x"}, open(d + "/globalState.json", "w")); json.dump({"apiKey": "sk-fake-users-old-key", "openAiApiKey": "sk-fake-users-old-openai", "openRouterApiKey": "sk-fake-users-old-router"}, open(d + "/secrets.json", "w"))
+    a = start(c, env); sid = a.new(); print(opts(a.opened)[:2]); print(a.prompt(sid, "SAY one"), c.sent()); print("private file after", raw(c)); print("models.json", sorted(json.load(open(c.home + "/source/models.json"))["providers"])); print("user's file made", os.path.exists(d + "/settings/providers.json")); a.close(); hubs(True); c.done()
+
+
+@scene
+def two_sources():
+    """one data folder, two sources at the same time, then one conversation moved from one to the other"""
+    c = Case("cline", "two-sources"); one = files(c, "chat"); os.rename(c.home + "/source", c.home + "/one"); two = files(c, "anthropic", pid="codeg-8", models=("fake-8",)); one["CLINE_PROVIDER_SETTINGS_PATH"] = c.home + "/one/providers.json"; one["CLINE_API_KEY"], two["CLINE_API_KEY"] = "sk-fake-one", "sk-fake-two"
+    a = start(c, one); s1 = a.new(); print(a.prompt(s1, "SAY one"), c.sent()); print("processes", hubs()); b = start(c, two, "wire.other.ndjson"); s2 = b.new(); k = len(c.model.bodies()); print("second", opts(b.opened)[:2], b.prompt(s2, "SAY two"), c.sent(k)); k = len(c.model.bodies()); print("first again", a.prompt(s1, "SAY three"), c.sent(k)); print("processes", hubs())
+    k = len(c.model.bodies()); n = b.c.mark(); print("load the first conversation on the second", short(opts(b.call("session/load", {"sessionId": s1, "cwd": c.ws, "mcpServers": []}))[:2]), b.kinds(n)); print(b.prompt(s1, "SAY four"), c.sent(k)); a.close(); b.close(); k = len(c.model.bodies()); d = start(c, one, "wire.back.ndjson"); print("back", short(opts(d.call("session/load", {"sessionId": s1, "cwd": c.ws, "mcpServers": []}))[:2])); print(d.prompt(s1, "SAY five"), c.sent(k)); d.close(); print("processes", hubs()); hubs(True); c.done()
+
+
+LOCAL = {"CLINE_SESSION_BACKEND_MODE": "local"}
+
+
+@scene
+def two_sources_local():
+    """the same with CLINE_SESSION_BACKEND_MODE=local, the files at <folder>/settings/providers.json, old settings in the data folder, and a hub of the user's own running"""
+    c = Case("cline", "two-sources-local"); d = c.home + "/cline/data"; os.makedirs(d + "/settings")
+    json.dump({"mode": "act", "actModeApiProvider": "anthropic"}, open(d + "/globalState.json", "w")); json.dump({"apiKey": "sk-fake-users-old-key"}, open(d + "/secrets.json", "w"))
+    own = files(c, "chat", pid="openai-compatible", key="sk-fake-own", models=("own-1",)); shutil.copy(c.home + "/source/providers.json", d + "/settings/providers.json"); shutil.copy(c.home + "/source/models.json", d + "/settings/models.json"); own = {"CLINE_PROVIDER": "openai-compatible", "CLINE_API_KEY": "sk-fake-own"}
+    one = {**files(c, "chat", folder="one/settings"), **LOCAL, "CLINE_API_KEY": "sk-fake-one"}; two = {**files(c, "anthropic", pid="codeg-8", models=("fake-8",), folder="two/settings"), **LOCAL, "CLINE_API_KEY": "sk-fake-two"}
+    o = start(c, own, "wire.own.ndjson"); s0 = o.new(); print("own", opts(o.opened)[:2], o.prompt(s0, "SAY own"), repr(o.text()), c.sent()); print("hub", hubs())
+    a = start(c, one, "wire.one.ndjson"); s1 = a.new(); k = len(c.model.bodies()); print("one", a.prompt(s1, "SAY one"), repr(a.text()), c.sent(k)); b = start(c, two, "wire.two.ndjson"); s2 = b.new(); k = len(c.model.bodies()); print("two", b.prompt(s2, "SAY two"), repr(b.text()), c.sent(k)); print("processes", hubs()); a.close(); o.close()
+    for sid, what in ((s1, "from one"), (s0, "from the user's own")):
+        n, k = b.c.mark(), len(c.model.bodies()); r = b.call("session/load", {"sessionId": sid, "cwd": c.ws, "mcpServers": []}); print("load on two,", what, opts(r)[:2] or r, b.kinds(n)); n = b.c.mark(); print(b.prompt(sid, "SAY moved"), repr(b.text(n)), c.sent(k))
+    b.close(); o = start(c, own, "wire.own-again.ndjson"); n, k = o.c.mark(), len(c.model.bodies()); r = o.call("session/load", {"sessionId": s0, "cwd": c.ws, "mcpServers": []}); print("back on the user's own", opts(r)[:2], repr(o.text(n))); n = o.c.mark(); print(o.prompt(s0, "SAY back"), repr(o.text(n)), c.sent(k)); o.close()
+    for w in ("one", "two"): print(w, sorted(json.load(open(f"{c.home}/{w}/settings/providers.json"))["providers"]))
+    print("the user's", sorted(json.load(open(d + "/settings/providers.json"))["providers"])); print("processes", hubs()); hubs(True); c.done()
+
+
+@scene
+def hub_stale():
+    """the hub of the first start is still there: a new key, then a new address"""
+    c = Case("cline", "hub-stale"); env = files(c, "chat"); a = start(c, env); s = a.new(); print(a.prompt(s, "SAY one"), c.sent()); a.close(); print("hub", hubs())
+    k = len(c.model.bodies()); b = start(c, {**env, "CLINE_API_KEY": "sk-fake-new"}, "wire.new-key.ndjson"); s = b.new(); print("new key", b.prompt(s, "SAY two"), repr(b.text()), c.sent(k)); b.close()
+    files(c, "anthropic"); k = len(c.model.bodies()); b = start(c, env, "wire.new-format.ndjson"); s = b.new(); print("files changed to anthropic", b.prompt(s, "SAY three"), repr(b.text()), c.sent(k)); b.close(); print("hub", hubs()); hubs(True); c.done()
+
+
+def steer(name, extra):
+    c = Case("cline", name); a = start(c, {**files(c, "chat", folder="source/settings"), **extra}); s = a.new(); i = a.start(s, "RUN sleep 3 && echo one"); time.sleep(1.2); n = a.c.mark(); j = a.start(s, "SAY meanwhile")
+    for what, x in (("first", i), ("second", j)):
+        try: print(what, a.end(x, 15), end=" ")
+        except TimeoutError as e: print(what, e, end=" ")
+    print(a.kinds(n), repr(a.text(n))); time.sleep(4); print("later", a.kinds(n), repr(a.text(n))); print("the model reads", [[(m["role"], str(m.get("content"))[-60:]) for m in b["body"]["messages"][1:]] for b in c.model.bodies()]); n = a.c.mark(); i = a.start(s, "SLOW 30"); time.sleep(1.5); a.c.notify("session/cancel", {"sessionId": s}); print("cancel", a.end(i, 15), repr(a.text(n))); a.close(); hubs(True); c.done()
+
+
+@scene
+def steer_local(): steer("steer-local", LOCAL)
+@scene
+def steer_hub(): steer("steer-hub", {})
+
+
+@scene
+def variants():
+    """what is needed: without client, without protocol, address without its version, key in the file only, model not in the list"""
+    c = Case("cline", "variants"); t = 0
+    for what, kind, kw, drop in (("anthropic without client", "anthropic", {"client": False}, ()), ("anthropic without protocol", "anthropic", {"protocol": False}, ()), ("anthropic, address without /v1", "anthropic", {"suffix": ""}, ()), ("gemini without client", "gemini", {"client": False}, ()), ("gemini, address without /v1beta", "gemini", {"suffix": ""}, ()), ("responses without client", "responses", {"client": False}, ()), ("key only in the file", "chat", {}, ("CLINE_API_KEY",)), ("model unknown", "chat", {}, ("CLINE_MODEL",))):
+        env = files(c, kind, **kw); [env.pop(x) for x in drop]; t += 1
+        if "unknown" in what: env["CLINE_MODEL"] = "not-there"
+        a = start(c, env, f"wire.{t}.ndjson"); sid = a.new(); k = len(c.model.bodies())
+        if not sid: print(what, "->", short(a.opened, 300)); a.close(); hubs(True); continue
+        try: r = a.prompt(sid, "SAY x", 20)
+        except TimeoutError as e: r = str(e)
+        print(what, "->", opts(a.opened)[1][:2], short(r, 250), [(x[0], x[1], x[2]) for x in c.sent(k)], [l["path"] for l in c.model.lines()][-1:]); a.close(); hubs(True)
+    c.done()
+
+
+if __name__ == "__main__":
+    for n in sys.argv[1:] or ALL: print("=====", n, flush=True); ALL[n]()

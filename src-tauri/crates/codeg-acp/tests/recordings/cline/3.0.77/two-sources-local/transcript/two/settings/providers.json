@@ -1,0 +1,19 @@
+{
+ "version": 1,
+ "modes": {},
+ "lastUsedProvider": "codeg-8",
+ "providers": {
+  "codeg-8": {
+   "settings": {
+    "provider": "codeg-8",
+    "model": "fake-8",
+    "baseUrl": "https://gateway.invalid/v1",
+    "apiKey": "sk-fake-in-file",
+    "protocol": "anthropic",
+    "client": "anthropic"
+   },
+   "updatedAt": "2026-12-28T00:00:00.000Z",
+   "tokenSource": "manual"
+  }
+ }
+}

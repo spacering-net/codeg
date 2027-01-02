@@ -1,0 +1,15 @@
+{
+  "id": "s0:codex:x:u2",
+  "turn_id": "turn-2",
+  "status": "completed",
+  "at": "2026-12-31T18:00:00Z",
+  "type": "user_message",
+  "source": "collab",
+  "content": [
+    {
+      "type": "text",
+      "text": "<codeg-report session_id=\"10207\" title=\"登录接口\" status=\"failed\">\n(You may have received this before.)\nNo access.\n</codeg-report>\n\n<codeg-message session_id=\"10208\" title=\"登录页\">\nWhich port?\n</codeg-message>\n(From another session, not from the user. It is not sent what you write here: to answer it, use tell_agent.)\n\n<user-answer>\nWhich port? 8080.\n</user-answer>"
+    }
+  ],
+  "op_id": "cd-0f8c2b5e4a7d4c1e9b3a6d5f7e8c9a0b"
+}

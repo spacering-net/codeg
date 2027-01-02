@@ -1,0 +1,6 @@
+{
+  "class": "rate_limited",
+  "message": "Rate limit exceeded, retry later",
+  "native_code": "rateLimitExceeded",
+  "retryable": true
+}

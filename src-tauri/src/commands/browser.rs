@@ -15,7 +15,7 @@ use crate::browser::blank_page;
 use crate::browser::capture::{self, CaptureOutcome, CaptureRegion, CaptureRequest};
 use crate::browser::console::{ConsoleEntry, ConsoleLevel, ConsoleQuery, ConsoleReadout};
 use crate::browser::confirm::{
-    AskRefused, EvalConsent, EvalRequestPayload, EVAL_CONFIRM_TIMEOUT,
+    AskRefused, CallTime, EvalConsent, EvalRequestPayload,
 };
 use crate::browser::doc_guest::{self, DocGuestState, DocGuests, DocMode};
 use crate::browser::eval::{self, EvalAnswer, EvalOutcome, EvalRequest};
@@ -2420,16 +2420,24 @@ const EVAL_TIMEOUT: Duration = Duration::from_secs(10);
 ///
 /// Every attempt that reaches an existing tab leaves a line on that tab's
 /// activity strip, as every other agent touch does.
+///
+/// `max_wait` is what the caller has for all of it, the checks included; what
+/// the code may take is kept back from the person's part ([`CallTime`]). Once
+/// that is over the code isn't run any more.
 pub async fn agent_eval_core(
     app: &AppHandle,
     registry: &BrowserRegistry,
     consent: &EvalConsent,
     tab_id: &str,
     request: &EvalRequest,
+    max_wait: Option<Duration>,
 ) -> Result<EvalOutcome, AppCommandError> {
-    revoke_if_listener_replaced(app, registry, tab_id).await;
-    let (outcome, answer) = match eval_on_shared_page(app, registry, consent, tab_id, request).await
-    {
+    let time = CallTime::starting_now(max_wait);
+    let evaluated = match time.finish(revoke_if_listener_replaced(app, registry, tab_id)).await {
+        Some(()) => eval_on_shared_page(app, registry, consent, tab_id, request, time).await,
+        None => Err(eval_not_run()),
+    };
+    let (outcome, answer) = match evaluated {
         Ok(Evaluated { outcome, record }) => (record.then_some(agent::AgentOutcome::Done), Ok(outcome)),
         Err((outcome, err)) => (outcome, Err(err)),
     };
@@ -2444,6 +2452,15 @@ pub async fn agent_eval_core(
 struct Evaluated {
     outcome: EvalOutcome,
     record: bool,
+}
+
+/// The call's time was over before the code was handed to the page.
+fn eval_not_run() -> ReadFailure {
+    let err = window_err(
+        "The code was not run",
+        "checking the page took all the time this call has. Nothing was changed; try again.",
+    );
+    (Some(agent::AgentOutcome::Failed), err)
 }
 
 fn eval_declined(tab_id: &str) -> AppCommandError {
@@ -2542,6 +2559,7 @@ async fn eval_on_shared_page(
     consent: &EvalConsent,
     tab_id: &str,
     request: &EvalRequest,
+    time: CallTime,
 ) -> Result<Evaluated, ReadFailure> {
     let failed = |err: AppCommandError| (Some(agent::AgentOutcome::Failed), err);
     if let Err(bad) = eval::validate_code(&request.code) {
@@ -2574,9 +2592,14 @@ async fn eval_on_shared_page(
     // Where the page is now, from codeg's world, held against the grant — and
     // the origin of the grant that admitted it, which is what the dialog will
     // name.
-    let (_, asked_origin) =
-        eval_page_address(registry, &surface, tab_id, generation, GrantLevel::Control).await?;
+    let control =
+        || eval_page_address(registry, &surface, tab_id, generation, GrantLevel::Control);
+    let (_, asked_origin) = time.finish(control()).await.ok_or_else(eval_not_run)??;
 
+    let stands = time.for_dialog(EVAL_TIMEOUT);
+    if stands.is_zero() {
+        return Err(eval_not_run());
+    }
     let request_id = uuid::Uuid::new_v4().to_string();
     let rx = consent
         .arm(tab_id, request_id.clone())
@@ -2590,10 +2613,10 @@ async fn eval_on_shared_page(
             origin: asked_origin,
             title,
             code: request.code.clone(),
-            expires_at: now_millis() + EVAL_CONFIRM_TIMEOUT.as_millis() as i64,
+            expires_at: now_millis() + stands.as_millis() as i64,
         },
     );
-    let allowed = match tokio::time::timeout(EVAL_CONFIRM_TIMEOUT, rx).await {
+    let allowed = match tokio::time::timeout(stands, rx).await {
         Ok(Ok(allowed)) => allowed,
         // A dropped sender is the slot having been taken from under this
         // question, and a timeout is nobody there. Both are "no".
@@ -2614,13 +2637,18 @@ async fn eval_on_shared_page(
     // over a loopback port is itself a human-scale event: `localhost:3000`
     // reads the same in the dialog whichever server is answering it, so the
     // pin has to be re-checked on this side of the question.
-    revoke_if_listener_replaced(app, registry, tab_id).await;
+    time.finish(revoke_if_listener_replaced(app, registry, tab_id))
+        .await
+        .ok_or_else(eval_not_run)?;
     // Asking for `Control` here, not `Read`, and asking for it LAST: this is
     // the gate the snippet has to get past, and nothing is awaited between it
     // and the page.
-    eval_page_address(registry, &surface, tab_id, generation, GrantLevel::Control).await?;
+    time.finish(control()).await.ok_or_else(eval_not_run)??;
+    if time.is_over() {
+        return Err(eval_not_run());
+    }
 
-    let raw = run_in_page(&surface, &eval::eval_call(&request.code))
+    let raw = run_in_page(&surface, &eval::eval_call(&request.code), time.at_most(EVAL_TIMEOUT))
         .await
         .map_err(failed)?;
     let answer = read_eval_answer(&raw).map_err(failed)?;
@@ -2633,9 +2661,20 @@ async fn eval_on_shared_page(
     // whether its answer — page content — may be handed over. A person who
     // pulled the tab back to read-only while it ran has not said the page
     // became unreadable.
-    let url = match eval_page_address(registry, &surface, tab_id, generation, GrantLevel::Read)
-        .await
-    {
+    let read = eval_page_address(registry, &surface, tab_id, generation, GrantLevel::Read);
+    // Whatever comes in between, the agent is not to take it for not run.
+    let withheld = |why: &str| {
+        let what = "The code ran, but its result can't be handed over";
+        Err(failed(window_err(what, format!("{why}. Don't just run it again."))))
+    };
+    let read = match time.finish(read).await {
+        None => withheld("there was no time left to check where the page is now"),
+        Some(Err((Some(agent::AgentOutcome::Failed), err))) => {
+            withheld(err.detail.as_deref().unwrap_or(&err.message))
+        }
+        Some(read) => read,
+    };
+    let url = match read {
         Ok((url, _)) => url,
         Err((outcome, err)) => {
             tracing::warn!(
@@ -2690,12 +2729,17 @@ fn read_eval_answer(raw: &str) -> Result<EvalAnswer, AppCommandError> {
     serde_json::from_str(&inner).map_err(|e| eval_err(&format!("unreadable answer: {e}")))
 }
 
-/// Evaluate an expression in the page's own world, within [`EVAL_TIMEOUT`].
+/// Evaluate an expression in the page's own world, and wait up to `limit` for its
+/// answer.
 ///
 /// Deliberately not `eval_in_world`: everything else in this module evaluates
 /// in codeg's isolated world, and an agent's own code is the one thing that
 /// must never run there — see `browser::eval`.
-async fn run_in_page(surface: &BrowserSurface, js: &str) -> Result<String, AppCommandError> {
+async fn run_in_page(
+    surface: &BrowserSurface,
+    js: &str,
+    limit: Duration,
+) -> Result<String, AppCommandError> {
     let (tx, rx) = tokio::sync::oneshot::channel::<String>();
     let tx = std::sync::Arc::new(std::sync::Mutex::new(Some(tx)));
     surface
@@ -2705,7 +2749,7 @@ async fn run_in_page(surface: &BrowserSurface, js: &str) -> Result<String, AppCo
             }
         })
         .map_err(|e| window_err("Failed to run the code", e.to_string()))?;
-    match tokio::time::timeout(EVAL_TIMEOUT, rx).await {
+    match tokio::time::timeout(limit, rx).await {
         Ok(Ok(value)) => Ok(value),
         Ok(Err(_)) => Err(window_err("Failed to run the code", "the request was dropped")),
         Err(_) => Err(window_err(
@@ -3513,6 +3557,7 @@ impl crate::acp::browser_tools::BrowserToolAccess for McpBrowserTools {
         &self,
         tab_id: &str,
         request: EvalRequest,
+        max_wait: Option<Duration>,
     ) -> crate::acp::browser_tools::BrowserEvalOutcome {
         use crate::acp::browser_tools::{
             BrowserEvalOutcome, ERROR_EVAL_BUSY, ERROR_EVAL_DISABLED, ERROR_NO_SUCH_TAB,
@@ -3537,7 +3582,8 @@ impl crate::acp::browser_tools::BrowserToolAccess for McpBrowserTools {
         let Some(consent) = self.app.try_state::<EvalConsent>() else {
             return BrowserEvalOutcome::refused(tab_id, ERROR_UNAVAILABLE, NO_BROWSER_NOTE);
         };
-        match agent_eval_core(&self.app, &registry, &consent, tab_id, &request).await {
+        let ran = agent_eval_core(&self.app, &registry, &consent, tab_id, &request, max_wait);
+        match ran.await {
             Ok(result) => BrowserEvalOutcome::ran(tab_id, result),
             Err(err) => match err.i18n_key.as_deref() {
                 Some(BROWSER_I18N_KEY_GRANT_REQUIRED) => BrowserEvalOutcome::grant_required(tab_id),
@@ -3558,7 +3604,14 @@ impl crate::acp::browser_tools::BrowserToolAccess for McpBrowserTools {
                         ),
                     )
                 }
-                _ => BrowserEvalOutcome::refused(tab_id, ERROR_READ_FAILED, err.message),
+                // The detail says whether the code ran.
+                _ => {
+                    let note = match err.detail {
+                        Some(detail) => format!("{}: {detail}", err.message),
+                        None => err.message,
+                    };
+                    BrowserEvalOutcome::refused(tab_id, ERROR_READ_FAILED, note)
+                }
             },
         }
     }
@@ -4150,7 +4203,7 @@ pub async fn browser_agent_eval(
     tab_id: String,
     request: EvalRequest,
 ) -> Result<EvalOutcome, AppCommandError> {
-    agent_eval_core(&app, &registry, &consent, &tab_id, &request).await
+    agent_eval_core(&app, &registry, &consent, &tab_id, &request, None).await
 }
 
 /// The person's answer to one `browser://eval-request`.

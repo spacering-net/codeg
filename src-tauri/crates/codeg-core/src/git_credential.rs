@@ -7,11 +7,15 @@ use crate::models::system::{GitHubAccount, GitHubAccountsSettings};
 
 const GITHUB_ACCOUNTS_KEY: &str = "github_accounts";
 
+/// Git runs the helper script itself.
+#[cfg(unix)]
+const HELPER_MODE: u32 = 0o755;
+
 /// Wrap a value as a POSIX-sh single-quoted literal so it survives shell
 /// evaluation regardless of which characters it contains. Internal `'`
 /// is closed, escaped, and reopened (`'\''`). Used both inside the
-/// generated helper script and inside `GIT_CONFIG_VALUE_0` (which git
-/// hands to `sh -c`).
+/// generated helper script and for `GIT_CONFIG_PARAMETERS`, whose value git
+/// hands to `sh -c`.
 pub fn sh_single_quote(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('\'');
@@ -85,9 +89,7 @@ exec {binary} --credential-helper --data-dir {data_dir} < /dev/stdin
             binary = sh_single_quote(&binary_str),
             data_dir = sh_single_quote(&data_dir_str),
         );
-        std::fs::write(&script_path, content)?;
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755))?;
+        place_helper(&script_path, &content)?;
         Ok(script_path)
     }
 
@@ -102,9 +104,51 @@ if not "%~1"=="get" exit /b 0
             binary = bat_double_quote(&binary_str),
             data_dir = bat_double_quote(&data_dir_str),
         );
-        std::fs::write(&script_path, content)?;
+        place_helper(&script_path, &content)?;
         Ok(script_path)
     }
+}
+
+/// Have the helper at `path` say `content`. Every terminal and agent's git
+/// runs this one file, and it is asked for at each launch: one that is right
+/// is left alone, and another takes its place in one step, so that no git
+/// ever starts half a script.
+fn place_helper(path: &Path, content: &str) -> std::io::Result<()> {
+    if is_in_place(path, content) {
+        return Ok(());
+    }
+    let mut part = path.as_os_str().to_owned();
+    part.push(format!(".{}.tmp", uuid::Uuid::new_v4()));
+    let part = PathBuf::from(part);
+    let placed = write_executable(&part, content)
+        .and_then(|()| codeg_extension::atomic::rename(&part, path));
+    if placed.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    placed
+}
+
+fn is_in_place(path: &Path, content: &str) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let runs = std::fs::metadata(path)
+            .is_ok_and(|meta| meta.permissions().mode() & HELPER_MODE == HELPER_MODE);
+        if !runs {
+            return false;
+        }
+    }
+    std::fs::read(path).is_ok_and(|there| there == content.as_bytes())
+}
+
+fn write_executable(path: &Path, content: &str) -> std::io::Result<()> {
+    std::fs::write(path, content)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(HELPER_MODE))?;
+    }
+    Ok(())
 }
 
 /// Run the credential helper mode (called from main when `--credential-helper` is detected).
@@ -810,6 +854,49 @@ mod tests {
         assert_eq!(mode & 0o111, 0o111, "script should be executable");
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn the_helper_is_replaced_whole_and_only_when_it_differs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let first = std::path::Path::new("/opt/first/codeg-server");
+        let second = std::path::Path::new("/opt/second/codeg-server");
+        let script = create_credential_helper_script(dir.path(), first).expect("first");
+        let written = std::fs::metadata(&script).unwrap().modified().unwrap();
+        // One git has open goes on being the script it started.
+        #[cfg(unix)]
+        let mut running = std::fs::File::open(&script).unwrap();
+
+        create_credential_helper_script(dir.path(), first).expect("the same");
+        let kept = std::fs::metadata(&script).unwrap().modified().unwrap();
+        assert_eq!(kept, written, "one that is right is not written again");
+
+        create_credential_helper_script(dir.path(), second).expect("another");
+        let content = std::fs::read_to_string(&script).unwrap();
+        assert!(content.contains("second") && !content.contains("first"));
+        #[cfg(unix)]
+        {
+            use std::io::Read;
+            let mut started = String::new();
+            running.read_to_string(&mut started).unwrap();
+            assert!(started.contains("first") && !started.contains("second"));
+        }
+        let files = std::fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(files, 1, "nothing else is left there");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_helper_that_does_not_run_is_written_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let binary = std::path::Path::new("/opt/codeg/codeg-server");
+        let script = create_credential_helper_script(dir.path(), binary).expect("script");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        create_credential_helper_script(dir.path(), binary).expect("again");
+        let mode = std::fs::metadata(&script).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, HELPER_MODE);
     }
 
     #[test]

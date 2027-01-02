@@ -1,9 +1,14 @@
+import type { ConversationStop } from "@/lib/agent-contract"
 import {
   BLOCKING_PRIORITY,
   blockingPromptKind,
   type BlockingPromptKind,
   type BlockingPrompts,
 } from "@/lib/blocking-prompts"
+
+/** What a conversation waits for the user with: a decision its agent asks
+ *  for, or what to go on with once its source can't be used. */
+export type AttentionKind = BlockingPromptKind | "source"
 
 /**
  * Which conversations are parked on the user, by persisted conversation id.
@@ -35,7 +40,7 @@ export const EMPTY_ATTENTION_INDEX: AttentionIndex = new Map()
 
 /** One connection's contribution: which conversation it serves, and whether it
  *  is parked. `conversationId` is `null`/absent for a connection that serves no
- *  persisted row yet (a draft's first turn, a delegated sub-agent), and such a
+ *  persisted row yet (a draft's first turn), and such a
  *  connection can never raise attention — there is no row to mark. */
 export interface AttentionCandidate {
   conversationId: number | null | undefined
@@ -76,6 +81,39 @@ export function buildAttentionIndex(
     }
   }
   return out ?? EMPTY_ATTENTION_INDEX
+}
+
+/**
+ * `index` with the conversations stopped by what they run on that ask what to
+ * do. Unlike a request they are rows of the backend's, known without a
+ * connection. A request of the agent's is the stronger mark.
+ */
+export function withStops(
+  index: AttentionIndex | null,
+  stops: Readonly<Record<number, ConversationStop>>
+): ReadonlyMap<number, AttentionKind> | null {
+  const asking = Object.values(stops).filter(({ phase }) => phase === "asking")
+  if (asking.length === 0) return index
+  const out = new Map<number, AttentionKind>()
+  for (const stop of asking) out.set(stop.conversation_id, "source")
+  index?.forEach((kind, conversationId) => out.set(conversationId, kind))
+  return out
+}
+
+/**
+ * `index` with the conversations that have a question the user hasn't answered:
+ * one lasts when the conversation is open nowhere. What a connection here asks
+ * is the stronger mark, or the same one.
+ */
+export function withUnanswered(
+  index: ReadonlyMap<number, AttentionKind> | null,
+  asking: ReadonlySet<number>
+): ReadonlyMap<number, AttentionKind> | null {
+  if (asking.size === 0) return index
+  const out = new Map<number, AttentionKind>()
+  for (const conversationId of asking) out.set(conversationId, "question")
+  index?.forEach((kind, conversationId) => out.set(conversationId, kind))
+  return out
 }
 
 /** Whether two indexes mark the same conversations the same way. Lets the store

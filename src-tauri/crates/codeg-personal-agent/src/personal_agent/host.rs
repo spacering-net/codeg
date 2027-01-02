@@ -101,6 +101,8 @@ pub struct EngineHost {
     pub(super) menubar: super::menubar::MenuBar,
     /// The time machine's readers (`history`, 8.2).
     pub history: super::history::HistoryIndex,
+    /// Whether what a restart interrupted is settled ([`Self::booted`]).
+    booted: tokio::sync::watch::Sender<bool>,
 }
 
 /// Build the host and publish it. Call ONLY where the work-task engine was
@@ -132,6 +134,7 @@ pub async fn run(host: Arc<EngineHost>) {
     // boot; a task dispatched before that ran would be failed with them.
     crate::work_task::wait_boot_reconciled(Duration::from_secs(60)).await;
     host.start().await;
+    host.booted.send_replace(true);
     // A busy assistant's state is pushed again now and then, changed or
     // not: a page that stops hearing it lets it go stale (8.3).
     // What waits on the owner too long is told, and what was held for
@@ -223,8 +226,16 @@ impl EngineHost {
                 night_busy: AtomicBool::new(false),
                 menubar: super::menubar::MenuBar::default(),
                 history: super::history::HistoryIndex::default(),
+                booted: tokio::sync::watch::Sender::new(false),
             }
         })
+    }
+
+    /// Until what a restart interrupted, the board's tasks before the
+    /// assistants' work, is settled.
+    #[codeg_macros::boxed_async]
+    pub async fn booted(&self) {
+        let _ = self.booted.subscribe().wait_for(|done| *done).await;
     }
 
     /// Every tick: whether a tidy-up is due, and whether work went well

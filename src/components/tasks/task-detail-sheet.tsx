@@ -76,6 +76,7 @@ import { UnifiedDiffPreview } from "@/components/diff/unified-diff-preview"
 import { MessageResponse } from "@/components/ai-elements/message"
 import { MarkdownImageProvider } from "@/components/ai-elements/markdown-local-image"
 import { AgentIcon } from "@/components/agent-icon"
+import { agentPickKind } from "@/lib/agent-pick"
 import { getAgentLabel } from "@/lib/custom-agents"
 import { useShortcutSettings } from "@/hooks/use-shortcut-settings"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
@@ -170,11 +171,10 @@ import type {
 const WORK_TASK_CHANGED_EVENT = "task://changed"
 
 /**
- * Typography for the agent's Markdown result inside the drawer's compact
- * panel. Streamdown sizes its own elements for the full-width chat column
- * (h1 at `text-3xl`, 24px above every heading), which is far too loud at the
- * panel's 12px scale — and a descendant selector outranks the class Streamdown
- * puts on the element itself, so these win without `!important`. Lists and the
+ * Results and thread replies share the drawer's 12px scale. Descendant
+ * selectors override Streamdown's fixed sizes for headings, table cells
+ * and fenced code (11px like the drawer's other monospace text). Inline
+ * code scales with its parent via globals.css. Lists and the
  * first/last block's collapsed margin already come from `MessageResponse`.
  * `prose` is deliberately absent: the repo has no typography plugin, so those
  * classes generate nothing.
@@ -184,6 +184,11 @@ const RESULT_MARKDOWN =
   "[&_h1]:font-semibold [&_h2]:font-semibold [&_h3]:font-semibold [&_h4]:font-semibold " +
   "[&_h1]:mt-3 [&_h2]:mt-3 [&_h3]:mt-2 [&_h4]:mt-2 " +
   "[&_h1]:mb-1 [&_h2]:mb-1 [&_h3]:mb-1 [&_h4]:mb-1 " +
+  "[&_h5]:text-xs [&_h6]:text-xs [&_h5]:font-semibold [&_h6]:font-semibold " +
+  "[&_h5]:mt-2 [&_h6]:mt-2 [&_h5]:mb-1 [&_h6]:mb-1 " +
+  '[&_[data-streamdown="code-block-body"]]:text-[0.6875rem] ' +
+  '[&_[data-streamdown="raw-code-block"]]:text-[0.6875rem] ' +
+  "[&_th]:text-xs [&_td]:text-xs " +
   "[&_p]:mt-0 [&_p]:mb-2 [&_ul]:my-2 [&_ol]:my-2 [&_li]:my-0.5 " +
   "[&_blockquote]:my-2 [&_hr]:my-3"
 
@@ -342,7 +347,8 @@ export function TaskDetailSheet({
   const taskStatus = task?.status ?? null
   // Total token usage of the task's conversation — parsed from the agent's own
   // transcript on open and re-read when the task settles (status flip), not on
-  // every progress nudge (the parse is the expensive part).
+  // every progress nudge (the parse is the expensive part). The totals cover
+  // the whole conversation however few of its turns come along.
   const [tokenTotal, setTokenTotal] = useState<number | null>(null)
   // The conversation's own agent — drives the header glyph. Read from the same
   // detail fetch as the token total (a task row carries an agent only when it
@@ -356,7 +362,7 @@ export function TaskDetailSheet({
       return
     }
     let cancelled = false
-    getFolderConversation(conversationId)
+    getFolderConversation(conversationId, { tailTurns: 1 })
       .then((detail) => {
         if (cancelled) return
         setConvAgentType(detail.summary.agent_type ?? null)
@@ -482,8 +488,9 @@ export function TaskDetailSheet({
   // detail lands (and for a task that has never run) the list's own resolution
   // stands in, so the glyph here is the one the board and the list already
   // showed for this task rather than a placeholder that changes on load.
-  const agentType =
+  const agentPick =
     convAgentType ?? task?.agent_type ?? task?.config?.agent_type ?? null
+  const agentType = agentPick ? agentPickKind(agentPick) : null
 
   // Snapshot first (it carries the model the run actually used); otherwise the
   // resolved agent's display name, so a task that simply follows the folder's

@@ -33,7 +33,11 @@ function useRunLogLine(): (row: TimelineRow) => string {
       case "reconnected":
         return t("reconnected")
       case "options_changed":
-        return t("optionsChanged")
+        return data?.after_turn === true
+          ? t("optionsChangedAfterTurn")
+          : t("optionsChanged")
+      case "options_refused":
+        return t("optionsRefused", { error: str(data, "error") ?? "" })
       case "compaction": {
         const status = str(data, "status") ?? "ok"
         const who = str(data, "initiator") ?? "auto"

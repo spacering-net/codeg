@@ -1,6 +1,6 @@
 "use client"
 
-import { useContext } from "react"
+import { useContext, useMemo } from "react"
 import {
   AppearanceContext,
   ChatAnimationsContext,
@@ -12,6 +12,7 @@ import {
 } from "@/lib/chat-content-width"
 import { resolveFontStack } from "@/lib/font-presets"
 import { DEFAULT_ISLAND_GAP, type IslandGap } from "@/lib/island-gap"
+import type { DecorRun } from "@/lib/theme-decor"
 
 export function useAppearance() {
   const ctx = useContext(AppearanceContext)
@@ -190,6 +191,54 @@ export function useCustomStyle() {
     customStyleSuppressed: suppressed,
     activeTokenOverrides,
   }
+}
+
+/** 扩展主题给新会话页的装饰，供 WelcomeStage 画出来。 */
+export function useThemeWelcome() {
+  return useAppearance().themeWelcome
+}
+
+/** 扩展主题的装饰画不出来时调用：整套装饰拿掉，只留配色。 */
+export function useThemeDecorFailed() {
+  return useAppearance().themeDecorFailed
+}
+
+/** 主题画在画布上的东西怎么跑：动不动，画不出来告诉谁。 */
+export function useThemeDecorRun(): DecorRun {
+  const { themeMotion: moving, themeDecorFailed: failed } = useAppearance()
+  return useMemo(() => ({ moving, failed }), [moving, failed])
+}
+
+/** 「主题场景」「主题动效」两个开关，和它们眼下管不管用。 */
+export function useThemeDecorSettings() {
+  const {
+    themeHasScene,
+    themeSceneEnabled,
+    setThemeSceneEnabled,
+    themeMotion,
+    setThemeMotion,
+    workspaceBgEnabled,
+  } = useAppearance()
+  return {
+    themeHasScene,
+    themeSceneEnabled,
+    setThemeSceneEnabled,
+    themeMotion,
+    setThemeMotion,
+    /** 用户自己的背景图开着，占了场景的位置。 */
+    sceneCovered: workspaceBgEnabled,
+  }
+}
+
+/** 扩展主题的场景，供 ThemeScene 画出来。 */
+export function useThemeScene() {
+  const { themeScene, setThemeSceneShown } = useAppearance()
+  return { themeScene, setThemeSceneShown }
+}
+
+/** 岛是否透出身后的东西：用户的背景图，或扩展主题的场景。 */
+export function useWorkspaceTranslucent(): boolean {
+  return useAppearance().workspaceTranslucent
 }
 
 /** Workspace 背景图片：启用开关、遮罩/模糊/填充/面板不透明度配置、以及已解析的

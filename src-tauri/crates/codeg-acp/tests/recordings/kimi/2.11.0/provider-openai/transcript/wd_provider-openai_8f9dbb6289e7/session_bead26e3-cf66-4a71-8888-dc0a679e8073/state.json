@@ -1,0 +1,27 @@
+{
+ "id": "session_bead26e3-cf66-4a71-8888-dc0a679e8073",
+ "version": 2,
+ "cwd": "/NDLIVE/ws/provider-openai",
+ "archived": false,
+ "agents": {
+  "main": {
+   "homedir": "/NDLIVE/home-provider-openai/kimi/sessions/wd_provider-openai_8f9dbb6289e7/session_bead26e3-cf66-4a71-8888-dc0a679e8073/agents/main",
+   "type": "main"
+  }
+ },
+ "custom": {},
+ "clientKind": "acp",
+ "visibility": [
+  "acp"
+ ],
+ "title": "SAY hello",
+ "titleKind": "replaceable",
+ "createdAt": 1798433213844,
+ "updatedAt": 1798433214169,
+ "snapshot": {
+  "organizationInstructions": null
+ },
+ "lastPrompt": "FAIL 401",
+ "lastTurnReason": "failed",
+ "isCustomTitle": false
+}

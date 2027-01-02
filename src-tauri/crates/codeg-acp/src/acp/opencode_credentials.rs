@@ -25,45 +25,47 @@
 //! partial and connecting an integration answers 404, so before any
 //! integration call it waits for that generation. It asks for the default
 //! model, which through 2.3.x waits up to 5 s for the plugins, then polls the
-//! plugin list until it is non-empty, every 25 ms for up to 5 s, as OpenCode's
-//! own CLI does (`cli/src/services/plugin-startup.ts`). 2.4.0 stopped every
+//! plugin list until it is non-empty, every 25 ms, as OpenCode's own CLI does
+//! (`cli/src/services/plugin-startup.ts`), but for as long as a session does
+//! instead of its 5 s: a busy computer needs that, and has only some of the list
+//! until then, which is an error and not the list. 2.4.0 stopped every
 //! endpoint waiting for plugins, so the default model answers at once (with
 //! `null` until they load) and only the poll still waits; measured on 2.4.1,
 //! the plugin list and the integration list fill at the same moment.
 //!
 //! Secrets travel one way. A key goes to OpenCode in a request body (never on a
 //! command line), and nothing this module returns carries one: the integration
-//! list holds ids, labels and methods only. The credential list it reads to
-//! disconnect does carry each secret, and is dropped right there.
+//! list holds ids, labels and methods only. The credential list, which it reads
+//! to disconnect and for the emails of accounts, does carry each secret, as the
+//! provider list does, and is dropped right there.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
+use codeg_protocol::agent::AgentInstanceId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 
 use crate::acp::error::AcpError;
-use crate::acp::registry::{self, AgentDistribution};
+use crate::acp::stderr_tail::StderrTail;
+use crate::driver::process::{ChildProcess, LaunchSpec};
+use crate::drivers::opencode::client::SERVER_USER;
+use crate::drivers::opencode::server::{listen, StartError};
+use crate::drivers::opencode::{PLUGINS_WAIT, STILL_LOADING};
 use crate::models::agent::AgentType;
-
-/// How long the helper may take to print its URL. A first start under an
-/// antivirus scan, or one that migrates a large database, can be slow.
-const READY_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Bound on each HTTP call. Through 2.3.x the readiness call waits for the
 /// first plugin generation, which may install plugins.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// How often, and for how long, [`ServerClient::ready`] polls the plugin list,
-/// OpenCode's own CLI's numbers (`waitForPlugins`).
-const PLUGIN_POLL_INTERVAL: Duration = Duration::from_millis(25);
-const PLUGIN_POLL_LIMIT: Duration = Duration::from_secs(5);
+/// Bound on [`providers`] as a whole, which the user waits for in a dialog. The
+/// client waits a little longer (`OPENCODE_HELPER_MS` in `src/lib/api.ts`).
+const PROVIDERS_TIMEOUT: Duration = Duration::from_secs(90);
 
-/// The basic-auth user OpenCode's server expects with `OPENCODE_PASSWORD`.
-const SERVER_USER: &str = "opencode";
+/// How often [`ServerClient::ready`] polls the plugin list.
+const PLUGIN_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// One authentication method of an integration, as OpenCode lists it: `key`,
 /// `env`, `oauth`, `external` or `command`. Passed through as-is apart from
@@ -123,6 +125,52 @@ pub struct OpenCodeIntegration {
     pub connections: Vec<OpenCodeConnection>,
 }
 
+/// A provider a session could run on now: OpenCode has models of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenCodeProvider {
+    pub id: String,
+    pub name: String,
+    /// Whose login it is, when OpenCode says so.
+    pub account: Option<String>,
+}
+
+/// A model of `/api/model`, which lists the ones a session offers.
+#[derive(Debug, Deserialize)]
+struct ListedModel {
+    #[serde(rename = "providerID")]
+    provider_id: String,
+}
+
+/// A provider of `/api/provider`, which lists every one OpenCode knows. Its
+/// `settings`, which hold the key, are deliberately not read.
+#[derive(Debug, Deserialize)]
+struct ListedProvider {
+    id: String,
+    name: String,
+    #[serde(rename = "integrationID", default)]
+    integration_id: Option<String>,
+}
+
+/// The email some logins keep beside their tokens, and nothing else of them.
+#[derive(Debug, Deserialize)]
+struct CredentialEmail {
+    id: String,
+    #[serde(default)]
+    value: Option<CredentialEmailValue>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CredentialEmailValue {
+    #[serde(default)]
+    metadata: Option<CredentialEmailMetadata>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CredentialEmailMetadata {
+    #[serde(default)]
+    email: Option<String>,
+}
+
 /// The fields of a stored credential this module looks at. `value` (the
 /// secret) is deliberately not one of them, so it is never even deserialized.
 #[derive(Debug, Deserialize)]
@@ -163,6 +211,63 @@ fn integrations_from_response(body: &str) -> Result<Vec<OpenCodeIntegration>, Ac
             integration
         })
         .collect())
+}
+
+/// The providers of `models`, in their order, by the names of `known`, each
+/// with whose login it uses.
+fn providers_of(
+    models: Vec<ListedModel>,
+    known: &[ListedProvider],
+    integrations: &[OpenCodeIntegration],
+    emails: &BTreeMap<String, String>,
+) -> Vec<OpenCodeProvider> {
+    let mut providers: Vec<OpenCodeProvider> = Vec::new();
+    for ListedModel { provider_id: id } in models {
+        if providers.iter().any(|provider| provider.id == id) {
+            continue;
+        }
+        let provider = known.iter().find(|provider| provider.id == id);
+        let integration_id = provider
+            .and_then(|provider| provider.integration_id.as_deref())
+            .unwrap_or(&id);
+        let account = integrations
+            .iter()
+            .find(|integration| integration.id == integration_id)
+            .and_then(|integration| {
+                let name = provider.map(|provider| provider.name.as_str());
+                account_of(integration, name, emails)
+            });
+        providers.push(OpenCodeProvider {
+            name: provider.map_or_else(|| id.clone(), |provider| provider.name.clone()),
+            id,
+            account,
+        });
+    }
+    providers
+}
+
+/// Whose login `integration` uses: its email, else the label the user gave it.
+/// OpenCode labels a credential after the provider or the method when the user
+/// gives it none, which says nothing.
+fn account_of(
+    integration: &OpenCodeIntegration,
+    provider_name: Option<&str>,
+    emails: &BTreeMap<String, String>,
+) -> Option<String> {
+    let connection = integration.connections.iter().find(|one| one.active)?;
+    let email = connection.id.as_ref().and_then(|id| emails.get(id));
+    if let Some(email) = email {
+        return Some(email.clone());
+    }
+    let label = connection.label.as_deref()?.trim();
+    let given = integration
+        .methods
+        .iter()
+        .filter_map(|method| method.label.as_deref())
+        .chain(provider_name)
+        .chain([integration.name.as_str(), integration.id.as_str()])
+        .all(|default| !label.eq_ignore_ascii_case(default.trim()));
+    (given && !label.is_empty()).then(|| label.to_string())
 }
 
 /// The message OpenCode put in an error response (`{"_tag": …, "message": …}`),
@@ -243,13 +348,13 @@ impl ServerClient {
     /// Wait for the first plugin generation, so integrations declared in the
     /// config exist before anything addresses them. The default model is
     /// what waits through 2.3.x; the plugin list is polled for 2.4.0 on,
-    /// where nothing waits. Like OpenCode's CLI, the poll gives up quietly:
-    /// a list that stays empty, or an error, leaves the next call to report
-    /// what is missing.
-    async fn ready(&self) -> Result<(), AcpError> {
+    /// where nothing waits. An error leaves the next call to report what is
+    /// missing. A list that is still empty after `limit` is an error itself:
+    /// what is listed then lacks providers, and nothing says so.
+    async fn ready(&self, limit: Duration) -> Result<(), AcpError> {
         self.send(reqwest::Method::GET, "/api/model/default", true, None)
             .await?;
-        let deadline = tokio::time::Instant::now() + PLUGIN_POLL_LIMIT;
+        let deadline = tokio::time::Instant::now() + limit;
         loop {
             let Ok(body) = self
                 .send(reqwest::Method::GET, "/api/plugin", true, None)
@@ -259,8 +364,11 @@ impl ServerClient {
             };
             let loaded = serde_json::from_str::<DataEnvelope<Vec<Value>>>(&body)
                 .is_ok_and(|plugins| !plugins.data.is_empty());
-            if loaded || tokio::time::Instant::now() >= deadline {
+            if loaded {
                 return Ok(());
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(AcpError::protocol(STILL_LOADING));
             }
             tokio::time::sleep(PLUGIN_POLL_INTERVAL).await;
         }
@@ -271,6 +379,37 @@ impl ServerClient {
             .send(reqwest::Method::GET, "/api/integration", true, None)
             .await?;
         integrations_from_response(&body)
+    }
+
+    async fn listed<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        located: bool,
+    ) -> Result<Vec<T>, AcpError> {
+        let body = self
+            .send(reqwest::Method::GET, path, located, None)
+            .await?;
+        let envelope: DataEnvelope<Vec<T>> = serde_json::from_str(&body)
+            .map_err(|e| AcpError::protocol(format!("unexpected answer to {path}: {e}")))?;
+        Ok(envelope.data)
+    }
+
+    async fn providers(&self) -> Result<Vec<OpenCodeProvider>, AcpError> {
+        let models: Vec<ListedModel> = self.listed("/api/model", true).await?;
+        let known: Vec<ListedProvider> = self.listed("/api/provider", true).await?;
+        let integrations = self.integrations().await?;
+        // Only for the names of accounts: the list is right without them.
+        let emails = self
+            .listed::<CredentialEmail>("/api/credential", false)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|credential| {
+                let email = credential.value?.metadata?.email?;
+                Some((credential.id, email))
+            })
+            .collect();
+        Ok(providers_of(models, &known, &integrations, &emails))
     }
 
     async fn connect_key(
@@ -353,132 +492,50 @@ impl ServerClient {
     }
 }
 
-/// A running `opencode serve --stdio --port 0` and a client for it. Dropping it
-/// kills the process; [`Helper::finish`] closes its lease instead and lets it
-/// exit on its own.
+/// A running `opencode serve --stdio --port 0` and a client for it. Its lease is
+/// closed when it is dropped, too; [`Helper::finish`] waits until it has gone.
 struct Helper {
-    child: tokio::process::Child,
+    process: ChildProcess,
     client: ServerClient,
 }
 
 impl Helper {
-    async fn start(bin: &Path, env: &[(String, String)], cwd: &Path) -> Result<Self, AcpError> {
-        let password = uuid::Uuid::new_v4().simple().to_string();
-        let mut command = crate::process::tokio_command(bin);
-        command
-            .args(["serve", "--stdio", "--port", "0"])
-            .current_dir(cwd)
-            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-            .env("OPENCODE_PASSWORD", &password)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        let mut child = command
-            .spawn()
-            .map_err(|e| AcpError::SpawnFailed(format!("{}: {e}", bin.display())))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| AcpError::protocol("OpenCode helper has no stdout"))?;
-        let mut stderr = child.stderr.take();
-
-        let mut lines = BufReader::new(stdout).lines();
-        let first = tokio::time::timeout(READY_TIMEOUT, lines.next_line()).await;
-        let url = match first {
-            Ok(Ok(Some(line))) => serde_json::from_str::<Value>(line.trim())
-                .ok()
-                .and_then(|value| value.get("url").and_then(Value::as_str).map(str::to_string)),
-            _ => None,
+    async fn start(bin: &Path, env: Vec<(String, String)>, cwd: &Path) -> Result<Self, AcpError> {
+        let launch = LaunchSpec {
+            env,
+            current_dir: Some(cwd.to_path_buf()),
+            ..LaunchSpec::new(bin)
         };
-        let Some(url) = url else {
-            let _ = child.start_kill();
-            let mut tail = String::new();
-            if let Some(stderr) = stderr.as_mut() {
-                let mut buf = Vec::new();
-                let _ = tokio::time::timeout(
-                    Duration::from_secs(2),
-                    stderr.take(16 * 1024).read_to_end(&mut buf),
-                )
-                .await;
-                tail = String::from_utf8_lossy(&buf).trim().to_string();
-            }
-            return Err(AcpError::protocol(if tail.is_empty() {
-                format!("OpenCode ({}) did not start its server", bin.display())
-            } else {
-                format!(
-                    "OpenCode ({}) did not start its server: {}",
-                    bin.display(),
-                    tail.lines().last().unwrap_or_default()
-                )
-            }));
+        let stderr = Arc::new(StderrTail::new());
+        let server = listen(&launch, &stderr).await.map_err(|error| match error {
+            StartError::Spawn(reason) => AcpError::SpawnFailed(reason),
+            error => AcpError::protocol(format!(
+                "OpenCode ({}) did not start its server: {error}",
+                bin.display()
+            )),
+        })?;
+        let client = ServerClient::new(&server.url, &server.password, &cwd.to_string_lossy())?;
+        let helper = Self {
+            process: server.process,
+            client,
         };
-        // Drain the rest of both streams so a chatty server can never block
-        // on a full pipe.
-        tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
-        if let Some(mut stderr) = stderr {
-            tokio::spawn(async move {
-                let _ = tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await;
-            });
-        }
-
-        let client = ServerClient::new(&url, &password, &cwd.to_string_lossy())?;
-        let helper = Self { child, client };
-        helper.client.ready().await?;
+        helper.client.ready(PLUGINS_WAIT).await?;
         Ok(helper)
     }
 
     /// Close the lease and give the server a moment to exit by itself.
-    async fn finish(mut self) {
-        drop(self.child.stdin.take());
-        if tokio::time::timeout(Duration::from_secs(5), self.child.wait())
-            .await
-            .is_err()
-        {
-            let _ = self.child.start_kill();
-        }
+    async fn finish(self) {
+        self.process.shutdown().await;
     }
 }
 
-/// The OpenCode codeg would launch for a session: the best managed install,
-/// else one on PATH. A 1.x build has no credential API, so it is refused the
-/// same way a session refuses it.
+/// The OpenCode a session runs.
 async fn resolve_binary() -> Result<PathBuf, AcpError> {
-    let meta = registry::get_agent_meta(AgentType::OpenCode);
-    let AgentDistribution::Binary {
-        cmd,
-        version: pinned,
-        ..
-    } = meta.distribution
-    else {
-        return Err(AcpError::protocol("OpenCode is not a binary agent"));
+    let Some(clis) = crate::drivers::runtime::for_kind(AgentType::OpenCode) else {
+        return Err(AcpError::protocol("Codeg is still starting; try again in a moment"));
     };
-    let (bin, label) =
-        match crate::acp::binary_cache::find_best_cached_binary_for_agent(AgentType::OpenCode, cmd)? {
-            Some((path, version)) => (path, Some(version)),
-            None => (
-                crate::commands::acp::resolve_system_agent_binary_for(AgentType::OpenCode, cmd)
-                    .ok_or_else(|| {
-                        AcpError::SdkNotInstalled(
-                            "OpenCode is not installed. Install it in Agent Settings to connect providers."
-                                .to_string(),
-                        )
-                    })?,
-                None,
-            ),
-        };
-    if let Some(version) = crate::acp::opencode_launch::pre_v2_runtime(&bin, label.as_deref()).await
-    {
-        return Err(AcpError::AgentRuntimeOutdated(
-            crate::acp::opencode_launch::runtime_outdated_message(
-                &version,
-                &bin,
-                label.is_some(),
-                pinned,
-            ),
-        ));
-    }
-    Ok(bin)
+    let own = AgentInstanceId::default_for(AgentType::OpenCode);
+    Ok(clis.locate(&own).await?.program)
 }
 
 /// The empty directory the helper runs in, so no project's config is loaded.
@@ -495,9 +552,9 @@ async fn start_helper(
     data_dir: &Path,
 ) -> Result<Helper, AcpError> {
     let bin = resolve_binary().await?;
-    let env = crate::acp::connection::opencode_helper_env(runtime_env);
+    let env = crate::acp::dialect::opencode::opencode_helper_env(runtime_env);
     let cwd = helper_directory(data_dir)?;
-    Helper::start(&bin, &env, &cwd).await
+    Helper::start(&bin, env, &cwd).await
 }
 
 /// Every integration OpenCode knows, with how each is connected.
@@ -509,6 +566,27 @@ pub async fn list(
     let result = helper.client.integrations().await;
     helper.finish().await;
     result
+}
+
+/// The providers a session could run on now.
+pub async fn providers(
+    runtime_env: &BTreeMap<String, String>,
+    data_dir: &Path,
+) -> Result<Vec<OpenCodeProvider>, AcpError> {
+    let listing = async {
+        let helper = start_helper(runtime_env, data_dir).await?;
+        let result = helper.client.providers().await;
+        helper.finish().await;
+        result
+    };
+    tokio::time::timeout(PROVIDERS_TIMEOUT, listing)
+        .await
+        .unwrap_or_else(|_| {
+            Err(AcpError::protocol(format!(
+                "OpenCode did not list its providers within {} seconds",
+                PROVIDERS_TIMEOUT.as_secs()
+            )))
+        })
 }
 
 /// Store `key` for `integration_id`, making it the credential OpenCode uses,
@@ -780,7 +858,7 @@ mod tests {
         let client =
             ServerClient::new(&base, "pw", "/data/opencode/credentials-cwd").expect("client");
 
-        client.ready().await.expect("ready");
+        client.ready(PLUGINS_WAIT).await.expect("ready");
         client
             .connect_key("deepseek", "sk-1", None)
             .await
@@ -849,8 +927,8 @@ mod tests {
 
     /// 2.4.0 on answers the default model before the plugins load, and lists
     /// no integration until they have: readiness waits for a non-empty plugin
-    /// list. A server without that route, or whose list stays empty past the
-    /// limit, is not held up beyond it.
+    /// list. A server without that route is not held up, and one whose list stays
+    /// empty past the limit is said to be still loading.
     #[tokio::test]
     async fn readiness_waits_for_the_plugins_to_load() {
         let stub = Stub {
@@ -859,7 +937,7 @@ mod tests {
         };
         let base = serve_stub(stub.clone()).await;
         let client = ServerClient::new(&base, "pw", "/x").expect("client");
-        client.ready().await.expect("ready");
+        client.ready(PLUGINS_WAIT).await.expect("ready");
         assert_eq!(*stub.plugin_lists.lock().unwrap(), 4);
         assert_eq!(
             stub.log.lock().unwrap().clone(),
@@ -875,10 +953,102 @@ mod tests {
         let without_route = Stub::default();
         let base = serve_stub(without_route.clone()).await;
         let client = ServerClient::new(&base, "pw", "/x").expect("client");
-        client.ready().await.expect("ready without a plugin route");
+        let ready = client.ready(PLUGINS_WAIT).await;
+        ready.expect("ready without a plugin route");
         assert_eq!(
             without_route.log.lock().unwrap().clone(),
             ["ready /x", "plugins /x"]
+        );
+
+        let slow = Stub {
+            empty_plugin_lists: Some(usize::MAX),
+            ..Stub::default()
+        };
+        let base = serve_stub(slow).await;
+        let client = ServerClient::new(&base, "pw", "/x").expect("client");
+        let error = client.ready(Duration::from_millis(100)).await.unwrap_err();
+        assert!(error.to_string().contains(STILL_LOADING), "{error}");
+    }
+
+    /// The providers of the models a session offers, not all OpenCode knows,
+    /// each with whose login it uses when OpenCode says so.
+    #[tokio::test]
+    async fn the_providers_are_those_with_models_and_whose_they_are() {
+        use axum::routing::get;
+        use axum::{Json, Router};
+
+        let answers = |body: Value| get(move || async move { Json(body) });
+        let app = Router::new()
+            .route(
+                "/api/model",
+                answers(serde_json::json!({"data": [
+                    {"id": "gpt-5", "providerID": "openai"},
+                    {"id": "m1", "providerID": "work"},
+                    {"id": "gpt-5-mini", "providerID": "openai"},
+                    {"id": "d1", "providerID": "deepseek"},
+                    {"id": "x1", "providerID": "unknown"},
+                ]})),
+            )
+            .route(
+                "/api/provider",
+                answers(serde_json::json!({"data": [
+                    {"id": "anthropic", "name": "Anthropic"},
+                    {"id": "openai", "name": "OpenAI", "settings": {"apiKey": "sk-leak"}},
+                    {"id": "work", "name": "Work", "integrationID": "gateway"},
+                    {"id": "deepseek", "name": "DeepSeek"},
+                ]})),
+            )
+            .route(
+                "/api/integration",
+                answers(serde_json::json!({"data": [
+                    {"id": "openai", "name": "OpenAI",
+                     "methods": [{"type": "oauth", "label": "ChatGPT"}],
+                     "connections": [
+                        {"type": "credential", "id": "cred_1", "label": "ChatGPT"},
+                     ]},
+                    {"id": "gateway", "name": "Gateway", "methods": [],
+                     "connections": [
+                        {"type": "credential", "id": "cred_2", "label": "Team key"},
+                     ]},
+                    {"id": "deepseek", "name": "DeepSeek", "methods": [],
+                     "connections": [
+                        {"type": "credential", "id": "cred_3", "label": "DeepSeek"},
+                        {"type": "credential", "id": "cred_4", "label": "Not in use"},
+                     ]},
+                ]})),
+            )
+            .route(
+                "/api/credential",
+                answers(serde_json::json!({"data": [
+                    {"id": "cred_1", "value": {"type": "oauth", "access": "sk-leak",
+                     "metadata": {"email": "me@example.invalid"}}},
+                    {"id": "cred_2", "value": {"type": "key", "key": "sk-leak"}},
+                    {"id": "cred_3"},
+                ]})),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let base = format!("http://{}", listener.local_addr().expect("addr"));
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("serve");
+        });
+
+        let client = ServerClient::new(&base, "pw", "/x").expect("client");
+        let providers = client.providers().await.expect("providers");
+        let one = |id: &str, name: &str, account: Option<&str>| OpenCodeProvider {
+            id: id.to_string(),
+            name: name.to_string(),
+            account: account.map(str::to_string),
+        };
+        assert_eq!(
+            providers,
+            [
+                one("openai", "OpenAI", Some("me@example.invalid")),
+                one("work", "Work", Some("Team key")),
+                one("deepseek", "DeepSeek", None),
+                one("unknown", "unknown", None),
+            ]
         );
     }
 
@@ -886,7 +1056,7 @@ mod tests {
     async fn a_wrong_password_is_reported_not_retried() {
         let base = serve_stub(Stub::default()).await;
         let client = ServerClient::new(&base, "wrong", "/x").expect("client");
-        let err = client.ready().await.unwrap_err();
+        let err = client.ready(PLUGINS_WAIT).await.unwrap_err();
         assert!(err.to_string().contains("401"), "{err}");
     }
 

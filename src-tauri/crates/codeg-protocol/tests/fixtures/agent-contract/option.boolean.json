@@ -1,0 +1,10 @@
+{
+  "id": "plan_mode",
+  "name": "Plan",
+  "category": "mode",
+  "type": "boolean",
+  "value": true,
+  "apply": "new_session",
+  "pending": { "value": false, "wait": "restarting" },
+  "value_source": "reported"
+}

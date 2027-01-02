@@ -120,10 +120,11 @@ function Ending({ ending }: { ending: ReplyEnding }) {
       tone = "text-red-700 dark:text-red-300"
       break
     case "interrupted":
-      if (ending.why === "preempted") {
-        // It stopped so the owner's message could go first: nothing went
-        // wrong, so no warning colour.
-        text = t("preempted")
+      if (ending.why === "preempted" || ending.why === "switch") {
+        // It stopped so the owner's message could go first, or to start
+        // over where they moved the assistant: nothing went wrong, so no
+        // warning colour.
+        text = t(ending.why)
         Icon = CornerDownRight
         break
       }

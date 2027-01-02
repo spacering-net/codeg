@@ -402,6 +402,7 @@ export function ComposerInvocationsPopup({
         pointerEvents: "auto",
       }}
       data-placement={pos?.placement}
+      data-decor-part="menu"
       className="flex max-h-[min(16rem,40dvh)] flex-col overflow-hidden rounded-xl border border-border bg-popover shadow-lg"
     >
       <div ref={listRef} className="flex-1 overflow-y-auto p-1">
@@ -409,6 +410,8 @@ export function ComposerInvocationsPopup({
           <button
             key={`cmd-${cmd.name}`}
             type="button"
+            data-decor-part="menuItem"
+            data-active={i === inv.activeIndex}
             className={cn(
               "flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm",
               i === inv.activeIndex
@@ -433,6 +436,8 @@ export function ComposerInvocationsPopup({
             <button
               key={`skill-${skill.scope}-${skill.id}`}
               type="button"
+              data-decor-part="menuItem"
+              data-active={absoluteIndex === inv.activeIndex}
               className={cn(
                 "flex w-full items-start gap-2 rounded-lg px-3 py-2 text-left text-sm",
                 absoluteIndex === inv.activeIndex

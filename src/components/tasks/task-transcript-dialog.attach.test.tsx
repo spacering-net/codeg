@@ -131,16 +131,25 @@ beforeEach(() => {
 })
 
 describe("work-task transcript dialog attach", () => {
-  it("attaches to the live connection with hydration", async () => {
+  it("attaches to the live connection", async () => {
     await mount(makeTask("running", "conn-a"))
     expect(attachDelegationChild).toHaveBeenCalledTimes(1)
     expect(attachDelegationChild.mock.calls[0][0]).toMatchObject({
       connectionId: "conn-a",
       parentConnectionId: "conn-a",
-      parentToolUseId: "work-task-9",
-      hydrate: true,
     })
     expect(renderedConnectionId).toBe("conn-a")
+  })
+
+  it("attaches as the agent alone when the task names an account", async () => {
+    await mount(
+      makeTask("running", "conn-a", {
+        config: { agent_type: "codex@work" },
+      } as unknown as Partial<WorkTask>)
+    )
+    expect(attachDelegationChild.mock.calls[0][0]).toMatchObject({
+      agentType: "codex",
+    })
   })
 
   it("never attaches for a task that settled long ago", async () => {

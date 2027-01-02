@@ -1,0 +1,29 @@
+{
+ "info": {
+  "id": "01a2bb03-7bd9-7531-ac6a-42a1d83dc5ec",
+  "cwd": "/NDLIVE/ws/fork"
+ },
+ "agent_id": "ag1.7b2a42da1c9b4b4ab3adbed6e2060877",
+ "attempt_id": "at1.9d083ecc8aa047b0bdf7cc1c96e29673",
+ "session_summary": "two",
+ "created_at": "2026-12-28T04:58:17.485231Z",
+ "updated_at": "2026-12-28T04:58:18.550245Z",
+ "num_messages": 13,
+ "num_chat_messages": 12,
+ "current_model_id": "fake-1",
+ "parent_session_id": "01a2bb03-773e-7660-8bfa-9a03991119a4",
+ "forked_at": "2026-12-28T04:58:17.485231Z",
+ "next_trace_turn": 1,
+ "chat_format_version": 1,
+ "session_kind": "fork",
+ "head_commit": "440389ddf40f6f2497f23779e8f88c934094e2f0",
+ "head_branch": "master",
+ "request_id": "ef64a317-9e36-4f7e-838a-0ab5225b88bc",
+ "grok_home": "/NDLIVE/home-fork/grok",
+ "last_active_at": "2026-12-28T04:58:18.460195Z",
+ "generated_title": "two",
+ "agent_name": "grok-build-plan",
+ "sandbox_profile": "off",
+ "last_turn_summary": "in the fork",
+ "last_turn_summary_prompt_id": "ef64a317-9e36-4f7e-838a-0ab5225b88bc"
+}

@@ -1,16 +1,17 @@
 //! Balances and coding-plan windows of the model providers an agent is bound
-//! to, read with the key codeg already holds for the binding. Only endpoints
-//! a peer reads and parses are here (plan §6.3): DeepSeek (orca
-//! `deepseek-fetcher.ts`), Zhipu / Z.ai (orca `zcode-usage-fetcher.ts`),
-//! MiniMax (paseo `minimax-usage-source`) and OpenRouter spend (paseo
-//! `openrouter-host-usage-source`).
+//! to, read with the key codeg already holds for the binding (plan §6.3):
+//! DeepSeek, Zhipu / Z.ai, MiniMax and OpenRouter spend. MiniMax has
+//! documented another endpoint since
+//! (`platform.minimax.io/docs/m-plan/usage-rules`), which is asked first.
 
+use std::future::Future;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
-use crate::usage_limits::http;
+use crate::sources::credential_fingerprint;
+use crate::usage_limits::http::{self, HttpAnswer};
 use crate::usage_limits::model::{
     BalanceUnit, UsageBalance, UsageFigures, UsageProblem, UsageSource, UsageWindow, WindowKind,
 };
@@ -20,11 +21,17 @@ use super::{clamp_percent, digest, number, report_id, title_case, Attempt, Failu
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 
+/// The models of a MiniMax plan that its five-hour window holds for (M3 and
+/// M3.1 Flash). By its documentation M4, DeepSeek and the image and video
+/// models draw on the week alone; with the older Token Plan they don't, but
+/// the answer doesn't tell which plan it is.
+const MINIMAX_INTERVAL_MODELS: &str = "MiniMax-M3";
+
+/// One report for one key at one service, whichever source or model provider
+/// holds it. The id is a digest; the key can't be read from it.
 pub fn provider_report_id(target: &ProviderTarget) -> String {
-    report_id(
-        target.source.as_str(),
-        &format!("provider:{}:{}", target.provider_id, target.host),
-    )
+    let key = credential_fingerprint(&target.api_key);
+    report_id(target.source.as_str(), &format!("key:{key}:{}", target.host))
 }
 
 pub fn fingerprint(target: &ProviderTarget) -> String {
@@ -61,8 +68,11 @@ async fn read(target: &ProviderTarget, now: DateTime<Utc>) -> Result<Fetched, Fa
             ],
         ),
         UsageSource::MiniMax => (
-            format!("https://{}/v1/token_plan/remains", target.host),
-            vec!["api.minimax.io", "api.minimaxi.com"],
+            format!(
+                "https://{}/backend/account/token_plan/remains_percent",
+                target.host
+            ),
+            vec!["api.minimax.io", "api.minimax.cn", "api.minimaxi.com"],
             vec![("Authorization", bearer), ("Accept", json)],
         ),
         UsageSource::OpenRouter => (
@@ -77,9 +87,14 @@ async fn read(target: &ProviderTarget, now: DateTime<Utc>) -> Result<Fetched, Fa
             )))
         }
     };
-    let answer = http::get(&url, &hosts, &headers, key, TIMEOUT)
-        .await
-        .map_err(Failure::new)?;
+    let older = (target.source == UsageSource::MiniMax)
+        .then(|| format!("https://{}/v1/token_plan/remains", target.host));
+    let answer = answer_of(url, older, |url| {
+        let (hosts, headers) = (&hosts, &headers);
+        async move { http::get(&url, hosts, headers, key, TIMEOUT).await }
+    })
+    .await
+    .map_err(Failure::new)?;
     if answer.status == 429 {
         return Err(Failure {
             problem: UsageProblem::Failed {
@@ -106,6 +121,23 @@ async fn read(target: &ProviderTarget, now: DateTime<Utc>) -> Result<Fetched, Fa
         account_label: None,
         plan_label,
     })
+}
+
+/// What `url` answers or, on a host that doesn't have it, the `older` one.
+async fn answer_of<F, Fut>(
+    url: String,
+    older: Option<String>,
+    get: F,
+) -> Result<HttpAnswer, UsageProblem>
+where
+    F: Fn(String) -> Fut,
+    Fut: Future<Output = Result<HttpAnswer, UsageProblem>>,
+{
+    let answer = get(url).await?;
+    match older {
+        Some(older) if answer.status == 404 => get(older).await,
+        _ => Ok(answer),
+    }
 }
 
 /// `balance_infos[]` with decimal strings, one balance per currency (USD and
@@ -226,7 +258,7 @@ pub fn parse_zhipu(
         };
         let mut resets_at = number(limit.get("nextResetTime")).and_then(super::epoch);
         // A five-hour window whose reset is more than five hours out is a
-        // stale marker, not this window's (orca).
+        // stale marker, not this window's.
         if mins == 300.0 && resets_at.is_some_and(|at| at > now + chrono::Duration::minutes(301)) {
             resets_at = None;
         }
@@ -291,6 +323,30 @@ pub fn parse_zhipu(
     ))
 }
 
+/// How much of a MiniMax window (`interval`, `weekly`) is used, in percent;
+/// `None` for one the plan doesn't have.
+fn minimax_used(model: &Value, window: &str) -> Option<f64> {
+    let field = |name: &str| model.get(format!("current_{window}_{name}"));
+    // Documented: 1 is active, 2 used up, 3 no such limit.
+    if number(field("status")) == Some(3.0) {
+        return None;
+    }
+    // `"8%"`.
+    let percent = |name: &str| {
+        let text = field(name)?.as_str()?;
+        number(Some(&Value::from(text.trim().trim_end_matches('%'))))
+    };
+    if let Some(left) = number(field("remaining_percent")) {
+        return Some(clamp_percent(100.0 - left));
+    }
+    let (used, total) = match percent("used_percent").zip(percent("total_percent")) {
+        Some(percents) => percents,
+        None => number(field("usage_count")).zip(number(field("total_count")))?,
+    };
+    (total > 0.0).then(|| clamp_percent(used / total * 100.0))
+}
+
+/// Reads both of its answers: the documented one, and the one from before it.
 pub fn parse_minimax(body: &Value) -> Result<UsageFigures, Failure> {
     if let Some(code) = number(body.pointer("/base_resp/status_code")) {
         if code != 0.0 {
@@ -302,15 +358,6 @@ pub fn parse_minimax(body: &Value) -> Result<UsageFigures, Failure> {
             }));
         }
     }
-    let used_from = |remaining_percent: Option<f64>, total: Option<f64>, used: Option<f64>| match (
-        remaining_percent,
-        total,
-        used,
-    ) {
-        (Some(left), _, _) => Some(clamp_percent(100.0 - left)),
-        (None, Some(total), Some(used)) if total > 0.0 => Some(clamp_percent(used / total * 100.0)),
-        _ => None,
-    };
     let mut windows = Vec::new();
     for model in body
         .get("model_remains")
@@ -325,11 +372,7 @@ pub fn parse_minimax(body: &Value) -> Result<UsageFigures, Failure> {
             .filter(|n| !n.is_empty())
             .unwrap_or("token-plan")
             .to_string();
-        if let Some(used) = used_from(
-            number(model.get("current_interval_remaining_percent")),
-            number(model.get("current_interval_total_count")),
-            number(model.get("current_interval_usage_count")),
-        ) {
+        if let Some(used) = minimax_used(model, "interval") {
             windows.push(UsageWindow {
                 id: format!("minimax:interval:{name}"),
                 kind: WindowKind::Session,
@@ -338,14 +381,10 @@ pub fn parse_minimax(body: &Value) -> Result<UsageFigures, Failure> {
                 used_percent: used,
                 resets_at: number(model.get("end_time")).and_then(super::epoch),
                 duration_mins: None,
-                model_scope: Vec::new(),
+                model_scope: vec![MINIMAX_INTERVAL_MODELS.to_string()],
             });
         }
-        if let Some(used) = used_from(
-            number(model.get("current_weekly_remaining_percent")),
-            number(model.get("current_weekly_total_count")),
-            number(model.get("current_weekly_usage_count")),
-        ) {
+        if let Some(used) = minimax_used(model, "weekly") {
             windows.push(UsageWindow {
                 id: format!("minimax:weekly:{name}"),
                 kind: WindowKind::Weekly,
@@ -400,7 +439,9 @@ pub fn parse_openrouter(body: &Value) -> Result<UsageFigures, Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::usage_limits::evidence::{headroom, Observation};
     use serde_json::json;
+    use std::collections::HashMap;
 
     fn now() -> DateTime<Utc> {
         DateTime::parse_from_rfc3339("2026-12-06T10:00:00Z")
@@ -497,6 +538,106 @@ mod tests {
                 message: Some("no token plan".into())
             }
         );
+    }
+
+    #[test]
+    fn minimax_answers_with_what_is_used_of_the_windows_a_plan_has() {
+        // The documented example.
+        let mut body = json!({
+            "model_remains": [{
+                "model_name": "general",
+                "current_interval_used_percent": "8%",
+                "current_interval_total_percent": "100%",
+                "current_interval_status": 1,
+                "end_time": 1796731215319_i64,
+                "remains_time": 1553506,
+                "current_weekly_used_percent": "19%",
+                "current_weekly_total_percent": "100%",
+                "current_weekly_status": 1,
+                "weekly_end_time": 1797274352477_i64,
+                "weekly_remains_time": 544690664
+            }],
+            "base_resp": {"status_code": 0, "status_msg": "success"}
+        });
+        let windows = |body: &Value| -> Vec<(String, f64, i64)> {
+            let figures = parse_minimax(body).unwrap();
+            let of = |w: UsageWindow| (w.id, w.used_percent, w.resets_at.unwrap().timestamp());
+            figures.windows.into_iter().map(of).collect()
+        };
+        let window = |id: &str, used: f64, resets_at: i64| (id.to_string(), used, resets_at);
+        let interval = window("minimax:interval:general", 8.0, 1_796_731_215);
+        let weekly = window("minimax:weekly:general", 19.0, 1_797_274_352);
+        assert_eq!(windows(&body), [interval, weekly.clone()]);
+
+        // The largest plan has a week only.
+        body["model_remains"][0]["current_interval_status"] = json!(3);
+        assert_eq!(windows(&body), [weekly]);
+    }
+
+    #[test]
+    fn a_minimax_plan_serves_its_weekly_models_once_the_five_hours_are_used_up() {
+        let left = |weekly: &str, model: Option<&str>| {
+            let body = json!({
+                "model_remains": [{
+                    "model_name": "general",
+                    "current_interval_used_percent": "100%",
+                    "current_interval_total_percent": "100%",
+                    "current_interval_status": 2,
+                    "end_time": 1796731215319_i64,
+                    "current_weekly_used_percent": weekly,
+                    "current_weekly_total_percent": "100%",
+                    "current_weekly_status": 1,
+                    "weekly_end_time": 1797274352477_i64
+                }],
+                "base_resp": {"status_code": 0, "status_msg": "success"}
+            });
+            let figures = parse_minimax(&body).unwrap();
+            let reported = HashMap::new();
+            let observed = Observation {
+                source: UsageSource::MiniMax,
+                figures: &figures,
+                read_at: Some(now()),
+                reported: &reported,
+            };
+            // 0 is what a source that is out has left.
+            headroom(None, Some(&observed), "minimax", model, now())
+        };
+        for model in ["MiniMax-M3.1-Flash", "MiniMax-M3"] {
+            assert_eq!(left("40%", Some(model)), Some(0.0), "{model}");
+        }
+        for model in ["MiniMax-M4", "MiniMax-M4[1m]", "DeepSeek-V4.1-Flash"] {
+            assert_eq!(left("40%", Some(model)), Some(60.0), "{model}");
+            assert_eq!(left("100%", Some(model)), Some(0.0), "{model}");
+        }
+        assert_eq!(left("40%", None), Some(60.0));
+    }
+
+    #[tokio::test]
+    async fn the_older_address_is_asked_only_where_the_new_one_is_missing() {
+        for (status, older, asked) in [
+            (404, Some("older"), vec!["new", "older"]),
+            (404, None, vec!["new"]),
+            (200, Some("older"), vec!["new"]),
+            (401, Some("older"), vec!["new"]),
+        ] {
+            let urls = std::cell::RefCell::new(Vec::new());
+            let answer = answer_of("new".into(), older.map(String::from), |url| {
+                let status = if url == "new" { status } else { 200 };
+                urls.borrow_mut().push(url);
+                async move {
+                    Ok(HttpAnswer {
+                        status,
+                        retry_after: None,
+                        body: String::new(),
+                    })
+                }
+            })
+            .await
+            .unwrap();
+            let last = if asked.len() == 2 { 200 } else { status };
+            assert_eq!(answer.status, last);
+            assert_eq!(urls.into_inner(), asked);
+        }
     }
 
     #[test]

@@ -7,17 +7,13 @@ import {
 
 import { isComposerChromeClick } from "@/components/chat/composer/composer-commands"
 import type { RichComposerHandle } from "@/components/chat/composer/rich-composer"
+import { isDirectPointer } from "@/lib/direct-pointer"
 
 /** The handlers to spread on a composer box's outer element. */
 export interface ComposerChromeFocusProps {
   onPointerDown: (event: PointerEvent<HTMLElement>) => void
   onClick: (event: MouseEvent<HTMLElement>) => void
   onMouseDown: (event: MouseEvent<HTMLElement>) => void
-}
-
-/** A pointer kind we know is not a mouse; anything unnamed is treated as one. */
-function isDirectPointer(pointerType: string | undefined): boolean {
-  return pointerType === "touch" || pointerType === "pen"
 }
 
 /**

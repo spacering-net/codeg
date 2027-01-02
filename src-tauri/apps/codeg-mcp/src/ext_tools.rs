@@ -16,10 +16,7 @@
 //!   carries its text and structured content, so no per-tool schema is needed
 //!   here (output validation happens in the parent);
 //! - a cancelled call drops its round trip; the parent takes the closed socket
-//!   as the cancel. The call is registered without an `external_handle`: the
-//!   companion's cancel path sends a handle to the *delegation* cancel
-//!   (`BrokerMessage::Cancel`), which is not where an extension call lives,
-//!   and closing the socket already reaches the parent at once.
+//!   as the cancel.
 //!
 //! Without the word, `CompanionFeatures::allows_tool` refuses every `ext_…`
 //! name and nothing here runs. This crate depends only on `codeg-protocol`
@@ -165,9 +162,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     #[cfg(unix)]
-    use crate::companion::{
-        dispatch_line, AssistantSupportProbe, CompanionFeatures, InflightCalls, LineAction,
-    };
+    use crate::companion::{dispatch_line, CompanionFeatures, InflightCalls, LineAction};
     #[cfg(unix)]
     use codeg_protocol::acp::delegation::transport::BrokerMessage;
 
@@ -176,13 +171,11 @@ mod tests {
     #[cfg(unix)]
     fn ctx_on(socket_path: &str, features: &str) -> CompanionContext {
         CompanionContext {
-            parent_connection_id: "p1".into(),
             socket_path: socket_path.to_owned(),
             token: "tok".into(),
             features: CompanionFeatures::parse(Some(features)),
             custom_agents: Vec::new(),
             disabled_agents: Vec::new(),
-            assistant_support: AssistantSupportProbe::default(),
             result_schema: Default::default(),
         }
     }
@@ -282,9 +275,6 @@ mod tests {
     async fn ext_tools_companion_lists_bound_tools_after_the_builtin_ones() {
         let dir = tempfile::tempdir_in("/tmp").unwrap();
         let (sock, seen) = fake_parent(&dir, |msg| match msg {
-            // A parent without assistants, so the delegation schema stays
-            // the embedded one.
-            BrokerMessage::Ping => Some(json!({ "ok": true })),
             BrokerMessage::ListExtensionTools(req) => {
                 assert_eq!(req.token, "tok");
                 Some(bound_tools())
@@ -305,7 +295,7 @@ mod tests {
             .collect();
         let n = names.len();
         assert!(n > 2, "{names:?}");
-        assert!(names.contains(&"delegate_to_agent"), "{names:?}");
+        assert!(names.contains(&"start_agent"), "{names:?}");
         assert_eq!(&names[n - 2..], ["ext_board__search", "ext_jira__get"]);
         assert!(names[..n - 2]
             .iter()
@@ -332,7 +322,6 @@ mod tests {
     async fn ext_tools_companion_hides_extension_tools_without_the_feature_word() {
         let dir = tempfile::tempdir_in("/tmp").unwrap();
         let (sock, seen) = fake_parent(&dir, |msg| match msg {
-            BrokerMessage::Ping => Some(json!({ "ok": true })),
             BrokerMessage::ListExtensionTools(_) => Some(bound_tools()),
             _ => None,
         });
@@ -417,7 +406,7 @@ mod tests {
     #[test]
     fn ext_tools_companion_namespace_is_the_ext_prefix() {
         assert!(is_extension_tool_name("ext_board__search"));
-        assert!(!is_extension_tool_name("delegate_to_agent"));
+        assert!(!is_extension_tool_name("start_agent"));
         assert!(!is_extension_tool_name("extension"));
     }
 

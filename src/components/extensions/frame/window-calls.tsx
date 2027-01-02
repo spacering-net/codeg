@@ -59,6 +59,7 @@ import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { useOptionalAuxPanelTabs } from "@/contexts/aux-panel-context"
 import { useOptionalWorkbenchRoute } from "@/contexts/workbench-route-context"
+import { toErrorMessage } from "@/lib/app-error"
 import { getOpenUrlOrigins, setOpenUrlOrigin } from "@/lib/extensions/api"
 import { EXT_ERROR_CODES } from "@/lib/extensions/errors"
 import type {
@@ -311,12 +312,7 @@ export function useFrameWindowCalls(
     openUrlTarget(current.target).then(
       () => current.resolve({ opened: true }),
       (error: unknown) =>
-        current.reject(
-          extError(
-            "unavailable",
-            error instanceof Error ? error.message : String(error)
-          )
-        )
+        current.reject(extError("unavailable", toErrorMessage(error)))
     )
     if (always && current.origin) {
       setOpenUrlOrigin(instance, current.origin, true).catch(

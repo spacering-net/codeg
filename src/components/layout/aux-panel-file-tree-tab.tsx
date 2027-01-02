@@ -28,7 +28,6 @@ import {
   useWorkspaceFileTabs,
 } from "@/contexts/workspace-context"
 import { useWorkspaceStateStore } from "@/hooks/use-workspace-state-store"
-import { detectPlatform } from "@/hooks/use-platform"
 import { findOwningFolder } from "@/lib/file-open-target"
 import { AuxPanelNoFolderEmpty } from "@/components/layout/aux-panel-no-folder-empty"
 import { WorkspaceDegradedBanner } from "@/components/layout/workspace-degraded-banner"
@@ -61,6 +60,7 @@ import {
   writeFileTreeDragData,
   type FileTreeDragPayload,
 } from "@/lib/file-tree-dnd"
+import { osDragClientPoint } from "@/lib/os-drag"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import {
   FOLDER_LINKS_CHANGED_EVENT,
@@ -2010,14 +2010,9 @@ export function FileTreeTab() {
       dragEndedRef.current = false
       const rootPath = folder?.path
       if (!rootPath) return
-      // Resolve one authoritative CSS-pixel point (`elementFromPoint`'s space).
-      // On macOS wry reports the drop in window points, which already equal CSS
-      // pixels (Tauri mislabels them "physical"), so use them as-is; elsewhere
-      // the position is genuinely physical and is scaled down by the DPR.
-      const scale =
-        detectPlatform() === "macos" ? 1 : window.devicePixelRatio || 1
+      const point = osDragClientPoint(position)
       const zone = resolveFileTreeDropZone(
-        document.elementFromPoint(position.x / scale, position.y / scale)
+        document.elementFromPoint(point.x, point.y)
       )
       if (!zone) return
       if (zone.kind === "dir") {
@@ -2050,20 +2045,17 @@ export function FileTreeTab() {
       const webview = getCurrentWebview()
       // Which directory zone (relative path; "" = root) the drag is over, or
       // null. Mirrors commitDesktopDrop's hit-test but for the live highlight:
-      // same authoritative-CSS-pixel scaling (macOS window points already equal
-      // CSS px; elsewhere physical ÷ DPR), and only a *droppable* directory
-      // (canMoveEntry) lights up — hovering a file, the composer, or an invalid
-      // target clears it.
+      // only a *droppable* directory (canMoveEntry) lights up — hovering a
+      // file, the composer, or an invalid target clears it.
       const resolveDesktopDropDir = (position: {
         x: number
         y: number
       }): string | null => {
         const src = dragSourceRef.current
         if (!src) return null
-        const scale =
-          detectPlatform() === "macos" ? 1 : window.devicePixelRatio || 1
+        const point = osDragClientPoint(position)
         const zone = resolveFileTreeDropZone(
-          document.elementFromPoint(position.x / scale, position.y / scale)
+          document.elementFromPoint(point.x, point.y)
         )
         return zone?.kind === "dir" && canMoveEntry(src, zone.destDir)
           ? zone.destDir
@@ -2414,10 +2406,7 @@ export function FileTreeTab() {
           worktree_branches: [],
           main_worktree_branch: null,
         })
-        const message =
-          branchesResult.reason instanceof Error
-            ? branchesResult.reason.message
-            : String(branchesResult.reason)
+        const message = toErrorMessage(branchesResult.reason)
         toast.error(t("toasts.loadBranchesFailed"), { description: message })
       }
 

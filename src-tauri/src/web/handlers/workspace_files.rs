@@ -231,6 +231,15 @@ fn header_safe_filename(name: &str) -> String {
 }
 
 fn attachment_header(name: &str) -> Option<HeaderValue> {
+    // `filename*` only where the plain form cannot say the name: Android's
+    // `URLUtil.guessFileName`, which WebView browsers name downloads with,
+    // does not take a header that has both, and names the file after the URL.
+    if name
+        .chars()
+        .all(|c| (c.is_ascii_graphic() || c == ' ') && !matches!(c, '"' | '\\' | '%'))
+    {
+        return HeaderValue::from_str(&format!("attachment; filename=\"{name}\"")).ok();
+    }
     HeaderValue::from_str(&format!(
         "attachment; filename=\"{}\"; filename*=UTF-8''{}",
         header_safe_filename(name),
@@ -597,15 +606,12 @@ async fn create_download_ticket_core(
     })
 }
 
-pub async fn consume_download_ticket(
+/// Streams what a ticket stands for. Public: the ticket is the capability.
+pub async fn download_by_ticket(
     Extension(state): Extension<Arc<AppState>>,
     AxumPath(ticket): AxumPath<String>,
 ) -> Result<Response, AppCommandError> {
-    let Some(ticket) = state
-        .workspace_transfer
-        .consume_download_ticket(&ticket)
-        .await
-    else {
+    let Some(ticket) = state.workspace_transfer.find_download_ticket(&ticket).await else {
         return Err(AppCommandError::not_found(
             "Download ticket is invalid or expired",
         ));
@@ -731,11 +737,13 @@ pub(crate) async fn stream_file_response(
     });
     let body = Body::from_stream(body_stream);
 
+    // The file's own type: Android gives a download the extension of the type
+    // it came with, so an `.apk` sent as a generic one is saved as `.bin`.
+    let mime = mime_guess::from_path(name).first_or_octet_stream();
     let mut headers = HeaderMap::new();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/octet-stream"),
-    );
+    if let Ok(v) = HeaderValue::from_str(mime.as_ref()) {
+        headers.insert(header::CONTENT_TYPE, v);
+    }
     if let Ok(v) = HeaderValue::from_str(&size.to_string()) {
         headers.insert(header::CONTENT_LENGTH, v);
     }
@@ -968,7 +976,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn create_download_ticket_for_file_is_consumed_once() {
+    async fn create_download_ticket_for_file_can_be_fetched_again() {
         let root = tempfile::tempdir().unwrap();
         let file_path = root.path().join("a.txt");
         tokio::fs::write(&file_path, b"hello").await.unwrap();
@@ -993,14 +1001,43 @@ mod tests {
             issued.url,
             format!("/api/workspace_download/{}", issued.ticket)
         );
-        assert!(manager
-            .consume_download_ticket(&issued.ticket)
-            .await
-            .is_some());
-        assert!(manager
-            .consume_download_ticket(&issued.ticket)
-            .await
-            .is_none());
+        for _ in 0..2 {
+            assert!(manager.find_download_ticket(&issued.ticket).await.is_some());
+        }
+    }
+
+    #[tokio::test]
+    async fn file_response_says_the_name_and_type_android_needs() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("file");
+        tokio::fs::write(&path, b"hello").await.unwrap();
+        for (name, mime, disposition) in [
+            (
+                "app-release.apk",
+                "application/vnd.android.package-archive",
+                "attachment; filename=\"app-release.apk\"",
+            ),
+            (
+                "Makefile",
+                "application/octet-stream",
+                "attachment; filename=\"Makefile\"",
+            ),
+            (
+                "图.pdf",
+                "application/pdf",
+                "attachment; filename=\"_.pdf\"; filename*=UTF-8''%E5%9B%BE.pdf",
+            ),
+            (
+                "50%.txt",
+                "text/plain",
+                "attachment; filename=\"50%.txt\"; filename*=UTF-8''50%25.txt",
+            ),
+        ] {
+            let response = stream_file_response(&path, name).await.unwrap();
+            assert_eq!(response.headers()[header::CONTENT_TYPE], mime);
+            assert_eq!(response.headers()[header::CONTENT_DISPOSITION], disposition);
+            assert_eq!(response.headers()[header::CONTENT_LENGTH], "5");
+        }
     }
 
     async fn build_zip_bytes_for_test(dir: PathBuf) -> Result<Vec<u8>, AppCommandError> {

@@ -4,7 +4,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import enMessages from "@/i18n/messages/en.json"
-import type { DbConversationSummary } from "@/lib/types"
+import { STATUS_COLORS, type DbConversationSummary } from "@/lib/types"
 import { CanvasConversationDrawer } from "./canvas-conversation-drawer"
 
 /**
@@ -90,6 +90,20 @@ describe("CanvasConversationDrawer", () => {
     // Open means being looked at — this surface connects, unlike a card
     // restored from a previous visit.
     expect(props.isActive).toBe(true)
+  })
+
+  it("shows what the user stopped in grey, a failure in red", async () => {
+    for (const turn_failed of [false, true]) {
+      const conversation = { ...CONVERSATION, status: "cancelled", turn_failed }
+      const { unmount } = renderDrawer({ conversation, contextKey: "c" })
+      await settle()
+      const dot = screen
+        .getByText("Fix the flaky test")
+        .parentElement!.querySelector('[class~="h-1.5"]')
+      const color = turn_failed ? STATUS_COLORS.cancelled : "bg-gray-400"
+      expect(dot!.className).toContain(color)
+      unmount()
+    }
   })
 
   it("pins the conversation to its own folder", async () => {

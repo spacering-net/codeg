@@ -31,7 +31,7 @@ const folder = {
 } as unknown as FolderDetail
 
 function tabId(conversationId: number): string {
-  return `conv-1-claude_code-${conversationId}`
+  return `conv-${conversationId}`
 }
 
 function conversationTab(

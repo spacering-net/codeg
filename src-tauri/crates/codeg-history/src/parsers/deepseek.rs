@@ -1,11 +1,16 @@
-use std::collections::HashMap;
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
+use std::io::{BufRead, BufReader, Read, Seek};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
+use codeg_protocol::agent::{AgentEvent, Failure, FailureClass, StopReason};
 use serde_json::Value;
 
+use super::acp_native::{agent_turn_opener, message_from_turn, KnownTurns};
+use crate::history_events::{self, NativeIds};
 use crate::models::{
     AgentType, ContentBlock, ConversationDetail, ConversationSummary, MessageTurn, TurnRole,
     TurnUsage,
@@ -259,15 +264,21 @@ impl DeepSeekParser {
         })
     }
 
-    fn build_detail(&self, session_dir: &Path, conversation_id: &str) -> ConversationDetail {
-        let parsed =
+    /// The session's turns as the detail shows them, and the rest of the scan.
+    fn detail_turns(&self, session_dir: &Path) -> (SessionParse, Vec<MessageTurn>) {
+        let mut parsed =
             parse_session_log(session_dir, Some(&self.attachments_root)).unwrap_or_default();
 
-        let mut turns = parsed.turns;
+        let mut turns = std::mem::take(&mut parsed.turns);
         relocate_orphaned_tool_results(&mut turns);
         structurize_read_tool_output(&mut turns);
         resolve_patch_line_numbers(&mut turns, parsed.cwd.as_deref());
         backfill_turn_durations(&mut turns, &[]);
+        (parsed, turns)
+    }
+
+    fn build_detail(&self, session_dir: &Path, conversation_id: &str) -> ConversationDetail {
+        let (parsed, mut turns) = self.detail_turns(session_dir);
         let mut unplaced = TurnUsage::default();
         for (at, usage) in &parsed.spend_elsewhere {
             if !add_usage_to_turn_current_at(&mut turns, *at, usage) {
@@ -334,6 +345,14 @@ impl Default for DeepSeekParser {
 }
 
 impl AgentParser for DeepSeekParser {
+    fn own_record_contains(&self, conversation_id: &str, needle: &str) -> Option<bool> {
+        let dir = self.find_session_dir(conversation_id)?;
+        let (path, encoding) = resolve_generation_log_path(&dir)?;
+        let log = SessionLog::open(&path, encoding).ok()?;
+        let found = log.lines().any(|line| line.contains(needle));
+        (found || !log.unreadable.get()).then_some(found)
+    }
+
     fn list_conversations(&self) -> Result<Vec<ConversationSummary>, ParseError> {
         let mut conversations = Vec::new();
         if !self.base_dir.is_dir() {
@@ -366,6 +385,54 @@ impl AgentParser for DeepSeekParser {
         };
         Ok(self.build_detail(&session_dir, conversation_id))
     }
+
+    /// The detail's turns as items. IDs are [`NativeIds`]: a tool call by the
+    /// log's own call id (a compaction by its `compactionId`), anything else by
+    /// its turn and position. The session is the session directory's uuid.
+    ///
+    /// Each log turn (`turn/start` … `turn/end`) is one turn of items. One
+    /// whose opening user record is missing still is: past the first, it opens
+    /// with an event-only marker, as a turn the agent started (no user message
+    /// says otherwise), so it neither joins the turn before nor loses its
+    /// `turn/end`.
+    fn read_events(
+        &self,
+        conversation_id: &str,
+        segment: &str,
+    ) -> Result<Vec<AgentEvent>, ParseError> {
+        let Some(session_dir) = self.find_session_dir(conversation_id) else {
+            return Err(ParseError::ConversationNotFound(
+                conversation_id.to_string(),
+            ));
+        };
+        let (parsed, turns) = self.detail_turns(&session_dir);
+        let mut hooks = KnownTurns {
+            ends: parsed.turn_ends,
+            ..KnownTurns::default()
+        };
+        let mut messages = Vec::with_capacity(turns.len());
+        for turn in turns {
+            let unopened = !messages.is_empty()
+                && !matches!(turn.role, TurnRole::User)
+                && parsed.log_turn_starts.contains(&turn.id);
+            if unopened {
+                let opener = agent_turn_opener(format!("{}:log-turn", turn.id), turn.timestamp);
+                hooks.agent_openers.insert(opener.id.clone());
+                messages.push(opener);
+            }
+            messages.push(message_from_turn(turn));
+        }
+        Ok(history_events::events_from_messages(
+            AgentType::DeepSeek,
+            segment,
+            conversation_id,
+            &messages,
+            &NativeIds {
+                kind: AgentType::DeepSeek,
+            },
+            &hooks,
+        ))
+    }
 }
 
 /// The accumulated result of scanning one session log.
@@ -395,6 +462,14 @@ struct SessionParse {
     /// Spend no turn's own step usage carries: `(when, usage)` — compaction
     /// summaries, and steps of a turn that rendered nothing.
     spend_elsewhere: Vec<(Option<DateTime<Utc>>, TurnUsage)>,
+    /// How each log turn that did not simply complete ended
+    /// ([`deepseek_turn_end`]), by the id of the log turn's last user turn (a
+    /// steer opens an items' turn of its own, so the `turn/end` closes the one
+    /// its last user turn opened), else of its first turn.
+    turn_ends: HashMap<String, (StopReason, Option<Failure>)>,
+    /// The id of each log turn's first turn: where a turn of items begins
+    /// also when the log turn has no user record.
+    log_turn_starts: HashSet<String>,
 }
 
 /// The physical encoding of one session log: Zstandard frames (upstream's
@@ -543,36 +618,113 @@ where
     }
 }
 
-/// Read a session's log text from whichever generation currently addresses it.
-fn read_session_log_text(session_dir: &Path) -> Option<String> {
-    match resolve_generation_log_path(session_dir)? {
-        (path, LogEncoding::Zstd) => decode_zstd_frames_prefix(&fs::read(path).ok()?),
-        (path, LogEncoding::Raw) => fs::read_to_string(path).ok(),
+/// One generation's log, as long as it was when it was opened: every pass over
+/// it sees the same lines.
+struct SessionLog {
+    file: fs::File,
+    size: u64,
+    encoding: LogEncoding,
+    /// A pass could not read it to its end.
+    unreadable: Cell<bool>,
+}
+
+/// The file of a [`SessionLog`], for one pass over it. One that ends before the
+/// log did when it was opened lost some of it since, if only for a moment (it
+/// is being written anew): what this pass saw is not what another does.
+struct LogBytes<'a> {
+    log: &'a SessionLog,
+    left: u64,
+}
+
+impl Read for LogBytes<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let read = (&self.log.file).take(self.left).read(buf)?;
+        self.left -= read as u64;
+        if read == 0 && self.left > 0 && !buf.is_empty() {
+            self.log.unreadable.set(true);
+        }
+        Ok(read)
     }
 }
 
-/// Decode every complete Zstandard frame, KEEPING the prefix when the stream
-/// errors partway. The writer appends one frame per batch, so a concurrent
-/// read can catch the final frame half-written — failing the whole decode
-/// there would make a LIVE session vanish from the list until the next flush.
-/// The JSONL walk upstream skips whatever broken tail line the cut leaves.
-fn decode_zstd_frames_prefix(bytes: &[u8]) -> Option<String> {
-    use std::io::Read as _;
-    let mut decoder = zstd::stream::read::Decoder::with_buffer(bytes).ok()?;
-    let mut decoded = Vec::new();
-    // On Err, `read_to_end` has already appended every byte that decoded
-    // cleanly before the failure — exactly the prefix to keep.
-    let _ = decoder.read_to_end(&mut decoded);
-    // Lossy: one bad byte must not drop the whole session; the JSON lines
-    // that decode cleanly still parse.
-    Some(String::from_utf8_lossy(&decoded).into_owned())
+impl SessionLog {
+    fn open(path: &Path, encoding: LogEncoding) -> std::io::Result<Self> {
+        let file = fs::File::open(path)?;
+        let size = file.metadata()?.len();
+        Ok(Self {
+            file,
+            size,
+            encoding,
+            unreadable: Cell::new(false),
+        })
+    }
+
+    /// From its first byte on, decoded.
+    fn reader(&self) -> std::io::Result<Box<dyn BufRead + '_>> {
+        (&self.file).rewind()?;
+        let log = LogBytes {
+            log: self,
+            left: self.size,
+        };
+        Ok(match self.encoding {
+            LogEncoding::Zstd => Box::new(BufReader::new(zstd::stream::read::Decoder::new(log)?)),
+            LogEncoding::Raw => Box::new(BufReader::new(log)),
+        })
+    }
+
+    /// Its lines, each decoded when it is asked for. One pass at a time: they
+    /// share the file's position.
+    ///
+    /// A Zstandard stream that breaks off KEEPS the prefix. The writer appends
+    /// one frame per batch, so a concurrent read can catch the final frame
+    /// half-written — failing the whole decode there would make a LIVE session
+    /// vanish from the list until the next flush. The JSONL walk upstream skips
+    /// whatever broken tail line the cut leaves.
+    fn lines(&self) -> impl Iterator<Item = String> + '_ {
+        let mut reader = self.reader().ok();
+        if reader.is_none() {
+            self.unreadable.set(true);
+        }
+        std::iter::from_fn(move || {
+            let mut line = Vec::new();
+            let read = reader.as_mut()?.read_until(b'\n', &mut line);
+            if let Err(error) = read {
+                // The system's own error is the file's, not the stream's.
+                if self.encoding == LogEncoding::Raw || error.raw_os_error().is_some() {
+                    self.unreadable.set(true);
+                }
+                // `line` has every byte that was read before the failure.
+                reader = None;
+            }
+            if line.is_empty() {
+                return None;
+            }
+            if line.last() == Some(&b'\n') {
+                line.pop();
+            }
+            match (String::from_utf8(line), self.encoding) {
+                (Ok(line), _) => Some(line),
+                // Lossy: one bad byte must not drop the whole session; the JSON
+                // lines that decode cleanly still parse.
+                (Err(error), LogEncoding::Zstd) => {
+                    Some(String::from_utf8_lossy(error.as_bytes()).into_owned())
+                }
+                (Err(_), LogEncoding::Raw) => {
+                    self.unreadable.set(true);
+                    reader = None;
+                    None
+                }
+            }
+        })
+    }
 }
 
+/// The session's log, from whichever generation currently addresses it.
 fn parse_session_log(session_dir: &Path, attachments: Option<&Path>) -> Option<SessionParse> {
-    Some(parse_session_events(
-        &read_session_log_text(session_dir)?,
-        attachments,
-    ))
+    let (path, encoding) = resolve_generation_log_path(session_dir)?;
+    let log = SessionLog::open(&path, encoding).ok()?;
+    let parsed = parse_session_lines(|| log.lines(), attachments);
+    (!log.unreadable.get()).then_some(parsed)
 }
 
 /// Byte ceiling for inlining one attachment into a history turn.
@@ -820,7 +972,11 @@ fn compaction_id(data: &Value) -> Option<String> {
         .map(String::from)
 }
 
-fn parse_session_events(text: &str, attachments: Option<&Path>) -> SessionParse {
+/// `lines` gives the log's lines from the first on, each time it is called.
+fn parse_session_lines<I: Iterator<Item = String>>(
+    lines: impl Fn() -> I,
+    attachments: Option<&Path>,
+) -> SessionParse {
     let mut sp = SessionParse::default();
 
     // The open assistant turn for the CURRENT log turn: index into `sp.turns`,
@@ -836,14 +992,22 @@ fn parse_session_events(text: &str, attachments: Option<&Path>) -> SessionParse 
     // What a seeded session (a fork) copied from its parent: see
     // `SeedCut`. Each copied step's usage is the parent's spend, which the
     // parent's own conversation counts.
-    let seed = SeedCut::of(text);
+    let seed = SeedCut::of(lines());
     // What an "edit and resend" withdrew: see `rewound_seq_ranges`.
-    let rewound = rewound_seq_ranges(text);
+    let rewound = rewound_seq_ranges(&lines);
     // Whether the current log turn has already seen a user-source message. Only
     // the FIRST one opened the turn; a later one was steered into it.
     let mut user_seen_in_turn = false;
+    // The last user turn of the current log turn, for its `turn/end` to say
+    // how the turn ended.
+    let mut last_user_turn: Option<String> = None;
+    // Index in `sp.turns` of the current log turn's first turn: from its
+    // `turn/start`, else from the `turn/end` before it (a log that lost its
+    // `turn/start`).
+    let mut log_turn_begin = 0usize;
+    let mut log_turn_begins: Vec<usize> = Vec::new();
 
-    for (line_idx, line) in text.lines().enumerate() {
+    for (line_idx, line) in lines().enumerate() {
         let line = line.trim();
         if line.is_empty() {
             continue;
@@ -925,6 +1089,9 @@ fn parse_session_events(text: &str, attachments: Option<&Path>) -> SessionParse 
                 );
                 turn_started_at = ts;
                 user_seen_in_turn = false;
+                last_user_turn = None;
+                log_turn_begin = sp.turns.len();
+                log_turn_begins.push(log_turn_begin);
             }
             "turn/end" => {
                 finalize_assistant(
@@ -936,6 +1103,15 @@ fn parse_session_events(text: &str, attachments: Option<&Path>) -> SessionParse 
                     &mut sp.spend_elsewhere,
                 );
                 turn_started_at = None;
+                let ended = data
+                    .and_then(|d| d.get("reason"))
+                    .and_then(deepseek_turn_end);
+                let closes = last_user_turn
+                    .take()
+                    .or_else(|| sp.turns.get(log_turn_begin).map(|turn| turn.id.clone()));
+                if let (Some(closes), Some(ended)) = (closes, ended) {
+                    sp.turn_ends.insert(closes, ended);
+                }
                 if data
                     .and_then(|d| d.pointer("/reason/kind"))
                     .and_then(Value::as_str)
@@ -947,6 +1123,7 @@ fn parse_session_events(text: &str, attachments: Option<&Path>) -> SessionParse 
                         sp.turns.push(super::turn_error_turn(id, line));
                     }
                 }
+                log_turn_begin = sp.turns.len();
             }
             "user/message" => {
                 let Some(data) = data else { continue };
@@ -1011,10 +1188,12 @@ fn parse_session_events(text: &str, attachments: Option<&Path>) -> SessionParse 
                     blocks.push(ContentBlock::Text { text });
                 }
                 blocks.extend(images);
+                let id = format!("turn-{}", sp.turns.len());
+                last_user_turn = Some(id.clone());
                 sp.turns.push(MessageTurn {
                     send_id: None,
                     extension_appended: Vec::new(),
-                    id: format!("turn-{}", sp.turns.len()),
+                    id,
                     role: TurnRole::User,
                     blocks,
                     timestamp: ts,
@@ -1381,7 +1560,42 @@ fn parse_session_events(text: &str, attachments: Option<&Path>) -> SessionParse 
         turn_started_at,
         &mut sp.spend_elsewhere,
     );
+    sp.log_turn_starts = log_turn_begins
+        .into_iter()
+        .filter_map(|index| sp.turns.get(index).map(|turn| turn.id.clone()))
+        .collect();
     sp
+}
+
+/// How a log turn ended, from its `turn/end` `reason` (dsh-session's
+/// `TurnEndReason`). `None` for a normal end: `completed`, and `blocked` and
+/// `forked`, which deepseek-acp reports as `end_turn` too.
+fn deepseek_turn_end(reason: &Value) -> Option<(StopReason, Option<Failure>)> {
+    match reason.get("kind").and_then(Value::as_str)? {
+        // `aborted` is a cancel from elsewhere: the user's command, a hook, the
+        // parent turn, the session's disposal.
+        "interrupted" | "aborted" => Some((StopReason::Cancelled, None)),
+        "max-tokens" => Some((StopReason::MaxTokens, None)),
+        "error" => {
+            let field = |key: &str| {
+                reason
+                    .get("error")
+                    .and_then(|error| error.get(key))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+            };
+            let failure = Failure {
+                native_code: field("code").map(String::from),
+                ..Failure::new(
+                    FailureClass::Other,
+                    field("message").unwrap_or("The turn failed."),
+                )
+            };
+            Some((StopReason::Error, Some(failure)))
+        }
+        _ => None,
+    }
 }
 
 /// The open assistant turn for the current log turn, created on first use.
@@ -1476,9 +1690,9 @@ fn finalize_assistant(
 /// content. A rewind whose tombstone never landed (the process exited before
 /// the next prompt, or the edited message was compacted in between) hides
 /// nothing — upstream keeps both branches in that case too.
-fn rewound_seq_ranges(text: &str) -> Vec<(u64, u64)> {
+fn rewound_seq_ranges<I: Iterator<Item = String>>(lines: impl Fn() -> I) -> Vec<(u64, u64)> {
     // Every tombstone is a replace op, and most logs contain none.
-    if !text.contains("\"replace\"") {
+    if !lines().any(|line| line.contains("\"replace\"")) {
         return Vec::new();
     }
     #[derive(serde::Deserialize)]
@@ -1495,7 +1709,7 @@ fn rewound_seq_ranges(text: &str) -> Vec<(u64, u64)> {
     let mut is_system: HashMap<u64, bool> = HashMap::new();
     let mut turn_starts: Vec<u64> = Vec::new();
     let mut candidates: Vec<(u64, u64, Value)> = Vec::new();
-    for line in text.lines() {
+    for line in lines() {
         let line = line.trim();
         if line.is_empty() {
             continue;
@@ -1592,9 +1806,8 @@ enum SeedCut {
 }
 
 impl SeedCut {
-    fn of(text: &str) -> Self {
-        let mut lines = text
-            .lines()
+    fn of(lines: impl Iterator<Item = String>) -> Self {
+        let mut lines = lines
             .enumerate()
             .filter(|(_, line)| !line.trim().is_empty());
         let Some(header) = lines
@@ -1659,6 +1872,10 @@ fn read_subdirs(dir: &Path) -> Vec<PathBuf> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn parse_session_events(text: &str, attachments: Option<&Path>) -> SessionParse {
+        parse_session_lines(|| text.lines().map(str::to_owned), attachments)
+    }
 
     #[test]
     fn resolve_home_prefers_env_override() {
@@ -2460,6 +2677,20 @@ mod tests {
     }
 
     #[test]
+    fn its_own_record_says_which_prompts_it_got() {
+        let dir = scratch_dir("record");
+        let log = r#"{"type":"user/message","data":{"content":[{"type":"text","text":"Do. cd-1"}]}}"#;
+        for (id, filename) in [("s-1", "session.v4.jsonl.zstd"), ("s-2", "session.v4.jsonl")] {
+            write_log(&dir, "b", id, filename, &format!("{log}\n"));
+            let parser = DeepSeekParser::with_base_dir(dir.clone());
+            assert_eq!(parser.own_record_contains(id, "cd-1"), Some(true), "{filename}");
+            assert_eq!(parser.own_record_contains(id, "cd-2"), Some(false), "{filename}");
+            assert_eq!(parser.own_record_contains("s-3", "cd-1"), None);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn lists_and_loads_a_zstd_multi_frame_session() {
         let dir = std::env::temp_dir().join(format!("deepseek-parser-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -2995,10 +3226,33 @@ mod tests {
         .expect("tail frame");
         bytes.extend(&torn[..torn.len() / 2]);
 
-        let text = decode_zstd_frames_prefix(&bytes).expect("prefix survives");
-        let sp = parse_session_events(&text, None);
+        let dir = tempfile::tempdir().expect("a directory");
+        let path = dir.path().join("log.jsonl.zstd");
+        fs::write(&path, &bytes).expect("write the log");
+        let log = SessionLog::open(&path, LogEncoding::Zstd).expect("open the log");
+        let sp = parse_session_lines(|| log.lines(), None);
+        assert!(!log.unreadable.get());
         assert_eq!(sp.turns.len(), 2);
         assert_eq!(sp.title.as_deref(), Some("读一下 /tmp/target.txt"));
+
+        // Shorter for one pass only, it is no log to go by.
+        for (name, encoding) in [
+            ("cut.jsonl.zstd", LogEncoding::Zstd),
+            ("cut.jsonl", LogEncoding::Raw),
+        ] {
+            let path = dir.path().join(name);
+            let whole = match encoding {
+                LogEncoding::Zstd => bytes.clone(),
+                LogEncoding::Raw => b"{}\n{}\n".to_vec(),
+            };
+            fs::write(&path, &whole).expect("write the log");
+            let log = SessionLog::open(&path, encoding).expect("open the log");
+            fs::write(&path, &whole[..3]).expect("cut it");
+            log.lines().for_each(drop);
+            fs::write(&path, &whole).expect("write it again");
+            log.lines().for_each(drop);
+            assert!(log.unreadable.get(), "{name}");
+        }
     }
 
     #[test]
@@ -3728,6 +3982,175 @@ mod tests {
         assert_eq!(sp.turns[3].completed_at, DateTime::from_timestamp_millis(1_600));
     }
 
+    // --- items (`read_events`) ----------------------------------------------
+
+    fn events_of(log: &str) -> Vec<AgentEvent> {
+        let dir = tempfile::tempdir().expect("tempdir");
+        write_session(dir.path(), "--w--", "sess-1", log, false);
+        DeepSeekParser::with_base_dir(dir.path().to_path_buf())
+            .read_events("sess-1", "seg")
+            .expect("found")
+    }
+
+    fn turn_ends(events: &[AgentEvent]) -> Vec<(StopReason, Option<FailureClass>)> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::TurnCompleted {
+                    stop_reason,
+                    failure,
+                    ..
+                } => Some((*stop_reason, failure.as_ref().map(|failure| failure.class))),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn items(events: &[AgentEvent]) -> Vec<&codeg_protocol::agent::Item> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::ItemUpsert { item } => Some(item),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_session_reads_as_one_turn_of_items_with_the_tool_call_whole() {
+        use codeg_protocol::agent::ItemBody;
+
+        let events = events_of(&sample_log());
+        let started = events
+            .iter()
+            .filter(|event| matches!(event, AgentEvent::TurnStarted { .. }))
+            .count();
+        assert_eq!(started, 1);
+        assert_eq!(turn_ends(&events), [(StopReason::EndTurn, None)]);
+        // The prompt, the reasoning, the call and the closing text: the
+        // result is part of the call, and the plugin snapshot is no item.
+        let upserts = items(&events);
+        assert_eq!(upserts.len(), 4);
+        let calls: Vec<_> = upserts
+            .iter()
+            .filter_map(|item| match &item.body {
+                ItemBody::ToolCall(call) => Some((item.id.as_str(), call)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.ends_with(":sess-1:tool:call_1"), "{}", calls[0].0);
+        assert!(calls[0]
+            .1
+            .output
+            .as_deref()
+            .is_some_and(|output| output.contains("hello")));
+    }
+
+    #[test]
+    fn items_are_the_same_on_every_read() {
+        assert_eq!(events_of(&sample_log()), events_of(&sample_log()));
+    }
+
+    #[test]
+    fn a_turn_end_reason_says_how_the_turn_ended() {
+        let log = [
+            header_line("/p"),
+            event("turn/start", 0, 1_000, json!({"turn": 1})),
+            user_msg(1, 1_001, "u-1", "first"),
+            assistant_msg(2, 1_002, 1, 1, "a-1", "one", 10),
+            event("turn/end", 3, 1_003, json!({"turn": 1, "reason": {"kind": "interrupted"}})),
+            event("turn/start", 4, 2_000, json!({"turn": 2})),
+            user_msg(5, 2_001, "u-2", "second"),
+            event(
+                "turn/end",
+                6,
+                2_002,
+                json!({"turn": 2, "reason": {"kind": "error", "error": {"code": "overloaded", "message": "Server busy"}}}),
+            ),
+            event("turn/start", 7, 3_000, json!({"turn": 3})),
+            user_msg(8, 3_001, "u-3", "third"),
+            assistant_msg(9, 3_002, 3, 1, "a-3", "three", 10),
+            user_msg(10, 3_003, "u-steer", "faster"),
+            assistant_msg(11, 3_004, 3, 2, "a-4", "four", 10),
+            event("turn/end", 12, 3_005, json!({"turn": 3, "reason": {"kind": "max-tokens"}})),
+        ]
+        .join("\n");
+        let events = events_of(&log);
+        assert_eq!(
+            turn_ends(&events),
+            [
+                (StopReason::Cancelled, None),
+                (StopReason::Error, Some(FailureClass::Other)),
+                // The steer opens the last part of turn 3, which its end closes.
+                (StopReason::EndTurn, None),
+                (StopReason::MaxTokens, None),
+            ]
+        );
+        let failure = events.iter().find_map(|event| match event {
+            AgentEvent::TurnCompleted {
+                failure: Some(failure),
+                ..
+            } => Some(failure),
+            _ => None,
+        });
+        assert_eq!(failure.map(|f| f.message.as_str()), Some("Server busy"));
+        assert_eq!(
+            failure.and_then(|f| f.native_code.as_deref()),
+            Some("overloaded")
+        );
+    }
+
+    /// A log that lost its opening user record, and a log turn with none, are
+    /// still a turn each: the first one leads, the next opens as the agent's
+    /// own, and each ends as its `turn/end` says.
+    #[test]
+    fn log_turns_without_a_user_record_are_turns_of_their_own() {
+        use codeg_protocol::agent::TurnOrigin;
+
+        let log = [
+            header_line("/p"),
+            event("turn/start", 0, 1_000, json!({"turn": 1})),
+            assistant_msg(1, 1_001, 1, 1, "a-1", "one", 10),
+            event(
+                "turn/end",
+                2,
+                1_002,
+                json!({"turn": 1, "reason": {"kind": "error", "error": {"message": "Server busy"}}}),
+            ),
+            event("turn/start", 3, 2_000, json!({"turn": 2})),
+            assistant_msg(4, 2_001, 2, 1, "a-2", "two", 10),
+            event("turn/end", 5, 2_002, json!({"turn": 2, "reason": {"kind": "interrupted"}})),
+            event("turn/start", 6, 3_000, json!({"turn": 3})),
+            user_msg(7, 3_001, "u-3", "third"),
+            assistant_msg(8, 3_002, 3, 1, "a-3", "three", 10),
+            event("turn/end", 9, 3_003, json!({"turn": 3, "reason": {"kind": "completed"}})),
+        ]
+        .join("\n");
+        let events = events_of(&log);
+        let origins: Vec<TurnOrigin> = events
+            .iter()
+            .filter_map(|event| match event {
+                AgentEvent::TurnStarted { origin, .. } => Some(*origin),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            origins,
+            [TurnOrigin::Prompt, TurnOrigin::Agent, TurnOrigin::Prompt]
+        );
+        assert_eq!(
+            turn_ends(&events),
+            [
+                (StopReason::Error, Some(FailureClass::Other)),
+                (StopReason::Cancelled, None),
+                (StopReason::EndTurn, None),
+            ]
+        );
+        // Three replies and the prompt; the marker is no item.
+        assert_eq!(items(&events).len(), 4);
+    }
+
     /// deepseek-acp 0.14.0 ends a turn the output token limit cut off with
     /// `reason.kind: "max-tokens"`; a completed one gets no line.
     #[test]
@@ -3775,6 +4198,13 @@ mod tests {
             vec![(
                 1,
                 "Response was truncated: the model reached its output token limit.".to_string()
+            )]
+        );
+        assert_eq!(
+            crate::parsers::error_items(&events_of(&log)),
+            vec![(
+                "Response was truncated: the model reached its output token limit.".to_string(),
+                StopReason::MaxTokens
             )]
         );
     }

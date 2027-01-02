@@ -13,13 +13,10 @@
 //! and uninstall take the entry out — OpenCode keeps no copy, so nothing else
 //! is left. The record keeps whether it was switched off. There are no
 //! commands: OpenCode's CLI starts a background server, which an adapter must
-//! never leave behind, so nothing here runs it — not even for its version.
+//! never leave behind, so nothing here runs it.
 //!
-//! **Which OpenCode, which version.** The one Codeg's sessions launch: the
-//! newest build in Codeg's binary cache (its version is the release it was
-//! downloaded as), else an `opencode` the user installed, whose version is
-//! what Codeg's agent list last read from it (`--version`, kept per binary
-//! and its modification time). With neither, the version is unknown and the
+//! **Which OpenCode, which version.** The one Codeg's sessions launch
+//! (`readiness::default_copy`), the user's own or Codeg's. Without one, the
 //! plugin takes skills only.
 //!
 //! **Which config.** The agent's: `OPENCODE_CONFIG_DIR`, else
@@ -51,12 +48,12 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
+use codeg_acp::readiness;
 use semver::Version;
 use serde_json::Value;
 
 use crate::acp::opencode_config;
 use crate::acp::opencode_plugins as plugins;
-use crate::acp::registry::{self, AgentDistribution};
 use crate::commands::mcp_engine::fsio;
 use crate::commands::mcp_engine::lock::{self as mcp_lock, McpWriteGuard};
 use crate::harness::mcp::model::Reason;
@@ -68,7 +65,7 @@ use super::super::ctx::is_valid_install_name;
 use super::super::switches::AdapterSwitches;
 use super::shared::{env_dir, read_json_file, revision_dir};
 use super::{
-    codes, CliVia, Detect, HostAdapter, HostCli, HostCx, HostEnv, HostId, HostPlugin, HostVerify,
+    codes, Detect, HostAdapter, HostCli, HostCx, HostEnv, HostId, HostPlugin, HostVerify,
 };
 
 /// Set, it is OpenCode's config folder.
@@ -81,8 +78,8 @@ const PACKAGE: &str = "package.json";
 /// Where the OpenCode Codeg launches is, and its version.
 #[derive(Debug, Clone)]
 enum Locate {
-    /// As a session's launch finds it.
-    System,
+    /// The copy a session runs.
+    Session,
     #[cfg(test)]
     Fixed {
         program: Option<PathBuf>,
@@ -106,7 +103,7 @@ impl Default for OpenCodeAdapter {
 impl OpenCodeAdapter {
     pub fn new() -> Self {
         Self {
-            locate: Locate::System,
+            locate: Locate::Session,
             mcp_lock: mcp_lock::default_lock_path(),
             mcp_lock_wait: mcp_lock::LOCK_WAIT,
         }
@@ -143,12 +140,18 @@ impl OpenCodeAdapter {
     }
 
     /// The OpenCode binary Codeg's sessions launch, and its version as Codeg
-    /// knows it. Starts nothing.
+    /// knows it.
     async fn installed(&self) -> (Option<PathBuf>, Result<Version, String>) {
         match &self.locate {
-            Locate::System => tokio::task::spawn_blocking(system_install)
-                .await
-                .unwrap_or_else(|error| (None, Err(error.to_string()))),
+            Locate::Session => match readiness::default_copy(AgentType::OpenCode).await {
+                Some(copy) => {
+                    let label = copy.version.unwrap_or_default();
+                    let version =
+                        parse_version(&label).ok_or_else(|| format!("{label:?} is no version"));
+                    (Some(copy.program), version)
+                }
+                None => (None, Err("not installed".to_string())),
+            },
             #[cfg(test)]
             Locate::Fixed { program, version } => {
                 let version = match version {
@@ -263,11 +266,7 @@ impl HostAdapter for OpenCodeAdapter {
     async fn detect(&self, env: &HostEnv, switches: &AdapterSwitches) -> Detect {
         let (program, version) = self.installed().await;
         // Nothing is ever run: the binary only says which OpenCode it is.
-        let cli = program.map(|program| HostCli {
-            program,
-            prefix: Vec::new(),
-            via: CliVia::Native,
-        });
+        let cli = program.map(|program| HostCli { program });
         let mut detect = Detect::judge(HostId::OpenCode, cli, version, switches);
         if let (true, Err(reason)) = (detect.supported, config_dir_of(env)) {
             detect.supported = false;
@@ -363,32 +362,6 @@ impl HostAdapter for OpenCodeAdapter {
             );
         }
         verify
-    }
-}
-
-/// The OpenCode a session launches (`acp::connection`): the newest build in
-/// Codeg's binary cache, else the user's own; with the version Codeg knows.
-fn system_install() -> (Option<PathBuf>, Result<Version, String>) {
-    let AgentDistribution::Binary { cmd, .. } =
-        registry::get_agent_meta(AgentType::OpenCode).distribution
-    else {
-        return (None, Err("OpenCode is not a binary agent".to_string()));
-    };
-    if let Ok(Some((program, label))) =
-        crate::acp::binary_cache::find_best_cached_binary_for_agent(AgentType::OpenCode, cmd)
-    {
-        let version = parse_version(&label).ok_or_else(|| format!("{label:?} is no version"));
-        return (Some(program), version);
-    }
-    match crate::commands::acp::resolve_system_agent_binary_for(AgentType::OpenCode, cmd) {
-        Some(program) => {
-            let version =
-                crate::commands::acp::known_system_probed_version(AgentType::OpenCode, &program)
-                    .and_then(|label| parse_version(&label))
-                    .ok_or_else(|| "Codeg has not read its version".to_string());
-            (Some(program), version)
-        }
-        None => (None, Err("not installed".to_string())),
     }
 }
 

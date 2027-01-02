@@ -3,6 +3,8 @@ import userEvent from "@testing-library/user-event"
 import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
+import { toast } from "sonner"
+
 import { ConversationManageDialog } from "./conversation-manage-dialog"
 import enMessages from "@/i18n/messages/en.json"
 import type {
@@ -34,7 +36,7 @@ vi.mock("@/hooks/use-acp-agents", () => ({
 vi.mock("@/components/agent-icon", () => ({ AgentIcon: () => null }))
 
 vi.mock("sonner", () => ({
-  toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
+  toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() },
 }))
 
 vi.mock("@/lib/api", () => ({
@@ -155,6 +157,7 @@ function paletteRow(text: string): HTMLElement {
 describe("ConversationManageDialog", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    h.deleteConv.mockReset()
     h.folders = FOLDERS
     h.agents = [
       {
@@ -186,6 +189,19 @@ describe("ConversationManageDialog", () => {
       h.agents.map((a) => ({ agentType: a.agent_type, name: a.name }))
     )
     h.listAll.mockResolvedValue(ROWS)
+  })
+
+  it("names a failed, an interrupted and a stopped conversation apart", async () => {
+    const status = "cancelled"
+    h.listAll.mockResolvedValue([
+      conversation({ id: 1, status, turn_failed: true }),
+      conversation({ id: 2, status, cut_off_at: "2026-06-10T10:00:00.000Z" }),
+      conversation({ id: 3, status }),
+    ])
+    renderDialog()
+    expect(await screen.findByTitle("Failed")).toHaveClass("bg-red-500")
+    expect(screen.getByTitle("Interrupted")).toHaveClass("bg-red-500")
+    expect(screen.getByTitle("Cancelled")).not.toHaveClass("bg-red-500")
   })
 
   it("offers configured custom agents by name and sends their exact filter id", async () => {
@@ -490,7 +506,34 @@ describe("ConversationManageDialog", () => {
     await user.click(screen.getByRole("button", { name: "Confirm" }))
 
     await waitFor(() => expect(h.deleteConv).toHaveBeenCalledWith(1))
-    expect(h.closeConversationTab).toHaveBeenCalledWith(1, 1, "claude_code")
+    expect(h.closeConversationTab).toHaveBeenCalledWith(1)
+  })
+
+  it("tells the worktrees that stayed in one notice, also when one deletion failed", async () => {
+    h.deleteConv.mockImplementation(async (id: number) => {
+      if (id === 3) throw new Error("locked")
+      return `/work/agent-${id}`
+    })
+    const user = renderDialog()
+    await screen.findByText("on main")
+    for (const title of ["on main", "on feature", "branchless"]) {
+      await user.click(screen.getByText(title))
+    }
+    await user.click(screen.getByRole("button", { name: "Delete" }))
+    await user.click(screen.getByRole("button", { name: "Confirm" }))
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalled())
+    expect(toast.info).toHaveBeenCalledExactlyOnceWith(
+      "2 worktrees were kept because they have changes",
+      expect.objectContaining({
+        description: "/work/agent-1\n/work/agent-2",
+      })
+    )
+    // The ones deleted are dealt with; the one still there stays selected.
+    expect(h.closeConversationTab.mock.calls).toEqual([[1], [2]])
+    expect(h.refreshConversations).toHaveBeenCalled()
+    expect(toast.success).not.toHaveBeenCalled()
+    expect(screen.getByText("1 selected")).toBeTruthy()
   })
 
   it("moves the selection to another folder and drops what moved from it", async () => {

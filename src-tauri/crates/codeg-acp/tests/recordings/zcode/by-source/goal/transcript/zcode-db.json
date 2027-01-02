@@ -1,0 +1,1014 @@
+{
+ "session": [
+  {
+   "id": "sess_goal",
+   "directory": "/NDLIVE/ws/goal",
+   "title": "Tidy up the notes",
+   "version": "0.18.4",
+   "time_created": 1798500000000,
+   "time_updated": 1798500000000,
+   "task_type": "interactive"
+  }
+ ],
+ "message": [
+  {
+   "id": "msg_goal_1",
+   "session_id": "sess_goal",
+   "time_created": 1798500000121,
+   "time_updated": 1798500000121,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1798500000121
+    },
+    "agent": "zcode-agent",
+    "semantics": {
+     "origin": "real_user",
+     "kind": "user_prompt",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "metadata": {
+     "executionKind": "controlOnly",
+     "inputIntent": {
+      "sourceCommandId": "cmd-2",
+      "kind": "sendGoalCommand",
+      "text": "/goal Tidy up the notes"
+     }
+    }
+   },
+   "sequence": 0
+  },
+  {
+   "id": "msg_round_1",
+   "session_id": "sess_goal",
+   "time_created": 1798500000142,
+   "time_updated": 1798500000142,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1798500000142
+    },
+    "agent": "zcode-agent",
+    "metadata": {
+     "source": "goal-continuation",
+     "visibility": "model-only"
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "goal_continuation",
+     "source": "goal-continuation",
+     "uiVisibility": "hidden",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "hidden"
+    },
+    "synthetic": true,
+    "visibility": "model-only",
+    "source": "goal-continuation"
+   },
+   "sequence": 1
+  },
+  {
+   "id": "msg_a",
+   "session_id": "sess_goal",
+   "time_created": 1798500000303,
+   "time_updated": 1798500000303,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500000303,
+     "completed": 1798500000303
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 2
+  },
+  {
+   "id": "msg_b",
+   "session_id": "sess_goal",
+   "time_created": 1798500000344,
+   "time_updated": 1798500000344,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500000344,
+     "completed": 1798500000344
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "length"
+   },
+   "sequence": 3
+  },
+  {
+   "id": "msg_c",
+   "session_id": "sess_goal",
+   "time_created": 1798500000345,
+   "time_updated": 1798500000345,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1798500000345
+    },
+    "agent": "zcode-agent",
+    "metadata": {
+     "source": "output_token_continuation",
+     "visibility": "model-only"
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "system_reminder",
+     "source": "output_token_continuation",
+     "uiVisibility": "hidden",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "hidden"
+    },
+    "synthetic": true,
+    "visibility": "model-only"
+   },
+   "sequence": 4
+  },
+  {
+   "id": "msg_d",
+   "session_id": "sess_goal",
+   "time_created": 1798500000406,
+   "time_updated": 1798500000406,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500000406,
+     "completed": 1798500000406
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "stop"
+   },
+   "sequence": 5
+  },
+  {
+   "id": "msg_check_1",
+   "session_id": "sess_goal",
+   "time_created": 1798500000489,
+   "time_updated": 1798500000489,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500000489,
+     "completed": 1798500000489
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "finish": "completed",
+    "semantics": {
+     "origin": "system",
+     "kind": "timeline_event",
+     "uiVisibility": "visible",
+     "providerVisibility": "hidden",
+     "transcriptVisibility": "visible"
+    }
+   },
+   "sequence": 6
+  },
+  {
+   "id": "msg_round_2",
+   "session_id": "sess_goal",
+   "time_created": 1798500000490,
+   "time_updated": 1798500000490,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1798500000490
+    },
+    "agent": "zcode-agent",
+    "metadata": {
+     "source": "goal-continuation",
+     "visibility": "model-only"
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "goal_continuation",
+     "source": "goal-continuation",
+     "uiVisibility": "hidden",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "hidden"
+    },
+    "synthetic": true,
+    "visibility": "model-only",
+    "source": "goal-continuation"
+   },
+   "sequence": 7
+  },
+  {
+   "id": "msg_e",
+   "session_id": "sess_goal",
+   "time_created": 1798500000591,
+   "time_updated": 1798500000591,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500000591,
+     "completed": 1798500000591
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "tool-calls"
+   },
+   "sequence": 8
+  },
+  {
+   "id": "msg_f",
+   "session_id": "sess_goal",
+   "time_created": 1798500000652,
+   "time_updated": 1798500000652,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500000652,
+     "completed": 1798500000652
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "stop"
+   },
+   "sequence": 9
+  },
+  {
+   "id": "msg_check_2",
+   "session_id": "sess_goal",
+   "time_created": 1798500000735,
+   "time_updated": 1798500000735,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500000735,
+     "completed": 1798500000735
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "finish": "completed",
+    "semantics": {
+     "origin": "system",
+     "kind": "timeline_event",
+     "uiVisibility": "visible",
+     "providerVisibility": "hidden",
+     "transcriptVisibility": "visible"
+    }
+   },
+   "sequence": 10
+  },
+  {
+   "id": "msg_goal_2",
+   "session_id": "sess_goal",
+   "time_created": 1798500000826,
+   "time_updated": 1798500000826,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1798500000826
+    },
+    "agent": "zcode-agent",
+    "semantics": {
+     "origin": "real_user",
+     "kind": "user_prompt",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "metadata": {
+     "executionKind": "controlOnly",
+     "inputIntent": {
+      "sourceCommandId": "cmd-3",
+      "kind": "sendGoalCommand",
+      "text": "/goal Write a summary of them"
+     }
+    }
+   },
+   "sequence": 11
+  },
+  {
+   "id": "msg_round_3",
+   "session_id": "sess_goal",
+   "time_created": 1798500000847,
+   "time_updated": 1798500000847,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1798500000847
+    },
+    "agent": "zcode-agent",
+    "metadata": {
+     "source": "goal-continuation",
+     "visibility": "model-only"
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "goal_continuation",
+     "source": "goal-continuation",
+     "uiVisibility": "hidden",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "hidden"
+    },
+    "synthetic": true,
+    "visibility": "model-only",
+    "source": "goal-continuation"
+   },
+   "sequence": 12
+  },
+  {
+   "id": "msg_g",
+   "session_id": "sess_goal",
+   "time_created": 1798500000958,
+   "time_updated": 1798500000958,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500000958,
+     "completed": 1798500000958
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "error": {
+     "name": "AiSdkModelAdapterError",
+     "data": {
+      "message": "Model request was cancelled.",
+      "code": "model_request_cancelled",
+      "turnResult": "cancelled"
+     }
+    }
+   },
+   "sequence": 13
+  },
+  {
+   "id": "msg_h",
+   "session_id": "sess_goal",
+   "time_created": 1798500000959,
+   "time_updated": 1798500000959,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1798500000959
+    },
+    "agent": "zcode-agent",
+    "metadata": {
+     "source": "interrupt_marker",
+     "visibility": "model-only"
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "system_reminder",
+     "source": "interrupt_marker",
+     "uiVisibility": "hidden",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "hidden"
+    },
+    "synthetic": true,
+    "visibility": "model-only"
+   },
+   "sequence": 14
+  },
+  {
+   "id": "msg_thanks",
+   "session_id": "sess_goal",
+   "time_created": 1798500001030,
+   "time_updated": 1798500001030,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1798500001030
+    },
+    "agent": "zcode-agent",
+    "semantics": {
+     "origin": "real_user",
+     "kind": "user_prompt",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "metadata": {
+     "inputIntent": {
+      "sourceCommandId": "cmd-5",
+      "kind": "sendText",
+      "text": "Leave it, thanks"
+     }
+    }
+   },
+   "sequence": 15
+  },
+  {
+   "id": "msg_i",
+   "session_id": "sess_goal",
+   "time_created": 1798500001091,
+   "time_updated": 1798500001091,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798500001091,
+     "completed": 1798500001091
+    },
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "agent": "zcode-agent",
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "finish": "stop"
+   },
+   "sequence": 16
+  }
+ ],
+ "part": [
+  {
+   "id": "part_goal_1_0",
+   "message_id": "msg_goal_1",
+   "session_id": "sess_goal",
+   "time_created": 1798500000121,
+   "time_updated": 1798500000121,
+   "data": {
+    "type": "text",
+    "text": "/goal Tidy up the notes"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_round_1_0",
+   "message_id": "msg_round_1",
+   "session_id": "sess_goal",
+   "time_created": 1798500000142,
+   "time_updated": 1798500000142,
+   "data": {
+    "type": "text",
+    "text": "<system-reminder source=\"goal-continuation\">Go on.</system-reminder>",
+    "synthetic": true,
+    "metadata": {
+     "source": "goal-continuation",
+     "visibility": "model-only"
+    }
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_a_0",
+   "message_id": "msg_a",
+   "session_id": "sess_goal",
+   "time_created": 1798500000303,
+   "time_updated": 1798500000303,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_a_1",
+   "message_id": "msg_a",
+   "session_id": "sess_goal",
+   "time_created": 1798500000303,
+   "time_updated": 1798500000303,
+   "data": {
+    "type": "reasoning",
+    "text": "Three notes, and two of them say the same."
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_a_2",
+   "message_id": "msg_a",
+   "session_id": "sess_goal",
+   "time_created": 1798500000303,
+   "time_updated": 1798500000303,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_1",
+    "blockIndex": 0,
+    "tool": "TodoWrite",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "todos": [
+       {
+        "content": "Read the notes",
+        "status": "completed",
+        "activeForm": "Reading the notes"
+       },
+       {
+        "content": "Merge the two",
+        "status": "in_progress",
+        "activeForm": "Merging the two"
+       }
+      ]
+     },
+     "output": "The list is changed.",
+     "title": "TodoWrite"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_b_0",
+   "message_id": "msg_b",
+   "session_id": "sess_goal",
+   "time_created": 1798500000344,
+   "time_updated": 1798500000344,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_b_1",
+   "message_id": "msg_b",
+   "session_id": "sess_goal",
+   "time_created": 1798500000344,
+   "time_updated": 1798500000344,
+   "data": {
+    "type": "text",
+    "text": "The first note is about the trip, the second ",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_c_0",
+   "message_id": "msg_c",
+   "session_id": "sess_goal",
+   "time_created": 1798500000345,
+   "time_updated": 1798500000345,
+   "data": {
+    "type": "text",
+    "text": "Go on where you stopped.",
+    "synthetic": true,
+    "metadata": {
+     "source": "output_token_continuation",
+     "visibility": "model-only"
+    }
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_d_0",
+   "message_id": "msg_d",
+   "session_id": "sess_goal",
+   "time_created": 1798500000406,
+   "time_updated": 1798500000406,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_d_1",
+   "message_id": "msg_d",
+   "session_id": "sess_goal",
+   "time_created": 1798500000406,
+   "time_updated": 1798500000406,
+   "data": {
+    "type": "text",
+    "text": "as well, and the third is empty.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_check_1_0",
+   "message_id": "msg_check_1",
+   "session_id": "sess_goal",
+   "time_created": 1798500000489,
+   "time_updated": 1798500000489,
+   "data": {
+    "type": "timeline",
+    "timelineType": "goal_verification",
+    "display": "separator",
+    "status": "completed",
+    "anchorMessageId": "msg_d",
+    "targetId": "target_1",
+    "verificationId": "tcv_1",
+    "goalIteration": 1,
+    "verification": {
+     "passed": false,
+     "reason": "The two notes are still two."
+    }
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_round_2_0",
+   "message_id": "msg_round_2",
+   "session_id": "sess_goal",
+   "time_created": 1798500000490,
+   "time_updated": 1798500000490,
+   "data": {
+    "type": "text",
+    "text": "<system-reminder source=\"goal-continuation\">Go on.</system-reminder>",
+    "synthetic": true,
+    "metadata": {
+     "source": "goal-continuation",
+     "visibility": "model-only"
+    }
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_e_0",
+   "message_id": "msg_e",
+   "session_id": "sess_goal",
+   "time_created": 1798500000591,
+   "time_updated": 1798500000591,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_e_1",
+   "message_id": "msg_e",
+   "session_id": "sess_goal",
+   "time_created": 1798500000591,
+   "time_updated": 1798500000591,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_2",
+    "blockIndex": 0,
+    "tool": "Bash",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "command": "cat a.md >> b.md && rm a.md",
+      "description": "Merge the notes"
+     },
+     "output": "(Bash completed with no output)",
+     "title": "Bash"
+    }
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_f_0",
+   "message_id": "msg_f",
+   "session_id": "sess_goal",
+   "time_created": 1798500000652,
+   "time_updated": 1798500000652,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_f_1",
+   "message_id": "msg_f",
+   "session_id": "sess_goal",
+   "time_created": 1798500000652,
+   "time_updated": 1798500000652,
+   "data": {
+    "type": "text",
+    "text": "They are one note now.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_check_2_0",
+   "message_id": "msg_check_2",
+   "session_id": "sess_goal",
+   "time_created": 1798500000735,
+   "time_updated": 1798500000735,
+   "data": {
+    "type": "timeline",
+    "timelineType": "goal_verification",
+    "display": "separator",
+    "status": "completed",
+    "anchorMessageId": "msg_f",
+    "targetId": "target_1",
+    "verificationId": "tcv_2",
+    "goalIteration": 2,
+    "verification": {
+     "passed": true,
+     "reason": "There is one note about the trip."
+    }
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_goal_2_0",
+   "message_id": "msg_goal_2",
+   "session_id": "sess_goal",
+   "time_created": 1798500000826,
+   "time_updated": 1798500000826,
+   "data": {
+    "type": "text",
+    "text": "/goal Write a summary of them"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_round_3_0",
+   "message_id": "msg_round_3",
+   "session_id": "sess_goal",
+   "time_created": 1798500000847,
+   "time_updated": 1798500000847,
+   "data": {
+    "type": "text",
+    "text": "<system-reminder source=\"goal-continuation\">Go on.</system-reminder>",
+    "synthetic": true,
+    "metadata": {
+     "source": "goal-continuation",
+     "visibility": "model-only"
+    }
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_g_0",
+   "message_id": "msg_g",
+   "session_id": "sess_goal",
+   "time_created": 1798500000958,
+   "time_updated": 1798500000958,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_g_1",
+   "message_id": "msg_g",
+   "session_id": "sess_goal",
+   "time_created": 1798500000958,
+   "time_updated": 1798500000958,
+   "data": {
+    "type": "text",
+    "text": "The notes are about",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_h_0",
+   "message_id": "msg_h",
+   "session_id": "sess_goal",
+   "time_created": 1798500000959,
+   "time_updated": 1798500000959,
+   "data": {
+    "type": "text",
+    "text": "[Request interrupted by user]",
+    "synthetic": true,
+    "metadata": {
+     "source": "interrupt_marker",
+     "visibility": "model-only"
+    }
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_thanks_0",
+   "message_id": "msg_thanks",
+   "session_id": "sess_goal",
+   "time_created": 1798500001030,
+   "time_updated": 1798500001030,
+   "data": {
+    "type": "text",
+    "text": "Leave it, thanks"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_i_0",
+   "message_id": "msg_i",
+   "session_id": "sess_goal",
+   "time_created": 1798500001091,
+   "time_updated": 1798500001091,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_i_1",
+   "message_id": "msg_i",
+   "session_id": "sess_goal",
+   "time_created": 1798500001091,
+   "time_updated": 1798500001091,
+   "data": {
+    "type": "text",
+    "text": "You're welcome.",
+    "blockIndex": 0
+   },
+   "sequence": 1
+  }
+ ],
+ "session_input": [],
+ "session_entry": [
+  {
+   "id": "evt_0",
+   "session_id": "sess_goal",
+   "type": "target_completion_verification",
+   "time_created": 1798500000487,
+   "time_updated": 1798500000487,
+   "data": {
+    "eventId": "evt_0",
+    "payload": {
+     "targetId": "target_1",
+     "verificationId": "tcv_1",
+     "goalIteration": 1,
+     "anchorAssistantMessageId": "msg_d",
+     "status": "started"
+    },
+    "sequenceNumber": 0
+   }
+  },
+  {
+   "id": "evt_1",
+   "session_id": "sess_goal",
+   "type": "target_completion_verification",
+   "time_created": 1798500000488,
+   "time_updated": 1798500000488,
+   "data": {
+    "eventId": "evt_1",
+    "payload": {
+     "targetId": "target_1",
+     "verificationId": "tcv_1",
+     "goalIteration": 1,
+     "anchorAssistantMessageId": "msg_d",
+     "status": "completed",
+     "verification": {
+      "passed": false,
+      "reason": "The two notes are still two."
+     }
+    },
+    "sequenceNumber": 1
+   }
+  },
+  {
+   "id": "evt_2",
+   "session_id": "sess_goal",
+   "type": "target_completion_verification",
+   "time_created": 1798500000733,
+   "time_updated": 1798500000733,
+   "data": {
+    "eventId": "evt_2",
+    "payload": {
+     "targetId": "target_1",
+     "verificationId": "tcv_2",
+     "goalIteration": 2,
+     "anchorAssistantMessageId": "msg_f",
+     "status": "started"
+    },
+    "sequenceNumber": 2
+   }
+  },
+  {
+   "id": "evt_3",
+   "session_id": "sess_goal",
+   "type": "target_completion_verification",
+   "time_created": 1798500000734,
+   "time_updated": 1798500000734,
+   "data": {
+    "eventId": "evt_3",
+    "payload": {
+     "targetId": "target_1",
+     "verificationId": "tcv_2",
+     "goalIteration": 2,
+     "anchorAssistantMessageId": "msg_f",
+     "status": "completed",
+     "verification": {
+      "passed": true,
+      "reason": "There is one note about the trip."
+     }
+    },
+    "sequenceNumber": 3
+   }
+  }
+ ],
+ "session_target": [
+  {
+   "session_id": "sess_goal",
+   "target_id": "target_2",
+   "objective": "Write a summary of them",
+   "status": "paused"
+  }
+ ]
+}

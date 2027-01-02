@@ -1,9 +1,18 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
 
+import { PhoneAskDock } from "@/components/conversations/ask-conversation-panel"
+import { StackedAskPanel } from "@/components/conversations/ask-panel-slot"
 import { ConversationTabView } from "@/components/conversations/conversation-detail-panel"
 import { ConversationReadMarker } from "@/components/conversations/conversation-read-marker"
 import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
@@ -12,6 +21,7 @@ import {
   type ConnectionStoreApi,
 } from "@/contexts/acp-connections-context"
 import { useElementWidth } from "@/hooks/use-element-width"
+import { useReleaseEditing } from "@/hooks/use-release-editing"
 import { personalAgentConversationTarget } from "@/lib/api"
 import { remPx } from "@/lib/root-rem"
 import { leafIds } from "@/lib/tab-group-layout"
@@ -446,6 +456,7 @@ export function MobileConversationHost({
     return () => window.removeEventListener(MOBILE_TOGGLE_FILES_EVENT, toggle)
   }, [shownTabId, canPin, pinPref, setPinned])
 
+  const hideFiles = useCallback(() => setFiles(null), [])
   const workingDirOf = (tab: TabItem) =>
     tab.workingDir ??
     allFolders.find((f) => f.id === tab.folderId)?.path ??
@@ -453,68 +464,93 @@ export function MobileConversationHost({
 
   return (
     <div ref={hostRef} className="flex h-full min-h-0">
-      <div className="flex min-w-0 flex-1 flex-col">
-        {shownTab ? (
-          <MobileConversationTopBar
-            tab={shownTab}
-            workingDir={workingDirOf(shownTab)}
-            onBack={leave}
-            filesOpen={filesOpen}
-            onFilesOpenChange={(open) =>
-              setFiles(open ? { tabId: shownTab.id } : null)
-            }
-            filesPinned={canPin ? pinPref : null}
-            onFilesPinnedChange={setPinned}
-          />
-        ) : (
-          <MobileTopBar title="" onBack={leave} />
-        )}
-        <div className="relative min-h-0 flex-1 overflow-hidden">
-          {tabs.map((tab) => {
-            const visible = onConversation && tab.id === shownTab?.id
-            const folderPath = allFolders.find(
-              (f) => f.id === tab.folderId
-            )?.path
-            return (
-              <div
-                key={tab.id}
-                className={cn(
-                  visible
-                    ? "h-full"
-                    : "conversation-tab-hidden pointer-events-none invisible absolute inset-0"
-                )}
-              >
-                <OverlayHostHiddenProvider hidden={!visible}>
-                  <ConversationTabView
-                    tabId={tab.id}
-                    conversationId={tab.conversationId}
-                    agentType={tab.agentType}
-                    workingDir={tab.workingDir ?? folderPath}
-                    isActive={tab.id === activeTabId}
-                    showActiveFlow={false}
-                    reloadSignal={0}
-                    groupId={groupOf[tab.id] ?? firstLeaf}
-                    isVisible={visible}
-                  />
-                  {visible && !filesOpen && tab.conversationId != null ? (
-                    <ConversationReadMarker
+      <PhoneAskDock
+        parentId={onConversation ? (shownTab?.conversationId ?? null) : null}
+        onReveal={hideFiles}
+      >
+        <StackedAskPanel open>
+          <div className="flex h-full min-h-0 flex-col">
+            {shownTab ? (
+              <MobileConversationTopBar
+                tab={shownTab}
+                workingDir={workingDirOf(shownTab)}
+                onBack={leave}
+                filesOpen={filesOpen}
+                onFilesOpenChange={(open) =>
+                  setFiles(open ? { tabId: shownTab.id } : null)
+                }
+                filesPinned={canPin ? pinPref : null}
+                onFilesPinnedChange={setPinned}
+              />
+            ) : (
+              <MobileTopBar title="" onBack={leave} />
+            )}
+            <div className="relative min-h-0 flex-1 overflow-hidden">
+              {tabs.map((tab) => {
+                const visible = onConversation && tab.id === shownTab?.id
+                const folderPath = allFolders.find(
+                  (f) => f.id === tab.folderId
+                )?.path
+                return (
+                  <HostedTab key={tab.id} visible={visible}>
+                    <ConversationTabView
+                      tabId={tab.id}
                       conversationId={tab.conversationId}
+                      agentType={tab.agentType}
+                      workingDir={tab.workingDir ?? folderPath}
+                      isActive={tab.id === activeTabId}
+                      showActiveFlow={false}
+                      reloadSignal={0}
+                      groupId={groupOf[tab.id] ?? firstLeaf}
+                      isVisible={visible}
                     />
-                  ) : null}
-                </OverlayHostHiddenProvider>
-              </div>
-            )
-          })}
-        </div>
-      </div>
-      {/* Not keyed by the conversation: it follows the active one, as the
-          panel does, and keeps its place across them. */}
-      {pinnedShown && shownTab ? (
-        <MobileFilesColumn
-          workingDir={workingDirOf(shownTab)}
-          onClose={() => setPinned(false)}
-        />
-      ) : null}
+                    {visible && !filesOpen && tab.conversationId != null ? (
+                      <ConversationReadMarker
+                        conversationId={tab.conversationId}
+                      />
+                    ) : null}
+                  </HostedTab>
+                )
+              })}
+            </div>
+          </div>
+        </StackedAskPanel>
+        {/* Both the files sheet and the pinned navigator open in the same
+            row under the active conversation. */}
+        {pinnedShown && shownTab ? (
+          <MobileFilesColumn
+            workingDir={workingDirOf(shownTab)}
+            onClose={() => setPinned(false)}
+          />
+        ) : null}
+      </PhoneAskDock>
+    </div>
+  )
+}
+
+/** One of the conversations kept open: the one on screen, or out of sight
+ *  with its size and its scroll position. */
+function HostedTab({
+  visible,
+  children,
+}: {
+  visible: boolean
+  children: ReactNode
+}) {
+  const ref = useRef<HTMLDivElement | null>(null)
+  useReleaseEditing(ref, !visible)
+  return (
+    <div
+      ref={ref}
+      className={cn(
+        visible
+          ? "h-full"
+          : "conversation-tab-hidden pointer-events-none invisible absolute inset-0"
+      )}
+    >
+      <OverlayHostHiddenProvider hidden={!visible}>
+        {children}
+      </OverlayHostHiddenProvider>
     </div>
   )
 }

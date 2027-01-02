@@ -17,17 +17,15 @@ import {
 } from "@/contexts/acp-connections-context"
 import { EMPTY_ATTENTION_INDEX } from "@/lib/conversation-attention"
 import {
-  StaticDelegationProvider,
-  type DelegationContextValue,
-} from "@/contexts/delegation-context"
-import {
   StaticWorkspaceActionsProvider,
   type WorkspaceActionsValue,
 } from "@/contexts/workspace-context"
 import {
-  adaptMessageTurn,
+  adaptTimelineTurn,
   type AdaptedContentPart,
 } from "@/lib/adapters/ai-elements-adapter"
+import type { Item } from "@/lib/agent-contract"
+import { adaptLegacyTurn } from "@/lib/adapters/__fixtures__/legacy-turn"
 import {
   MOCKUP_ADAPTER_TEXT,
   MOCKUP_ASSISTANT_TURN,
@@ -50,12 +48,6 @@ const STORE: ConnectionStoreApi = {
   subscribeActiveKey: () => () => {},
   getAttention: () => EMPTY_ATTENTION_INDEX,
   subscribeAttention: () => () => {},
-}
-const DELEGATION: DelegationContextValue = {
-  findByParentToolUseId: () => undefined,
-  findByChildConversationId: () => undefined,
-  findByTaskId: () => undefined,
-  bindingsForParent: () => [],
 }
 const WORKSPACE = new Proxy(
   {},
@@ -90,19 +82,17 @@ function withProviders(
   return (
     <NextIntlClientProvider locale="en" messages={enMessages}>
       <StaticConnectionStoreProvider store={STORE}>
-        <StaticDelegationProvider value={DELEGATION}>
-          <StaticWorkspaceActionsProvider value={WORKSPACE}>
-            <ActivityLiveProvider
-              value={{
-                awaitingToolCallId,
-                awaitingUser: awaitingToolCallId !== null,
-                approvals,
-              }}
-            >
-              {ui}
-            </ActivityLiveProvider>
-          </StaticWorkspaceActionsProvider>
-        </StaticDelegationProvider>
+        <StaticWorkspaceActionsProvider value={WORKSPACE}>
+          <ActivityLiveProvider
+            value={{
+              awaitingToolCallId,
+              awaitingUser: awaitingToolCallId !== null,
+              approvals,
+            }}
+          >
+            {ui}
+          </ActivityLiveProvider>
+        </StaticWorkspaceActionsProvider>
       </StaticConnectionStoreProvider>
     </NextIntlClientProvider>
   )
@@ -126,7 +116,7 @@ function turn(blocks: ContentBlock[], id = "t"): MessageTurn {
 }
 
 function parts(t: MessageTurn, live = false, inProgress?: string[]) {
-  return adaptMessageTurn(
+  return adaptLegacyTurn(
     t,
     MOCKUP_ADAPTER_TEXT,
     live,
@@ -577,6 +567,58 @@ describe("approval chips", () => {
     expect(within(row).getAllByText("declined")).toHaveLength(1)
   })
 
+  it("says that nobody was there to answer, whatever became of the call", () => {
+    const REFUSED = turn([
+      toolUse("c1", "Bash", { command: "rm -rf build" }),
+      toolResult("c1", "Error: tool call was not run", true),
+    ])
+    renderUi(<Round parts={parts(REFUSED)} />, null, {
+      c1: { ...record("c1", "reject_once"), origin: "unattended" },
+    })
+    const row = within(rowOf("rm -rf build"))
+    const chip = row.getByText("no one answered, declined")
+    expect(chip.getAttribute("title")).toContain("after 10 minutes")
+  })
+
+  it("says that a call was approved as its parent's would be", () => {
+    const ALLOWED = turn([
+      toolUse("c1", "Bash", { command: "pnpm build" }),
+      toolResult("c1", "built"),
+    ])
+    renderUi(<Round parts={parts(ALLOWED)} />, null, {
+      c1: { ...record("c1", "allow_once"), origin: "parent" },
+    })
+    const chip = within(rowOf("pnpm build")).getByText("approved once")
+    expect(chip.getAttribute("title")).toContain(
+      "as in the session that started it"
+    )
+  })
+
+  it("says that the agent's own reviewer decided, and why", () => {
+    const REVIEWED = turn([
+      toolUse("c1", "Bash", { command: "pnpm build" }),
+      toolResult("c1", "built"),
+      { type: "text", text: "And now:" },
+      toolUse("c2", "Bash", { command: "rm -rf build" }),
+      toolResult("c2", "Error: tool call was not run", true),
+    ])
+    const review = (toolCallId: string, optionKind: string) => ({
+      ...record(toolCallId, optionKind),
+      option_name: "Risk: low",
+      origin: "auto_review",
+    })
+    renderUi(<Round parts={parts(REVIEWED)} />, null, {
+      c1: review("c1", "allow_once"),
+      c2: review("c2", "reject_once"),
+    })
+    const chip = within(rowOf("pnpm build")).getByText("auto-approved")
+    expect(chip.getAttribute("title")).toMatch(/^Risk: low · /)
+    // The row says "declined"; the chip, that it was not the user.
+    expect(
+      within(rowOf("rm -rf build")).getByText("auto-review declined")
+    ).toBeTruthy()
+  })
+
   it("marks an approved call inside an opened group", () => {
     const RUN = turn([
       toolUse("c1", "Bash", { command: "pnpm lint" }),
@@ -990,7 +1032,7 @@ describe("a command group in a reply being written", () => {
         expect(header()).toHaveAccessibleName(/^Running 2 commands/)
         const member = rowOf("pnpm test")
         expect(member).toHaveAttribute("data-status", "running")
-        expect(within(member).getByText("background")).toBeTruthy()
+        expect(within(member).getByText("background · #bg-c2")).toBeTruthy()
         // A step follows it: no command joins it now.
         expect(footOf()).toHaveAttribute("data-marker", "foot")
         expect(within(footOf()!).getByRole("button")).toBe(fold())
@@ -1651,64 +1693,48 @@ describe("a row's figure", () => {
   })
 })
 
-describe("Kimi MCP OAuth entry", () => {
+describe("an MCP server's sign-in link", () => {
   const url =
     "https://auth.example.test/authorize?state=a%2Bb&code_challenge=x_y&redirect_uri=http%3A%2F%2F127.0.0.1%3A43127%2Fcallback"
-  function oauthParts(phase = "waiting", done = false) {
-    return parts(
-      turn([
-        toolUse(
-          "oauth",
-          "mcp__notion__authenticate",
-          {},
-          {
-            "codeg.kimiMcpOAuth": {
-              toolName: "mcp__notion__authenticate",
-              server: "notion",
-              phase,
-              url: phase === "waiting" ? url : null,
-            },
-          }
-        ),
-        ...(done ? [toolResult("oauth", "cancelled", true)] : []),
-      ]),
-      !done,
-      done ? undefined : ["oauth"]
+  /** The call waiting on the sign-in, and the notice the agent raised under
+   *  it with the link (Kimi's MCP OAuth). */
+  function signInParts(): AdaptedContentPart[] {
+    const items: Item[] = [
+      {
+        id: "oauth",
+        turn_id: "t",
+        status: "in_progress",
+        type: "tool_call",
+        name: "mcp__notion__authenticate",
+        canonical: "mcp",
+        input: {},
+      },
+      {
+        id: "oauth-link",
+        turn_id: "t",
+        parent_id: "oauth",
+        status: "completed",
+        type: "notice",
+        severity: "info",
+        text: `Open this URL in your browser to authorize "notion": ${url}`,
+      },
+    ]
+    const [message] = adaptTimelineTurn(
+      { key: "t", turn: { turn_id: "t", attempt: 1 }, items, live: true },
+      { text: MOCKUP_ADAPTER_TEXT }
     )
+    return message?.content ?? []
   }
 
-  it("offers the full URL before completion and opens only on an explicit click", () => {
+  it("offers the full URL and opens it only on an explicit click", () => {
     const open = vi.spyOn(window, "open").mockReturnValue(null)
     try {
-      const view = renderUi(<Round parts={oauthParts()} completed={false} />)
-      const link = screen.getByRole("link", {
-        name: "Open authorization in system browser",
-      })
+      renderUi(<Round parts={signInParts()} completed={false} />)
+      const link = screen.getByRole("link", { name: url })
       expect(link).toHaveAttribute("href", url)
       expect(open).not.toHaveBeenCalled()
       fireEvent.click(link)
       expect(open).toHaveBeenCalledExactlyOnceWith(url, "_blank", "noreferrer")
-      view.rerender(
-        withProviders(
-          <Round parts={oauthParts("reconnecting")} completed={false} />
-        )
-      )
-      expect(
-        screen.queryByRole("link", {
-          name: "Open authorization in system browser",
-        })
-      ).not.toBeInTheDocument()
-      expect(screen.getByText(/Reconnecting notion/)).toBeInTheDocument()
-      expect(
-        screen.getByText(/verify access with a real MCP tool call/)
-      ).toBeInTheDocument()
-      expect(open).toHaveBeenCalledTimes(1)
-      view.rerender(
-        withProviders(<Round parts={oauthParts("waiting", true)} />)
-      )
-      expect(
-        screen.queryByText(/Waiting for notion authorization/)
-      ).not.toBeInTheDocument()
     } finally {
       open.mockRestore()
     }
@@ -1722,10 +1748,8 @@ describe("Kimi MCP OAuth entry", () => {
       .mockResolvedValueOnce()
     vi.stubGlobal("__TAURI_INTERNALS__", {})
     try {
-      renderUi(<Round parts={oauthParts()} completed={false} />)
-      const link = screen.getByRole("link", {
-        name: "Open authorization in system browser",
-      })
+      renderUi(<Round parts={signInParts()} completed={false} />)
+      const link = screen.getByRole("link", { name: url })
       expect(opener).not.toHaveBeenCalled()
       await act(async () => {
         fireEvent.click(link)
@@ -1743,9 +1767,6 @@ describe("Kimi MCP OAuth entry", () => {
       expect(
         screen.queryByText(/Could not open the browser/)
       ).not.toBeInTheDocument()
-      expect(
-        screen.getByText(/Waiting for notion authorization/)
-      ).toBeInTheDocument()
     } finally {
       opener.mockRestore()
       vi.unstubAllGlobals()
@@ -1766,10 +1787,6 @@ describe("Kimi MCP OAuth entry", () => {
         )}
       />
     )
-    expect(
-      screen.queryByRole("link", {
-        name: "Open authorization in system browser",
-      })
-    ).not.toBeInTheDocument()
+    expect(screen.queryByRole("link", { name: url })).not.toBeInTheDocument()
   })
 })

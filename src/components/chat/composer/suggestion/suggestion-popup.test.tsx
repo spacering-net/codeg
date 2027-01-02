@@ -15,6 +15,7 @@ import type {
   SuggestionGroup,
   SuggestionPopupHandle,
 } from "./types"
+import { decorPartOf } from "@/lib/theme-decor/test-parts"
 
 // Distinct, non-colliding text: a row's label must differ from its detail and
 // from the agent icon's <title> ("Codex") so findByText is unambiguous.
@@ -245,8 +246,12 @@ describe("SuggestionPopup", () => {
   it("renders the active (agent-first) tab's options plus a five-tab strip", async () => {
     mountPopup()
     // Agent is the first non-empty tab, so its options show by default.
-    expect(await screen.findByText("Codex Helper")).toBeInTheDocument()
-    expect(screen.getByText("Claude Helper")).toBeInTheDocument()
+    const first = await screen.findByText("Codex Helper")
+    expect(decorPartOf(first, "menu")).not.toBeNull()
+    expect(decorPartOf(first, "menuItem", "active")).not.toBeNull()
+    const other = screen.getByText("Claude Helper")
+    expect(decorPartOf(other, "menuItem")).not.toBeNull()
+    expect(decorPartOf(other, "menuItem", "active")).toBeNull()
     // The file tab's option is hidden until that tab is active.
     expect(screen.queryByText("alpha.md")).toBeNull()
     // Five fixed tabs (no skill tab), agent selected.

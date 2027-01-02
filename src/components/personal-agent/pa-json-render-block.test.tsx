@@ -208,6 +208,13 @@ describe("an assistant's card: pa.reply", () => {
     )
   })
 
+  it("wraps a label longer than the card within it", () => {
+    draw(card({ a: button("Go with plan A", reply()) }))
+    const go = screen.getByRole("button", { name: "Go with plan A" })
+    expect(go).toHaveClass("max-w-full", "h-auto", "whitespace-normal")
+    expect(go).not.toHaveClass("whitespace-nowrap")
+  })
+
   it("does nothing for a click that is not the owner's", async () => {
     gesture.trusted = false
     draw(card({ a: button("Go", reply()) }))

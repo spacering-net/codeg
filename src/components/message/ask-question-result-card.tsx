@@ -60,7 +60,9 @@ export function AskQuestionResultCard({
     [output, questions]
   )
 
-  const isError = !!errorText?.trim()
+  // A question nobody answered is a failed call to some agents (Factory Droid).
+  // It is the declined record here, not an error.
+  const isError = !!errorText?.trim() && !outcome?.declined
   const isRunning = state === "input-available" || state === "input-streaming"
   const isInFlight = !isError && !outcome && isRunning
 
@@ -164,9 +166,26 @@ export function AskQuestionResultCard({
     )
   }
 
+  const asked = (
+    <div className="flex flex-wrap gap-1.5">
+      {questions.map((q, i) => (
+        <Badge key={i} variant="outline" className="text-3xs">
+          {q.header || q.question}
+        </Badge>
+      ))}
+    </div>
+  )
+
+  // Returned unanswered: whether it still is, this record can't tell. The
+  // question is open above the composer, or its answer stands further down, as
+  // the message that brought it.
+  if (outcome?.waiting) {
+    return shell(t("notYet"), questions.length > 0 ? asked : null)
+  }
+
   if (isInFlight) {
-    // A live pending question is answered through the PINNED AskQuestionCard
-    // (driven by the connection's `pendingAskQuestion`), not this in-stream
+    // A live open question is answered through the PINNED request card
+    // (driven by the conversation's open requests), not this in-stream
     // record. Until the question text streams onto the wire, claude-agent-acp's
     // arg-less initial `tool_call` leaves `input` empty, so `questions` is []:
     // rendering the bare "awaiting your answer" placeholder here only stacks
@@ -174,16 +193,7 @@ export function AskQuestionResultCard({
     // question call. Drop it; the card reappears with its Q&A the moment the
     // input or the answer resolves, and the settled transcript is unaffected.
     if (questions.length === 0) return null
-    return shell(
-      t("awaiting"),
-      <div className="flex flex-wrap gap-1.5">
-        {questions.map((q, i) => (
-          <Badge key={i} variant="outline" className="text-3xs">
-            {q.header || q.question}
-          </Badge>
-        ))}
-      </div>
-    )
+    return shell(t("awaiting"), asked)
   }
 
   // Input didn't parse (e.g. a truncated transcript) but the result text did:

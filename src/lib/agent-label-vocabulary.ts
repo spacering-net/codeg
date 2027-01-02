@@ -1,13 +1,19 @@
 /**
- * Localised names for the vocabulary an agent advertises over ACP.
+ * Localised names for the vocabulary an agent's session arrives with.
  *
  * Session modes, session config options and permission options arrive from the
  * agent as already-rendered display strings, and codeg shows them verbatim —
  * which is right, because they are the agent's own concepts and most adapters
- * ship English. `deepseek-acp` does not: it hardcodes Simplified Chinese for
- * every one of them and has no locale mechanism at all (no `LANG`, no setting,
- * nothing), so an English — or Japanese, or German — codeg renders Chinese
- * selectors and Chinese approval buttons.
+ * ship English. Two are said here instead:
+ *
+ * - `deepseek-acp` hardcodes Simplified Chinese for every one of them and has
+ *   no locale mechanism at all (no `LANG`, no setting, nothing), so an English
+ *   — or Japanese, or German — codeg would render Chinese selectors and
+ *   Chinese approval buttons.
+ * - The approvals of Codex, Claude Code, Pi and ZCode are worded by Codeg's
+ *   own drivers (`drivers/{codex,claude,pi,zcode}/requests.rs`) or by ZCode
+ *   itself, in English. That text stays in the request, for whoever has none
+ *   of its own.
  *
  * The fix is a lookup keyed on **agent type + the stable id**, never on the
  * text. Upstream's own comments treat those ids as stable (`off` / `high` /
@@ -28,6 +34,7 @@
  *   is upstream behaviour, not a string codeg renders.
  */
 
+import { showDirectionControls } from "@/lib/direction-controls"
 import type {
   AgentType,
   PermissionOptionInfo,
@@ -112,16 +119,116 @@ const DEEPSEEK_VALUES = {
   },
 } as const satisfies Record<string, Record<string, LabelEntry>>
 
+/** An option's ACP `kind`; `…_always` is anything wider than this one call. */
+type PermissionKind =
+  | "allow_once"
+  | "allow_always"
+  | "reject_once"
+  | "reject_always"
+
+interface PermissionEntry extends LabelEntry {
+  /** The text names the option's value (`{subject}`): a command prefix, a
+   *  host, a mode. Without that value it isn't used. */
+  readonly subject?: true
+}
+
 /**
- * Approval buttons. Keyed by option id AND cross-checked against the ACP
- * `kind`: the id alone is the agent's private string, so an upstream that ever
- * reused `reject-once` for an allow would otherwise get a button labelled the
- * opposite of what it does.
+ * Approval buttons, by option id AND the ACP `kind`: the id alone is the
+ * agent's private string, so an upstream that ever reused `reject-once` for an
+ * allow would otherwise get a button labelled the opposite of what it does.
+ * An id that ends in `*` stands for all that begin like it.
  */
-const DEEPSEEK_PERMISSION_OPTIONS = {
-  "allow-once": { name: "deepseekPermissionAllowOnce", kind: "allow_once" },
-  "reject-once": { name: "deepseekPermissionRejectOnce", kind: "reject_once" },
-} as const satisfies Record<string, LabelEntry & { readonly kind: string }>
+type PermissionOptions = Record<
+  string,
+  Partial<Record<PermissionKind, PermissionEntry>>
+>
+
+/** The same, widened to be looked up by any id and kind. */
+type PermissionTable = Record<string, Record<string, PermissionEntry>>
+
+const DEEPSEEK_PERMISSIONS = {
+  "allow-once": { allow_once: { name: "deepseekPermissionAllowOnce" } },
+  "reject-once": { reject_once: { name: "deepseekPermissionRejectOnce" } },
+} as const satisfies PermissionOptions
+
+/** One id can stand for several requests (a command, files, a host, a tool),
+ *  so its text says nothing that holds for only one of them. */
+const CODEX_PERMISSIONS = {
+  accept: { allow_once: { name: "approvalAllowOnce" } },
+  acceptForSession: { allow_always: { name: "approvalAllowSession" } },
+  acceptAlways: { allow_always: { name: "approvalAllowAlways" } },
+  "acceptWithExecpolicyAmendment:*": {
+    allow_always: { name: "approvalAllowCommands", subject: true },
+  },
+  "applyNetworkPolicyAmendment:*": {
+    allow_always: { name: "approvalAllowHost", subject: true },
+    reject_always: { name: "approvalRejectHost", subject: true },
+  },
+  decline: { reject_once: { name: "approvalRejectContinue" } },
+  // Of an MCP request it only turns that down; of any other it ends the turn.
+  cancel: {
+    reject_once: { name: "approvalReject" },
+    reject_always: { name: "approvalRejectTellCodex" },
+  },
+  turn: { allow_always: { name: "approvalGrantTurn" } },
+  turnStrictAutoReview: { allow_always: { name: "approvalGrantTurnReviewed" } },
+  session: { allow_always: { name: "approvalGrantSession" } },
+  implement_plan: { allow_once: { name: "approvalPlanImplement" } },
+  revise_plan: { reject_once: { name: "approvalRejectTellCodex" } },
+} as const satisfies PermissionOptions
+
+const CLAUDE_PERMISSIONS = {
+  allow: { allow_once: { name: "approvalAllowOnce" } },
+  "allow-for-session": { allow_always: { name: "approvalAllowSession" } },
+  "allow-always": { allow_always: { name: "approvalAllowAlways" } },
+  deny: { reject_once: { name: "approvalReject" } },
+  "deny-and-stop": { reject_once: { name: "approvalRejectStop" } },
+  "plan-auto": { allow_always: { name: "approvalPlanAuto" } },
+  "plan-bypassPermissions": { allow_always: { name: "approvalPlanBypass" } },
+  "plan-acceptEdits": { allow_always: { name: "approvalPlanAcceptEdits" } },
+  "plan-default": { allow_once: { name: "approvalPlanAskEdits" } },
+  "plan-*": { allow_always: { name: "approvalPlanMode", subject: true } },
+  "keep-planning": { reject_once: { name: "approvalPlanKeep" } },
+} as const satisfies PermissionOptions
+
+const PI_PERMISSIONS = {
+  yes: { allow_once: { name: "approvalYes" } },
+  no: { reject_once: { name: "approvalNo" } },
+} as const satisfies PermissionOptions
+
+const ZCODE_PERMISSIONS = {
+  allowOnce: { allow_once: { name: "approvalAllowOnce" } },
+  allowSession: { allow_always: { name: "approvalAllowSession" } },
+  allowAlways: { allow_always: { name: "approvalAllowAlways" } },
+  fullAccess: { allow_always: { name: "approvalPlanBypass" } },
+  deny: { reject_once: { name: "approvalReject" } },
+  startCoding: { allow_once: { name: "approvalPlanImplement" } },
+  keepPlanning: { reject_once: { name: "approvalPlanKeep" } },
+} as const satisfies PermissionOptions
+
+/** By agent type. */
+const PERMISSION_TABLES: Record<string, PermissionTable> = {
+  deepseek: DEEPSEEK_PERMISSIONS,
+  codex: CODEX_PERMISSIONS,
+  claude_code: CLAUDE_PERMISSIONS,
+  pi: PI_PERMISSIONS,
+  zcode: ZCODE_PERMISSIONS,
+}
+
+/**
+ * The titles Codex's driver gives a request that brings none. A title has no
+ * id, so these are told by the whole text; one that names something (a
+ * command, a host, a tool) is none of them and stays as it came.
+ */
+const CODEX_TITLES = {
+  "Run command": { name: "approvalTitleCommand" },
+  "Apply proposed file edits": { name: "approvalTitleFileEdits" },
+  "Grant additional permissions?": { name: "approvalTitlePermissions" },
+} as const satisfies Record<string, LabelEntry>
+
+type PermissionKeys<T extends PermissionTable> = {
+  [Id in keyof T]: TableKeys<T[Id]>
+}[keyof T]
 
 /** Every message key this module can ask for, under the `AgentVocabulary` namespace. */
 export type AgentVocabularyKey =
@@ -129,16 +236,24 @@ export type AgentVocabularyKey =
   | TableKeys<typeof DEEPSEEK_OPTIONS>
   | TableKeys<(typeof DEEPSEEK_VALUES)["reasoning"]>
   | TableKeys<(typeof DEEPSEEK_VALUES)["sandbox"]>
-  | TableKeys<typeof DEEPSEEK_PERMISSION_OPTIONS>
+  | PermissionKeys<typeof DEEPSEEK_PERMISSIONS>
+  | PermissionKeys<typeof CODEX_PERMISSIONS>
+  | PermissionKeys<typeof CLAUDE_PERMISSIONS>
+  | PermissionKeys<typeof PI_PERMISSIONS>
+  | PermissionKeys<typeof ZCODE_PERMISSIONS>
+  | TableKeys<typeof CODEX_TITLES>
 
 /**
  * `useTranslations("AgentVocabulary")` narrowed to what this module uses. A
  * translator accepting the whole namespace is assignable to it, so callers
  * just pass `t`.
  */
-export type AgentVocabularyTranslator = (key: AgentVocabularyKey) => string
+export type AgentVocabularyTranslator = (
+  key: AgentVocabularyKey,
+  values?: Record<string, string>
+) => string
 
-/** The only agent with a vocabulary to rewrite, today. */
+/** The only agent whose modes and options are rewritten, today. */
 const DEEPSEEK: AgentType = "deepseek"
 
 function isDeepSeek(agentType: AgentType | null | undefined): boolean {
@@ -297,17 +412,50 @@ export function localizeConfigOptionLabel(
   return entry ? t(entry.name as AgentVocabularyKey) : fallback
 }
 
+function permissionEntry(
+  table: PermissionTable,
+  id: string,
+  kind: string
+): PermissionEntry | undefined {
+  const byKind =
+    lookup(table, id) ??
+    Object.entries(table).find(
+      ([key]) => key.endsWith("*") && id.startsWith(key.slice(0, -1))
+    )?.[1]
+  return byKind ? lookup(byKind, kind) : undefined
+}
+
 /** Localise the approval buttons of one permission request. */
 export function localizePermissionOptions(
   agentType: AgentType | null | undefined,
   options: PermissionOptionInfo[],
   t: AgentVocabularyTranslator
 ): PermissionOptionInfo[] {
-  if (!isDeepSeek(agentType)) return options
+  const table = agentType ? lookup(PERMISSION_TABLES, agentType) : undefined
+  if (!table) return options
   return mapPreservingIdentity(options, (option) => {
-    const entry = lookup(DEEPSEEK_PERMISSION_OPTIONS, option.option_id)
-    if (!entry || entry.kind !== option.kind) return option
-    const name = t(entry.name as AgentVocabularyKey)
+    const entry = permissionEntry(table, option.option_id, option.kind)
+    if (!entry) return option
+    let values: Record<string, string> | undefined
+    if (entry.subject) {
+      const subject = option.meta?.subject
+      if (typeof subject !== "string" || !subject.trim()) return option
+      // A command or a host reads left to right in any sentence, and what is
+      // in it leaves the order of the words around it alone.
+      values = { subject: `\u2066${showDirectionControls(subject)}\u2069` }
+    }
+    const name = t(entry.name as AgentVocabularyKey, values)
     return name === option.name ? option : { ...option, name }
   })
+}
+
+/** The title of one permission request, where it is one the driver gave it. */
+export function localizePermissionTitle(
+  agentType: AgentType | null | undefined,
+  title: string,
+  t: AgentVocabularyTranslator
+): string {
+  if (agentType !== "codex") return title
+  const entry = lookup<LabelEntry>(CODEX_TITLES, title)
+  return entry ? t(entry.name as AgentVocabularyKey) : title
 }

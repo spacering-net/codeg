@@ -121,6 +121,10 @@ export const STORAGE_KEY_CUSTOM_STYLE_SUSPENDED = "codeg-custom-style-suspended"
 //   the interface theme. Terminals mount after hydration, so no first-frame
 //   work.
 export const STORAGE_KEY_EXTENSION_THEME = "codeg-extension-theme"
+// Whether a chosen extension theme may move, and show its scene (default on).
+// Like the choice itself they stay on this machine.
+export const STORAGE_KEY_THEME_MOTION = "codeg-theme-motion"
+export const STORAGE_KEY_THEME_SCENE = "codeg-theme-scene"
 export const STORAGE_KEY_EXTENSION_THEME_CACHE = "codeg-extension-theme-cache"
 export const STORAGE_KEY_TERMINAL_COLORS = "codeg-terminal-colors"
 

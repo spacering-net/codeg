@@ -38,14 +38,16 @@ export function flushRetryDelayMs(
  * The shared send handler serves two callers: the queue auto-flush (which
  * dequeued the head and must send it now — `fromQueueFlush`), and direct input
  * sends. A direct send issued while the queue is non-empty must NOT jump ahead
- * of already-queued items — it belongs at the tail. The auto-flush always sends
- * (it IS draining the queue), so it never tail-routes.
+ * of already-queued items — it belongs at the tail. Nor one that is out without
+ * an answer (`unanswered`), which on a bad connection can take long. The
+ * auto-flush always sends (it IS draining the queue), so it never tail-routes.
  */
 export function shouldQueueDirectSend(
   fromQueueFlush: boolean,
-  queueLength: number
+  queueLength: number,
+  unanswered: boolean
 ): boolean {
-  return !fromQueueFlush && queueLength > 0
+  return !fromQueueFlush && (queueLength > 0 || unanswered)
 }
 
 /**

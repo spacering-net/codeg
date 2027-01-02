@@ -14,6 +14,9 @@
 //!   ([`TERMINAL_COLOR_KEYS`]); every value is a hex color (`#rgb`, `#rrggbb`,
 //!   `#rrggbbaa`), the form xterm parses itself.
 //!
+//! What a theme adds beyond colors is its decor ([`super::theme_decor`]), as
+//! strict in its own way.
+//!
 //! Values are at most 64 characters. The frontend checks them again before
 //! applying them.
 
@@ -25,6 +28,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::text::LocalizedText;
 
+use super::theme_decor::ThemeDecor;
 use super::ContributionId;
 
 /// The interface theme tokens, in the frontend's order (`CUSTOM_THEME_TOKENS`
@@ -138,6 +142,54 @@ pub fn is_theme_color_literal(value: &str) -> bool {
         && without_units
             .bytes()
             .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'%' | b'/' | b' '))
+}
+
+/// Whether `value` is a theme color literal ([`is_theme_color_literal`]) that
+/// is a color, too. The syntax above also lets through what no browser can
+/// paint, `rgb(0)` say: as a custom property that is a color missing, but a
+/// canvas throws on it. So: three channels, each of its function's kind, and
+/// at most one alpha.
+///
+/// The pattern the frontend and the schema use for the same is
+/// `DECOR_COLOR_SOURCE` in `src/lib/theme-decor/types.ts`.
+pub fn is_paintable_color(value: &str) -> bool {
+    if !is_theme_color_literal(value) {
+        return false;
+    }
+    let Some((function, inner)) = value
+        .strip_suffix(')')
+        .and_then(|value| value.split_once('('))
+    else {
+        return true;
+    };
+    let (channels, alpha) = match inner.split_once('/') {
+        Some((channels, alpha)) => (channels, Some(alpha)),
+        None => (inner, None),
+    };
+    let number = |value: &str| {
+        let (whole, fraction) = value.split_once('.').unwrap_or((value, "0"));
+        !fraction.is_empty()
+            && (value.starts_with('.') || !whole.is_empty())
+            && whole
+                .bytes()
+                .chain(fraction.bytes())
+                .all(|b| b.is_ascii_digit())
+    };
+    let percent = |value: &str| value.strip_suffix('%').is_some_and(number);
+    let either = |value: &str| number(value) || percent(value);
+    let hue = |value: &str| number(value.strip_suffix("deg").unwrap_or(value));
+    if alpha.is_some_and(|alpha| !either(alpha.trim_matches(' '))) {
+        return false;
+    }
+    let channels: Vec<&str> = channels.split(' ').filter(|c| !c.is_empty()).collect();
+    let &[a, b, c] = channels.as_slice() else {
+        return false;
+    };
+    match function {
+        "rgb" => [a, b, c].into_iter().all(number) || [a, b, c].into_iter().all(percent),
+        "hsl" => hue(a) && percent(b) && percent(c),
+        _ => either(a) && either(b) && hue(c),
+    }
 }
 
 /// Whether `value` is a radius literal: `<digits>[.<digits>](rem|px)`.
@@ -335,7 +387,7 @@ impl JsonSchema for TerminalColors {
     }
 }
 
-/// An interface theme: token values for light mode, dark mode, or both.
+/// An interface theme: token values for light mode, dark mode, or both, and optionally a decor.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ThemeContribution {
@@ -349,6 +401,9 @@ pub struct ThemeContribution {
     /// Values in dark mode.
     #[serde(default, skip_serializing_if = "ThemeTokens::is_empty")]
     pub dark: ThemeTokens,
+    /// Drawings, a scene behind the workspace and component looks, beyond the colors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decor: Option<ThemeDecor>,
 }
 
 /// A terminal color scheme for light mode, dark mode, or both.
@@ -403,6 +458,28 @@ mod tests {
         }
     }
 
+    /// The cases the frontend and the decor's schema are held to as well.
+    #[test]
+    fn theme_paintable_colors() {
+        let vectors: serde_json::Value =
+            serde_json::from_str(include_str!("../../schema/theme-decor-vectors.json"))
+                .expect("vectors");
+        let cases = |key: &str| {
+            vectors["colors"][key]
+                .as_array()
+                .expect("cases")
+                .iter()
+                .map(|value| value.as_str().expect("text").to_owned())
+                .collect::<Vec<_>>()
+        };
+        for ok in cases("valid") {
+            assert!(is_paintable_color(&ok), "{ok}");
+        }
+        for bad in cases("invalid") {
+            assert!(!is_paintable_color(&bad), "{bad}");
+        }
+    }
+
     #[test]
     fn theme_radius_literals() {
         for ok in ["0.625rem", "10px", "0rem", "12.5px"] {
@@ -423,6 +500,7 @@ mod tests {
         .expect("theme");
         assert_eq!(theme.light.get("radius"), Some("0.5rem"));
         assert_eq!(theme.dark.len(), 1);
+        assert!(theme.decor.is_none());
         assert!(serde_json::from_value::<ThemeTokens>(json!({ "primary": "url(x)" })).is_err());
         assert!(serde_json::from_value::<ThemeTokens>(json!({ "font": "#fff" })).is_err());
         assert!(serde_json::from_value::<ThemeTokens>(json!({ "radius": "#fff" })).is_err());

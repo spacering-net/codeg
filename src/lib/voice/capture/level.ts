@@ -19,9 +19,8 @@ export function loudness(rms: number): number {
   return Math.max(0, Math.min(1, (db - QUIET_DB) / (LOUD_DB - QUIET_DB)))
 }
 
-/** Below this is no sound at all; also where orca puts its noise floor's
- *  bottom. Low on purpose: a recording wrongly called silent is lost words,
- *  one wrongly recognized is only an empty answer. */
+/** Below this is no sound at all. Low on purpose: a recording wrongly called
+ *  silent is lost words, one wrongly recognized is only an empty answer. */
 const NEAR_SILENCE = 0.004
 /** A key's click is one block; the shortest word is more. */
 const HEARD_BLOCKS = 2

@@ -193,7 +193,7 @@ const ARGS_WRAPPER_KEYS = [
  * (`src-tauri/apps/codeg-mcp/src/tool_schema.json`) has an argument named after
  * a wrapper key, so a descent can only ever reach a real payload.
  */
-function findArgs(
+export function findArgs(
   value: unknown,
   hasFields: (obj: Record<string, unknown>) => boolean,
   depth = 0

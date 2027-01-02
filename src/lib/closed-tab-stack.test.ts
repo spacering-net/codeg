@@ -127,6 +127,29 @@ describe("closed tab stack", () => {
     expect(drainKeys()).toEqual(["conv-1", "conv-2"])
   })
 
+  // A tab that began as a draft keeps the draft's id; reopened, the
+  // conversation gets a tab with an id of its own, maybe on another agent.
+  it("keeps one entry for a conversation closed in two different tabs", () => {
+    const tab = {
+      id: "new-1",
+      folderId: 1,
+      conversationId: 1,
+      agentType: "claude_code" as const,
+      title: "t1",
+      isPinned: true,
+    }
+    pushClosedTab(snapshotConversationTab(tab, 0))
+    pushClosedTab(conversation(2))
+    pushClosedTab(
+      snapshotConversationTab({ ...tab, id: "conv-1", agentType: "codex" }, 0)
+    )
+    expect(popClosedTab()).toMatchObject({
+      conversationId: 1,
+      agentType: "codex",
+    })
+    expect(drainKeys()).toEqual(["conv-2"])
+  })
+
   it("skips a file tab with no path", () => {
     expect(
       snapshotFileTab({ id: "f", kind: "file", path: null, folderId: 1 }, 0)

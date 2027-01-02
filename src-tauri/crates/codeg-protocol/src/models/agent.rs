@@ -27,9 +27,9 @@ pub const MAX_CUSTOM_AGENT_ID_LEN: usize = 64;
 
 /// Which agent backs a conversation.
 ///
-/// The twenty named variants are compile-time built-ins with hand-written
+/// The twenty-one named variants are compile-time built-ins with hand-written
 /// launch metadata (`acp::registry`). Most use a dedicated transcript parser;
-/// ZCode, TRAE CLI, Command Code and MiniMax Code use the Codeg-owned ACP transcript.
+/// TRAE CLI, Command Code and MiniMax Code use the Codeg-owned ACP transcript.
 /// [`AgentType::Custom`] is the open end: a user-registered
 /// ACP agent whose launch metadata lives in the database
 /// (`acp::custom_registry`) and whose history comes from codeg's own ACP
@@ -61,12 +61,13 @@ pub enum AgentType {
     Trae,
     CommandCode,
     MiniMaxCode,
+    Copilot,
     /// A user-registered ACP agent, identified by its ACP-registry id
     /// (interned). Ordered last so built-ins keep their relative order.
     Custom(&'static str),
 }
 
-/// The twenty compile-time agents, in declaration order. Does NOT include
+/// The twenty-one compile-time agents, in declaration order. Does NOT include
 /// custom agents — use the app's `acp::registry::all_acp_agents` for the live
 /// set that includes them.
 pub const BUILTIN_AGENT_TYPES: &[AgentType] = &[
@@ -90,6 +91,7 @@ pub const BUILTIN_AGENT_TYPES: &[AgentType] = &[
     AgentType::Trae,
     AgentType::CommandCode,
     AgentType::MiniMaxCode,
+    AgentType::Copilot,
 ];
 
 impl AgentType {
@@ -103,7 +105,6 @@ impl AgentType {
         matches!(
             self,
             AgentType::Custom(_)
-                | AgentType::ZCode
                 | AgentType::Trae
                 | AgentType::CommandCode
                 | AgentType::MiniMaxCode
@@ -197,6 +198,7 @@ impl AgentType {
             AgentType::Trae => Cow::Borrowed("trae"),
             AgentType::CommandCode => Cow::Borrowed("command_code"),
             AgentType::MiniMaxCode => Cow::Borrowed("minimax_code"),
+            AgentType::Copilot => Cow::Borrowed("copilot"),
             AgentType::Custom(id) => Cow::Owned(format!("{CUSTOM_AGENT_WIRE_PREFIX}{id}")),
         }
     }
@@ -225,6 +227,7 @@ impl AgentType {
             "trae" => Some(AgentType::Trae),
             "command_code" => Some(AgentType::CommandCode),
             "minimax_code" => Some(AgentType::MiniMaxCode),
+            "copilot" => Some(AgentType::Copilot),
             other => other
                 .strip_prefix(CUSTOM_AGENT_WIRE_PREFIX)
                 .and_then(AgentType::custom),
@@ -252,7 +255,10 @@ impl AgentType {
 /// (`trae`, `traecli`, …), so those ids stay valid and the built-in's registry
 /// id is codeg-trae-cli. Command Code is the same case: it is not in the ACP
 /// registry either, so a hand-registered `command-code`, `commandcode`, … keeps
-/// its id, and the built-in's registry id is codeg-command-code.
+/// its id, and the built-in's registry id is codeg-command-code. GitHub Copilot
+/// could be added from the ACP registry (`github-copilot-cli`) or by hand
+/// (`copilot`, …): those ids stay valid too, and the built-in's registry id is
+/// codeg-copilot.
 pub fn is_valid_custom_agent_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
@@ -443,6 +449,7 @@ impl fmt::Display for AgentType {
             AgentType::Trae => write!(f, "TRAE CLI"),
             AgentType::CommandCode => write!(f, "Command Code"),
             AgentType::MiniMaxCode => write!(f, "MiniMax Code"),
+            AgentType::Copilot => write!(f, "GitHub Copilot"),
             // Prefer the registered display name; fall back to the raw id when
             // the registry has not been hydrated (or the agent was deleted
             // while conversations still reference it), and in a program that
@@ -495,6 +502,7 @@ mod tests {
             (AgentType::Trae, "trae"),
             (AgentType::CommandCode, "command_code"),
             (AgentType::MiniMaxCode, "minimax_code"),
+            (AgentType::Copilot, "copilot"),
         ];
         for (agent, wire) in expected {
             assert_eq!(agent.as_wire(), wire);
@@ -553,8 +561,11 @@ mod tests {
     #[test]
     fn zcode_builtin_and_existing_custom_ids_keep_distinct_wire_identities() {
         assert_eq!(AgentType::from_wire("zcode"), Some(AgentType::ZCode));
+        // It keeps its conversations itself; a custom agent's are Codeg's to record.
+        assert!(!AgentType::ZCode.uses_acp_transcript());
         for id in ["zcode", "zcode-acp"] {
             let custom = AgentType::custom(id).expect("previously valid custom id");
+            assert!(custom.uses_acp_transcript());
             let wire = format!("custom:{id}");
             assert_eq!(custom.as_wire(), wire);
             assert_eq!(AgentType::from_wire(&wire), Some(custom));
@@ -618,6 +629,25 @@ mod tests {
     }
 
     #[test]
+    fn copilot_builtin_and_registry_added_custom_ids_keep_distinct_wire_identities() {
+        assert_eq!(AgentType::from_wire("copilot"), Some(AgentType::Copilot));
+        assert_eq!(AgentType::Copilot.to_string(), "GitHub Copilot");
+        // It keeps a transcript of its own, which is what codeg reads.
+        assert!(!AgentType::Copilot.uses_acp_transcript());
+        // The ACP registry's id and what a user would have typed by hand: the
+        // conversations stored under them must still parse.
+        for id in ["github-copilot-cli", "github-copilot", "copilot"] {
+            let custom = AgentType::custom(id).expect("previously valid custom id");
+            let wire = format!("custom:{id}");
+            assert_eq!(custom.as_wire(), wire);
+            assert_eq!(AgentType::from_wire(&wire), Some(custom));
+            let stored = serde_json::to_string(&custom).unwrap();
+            assert_eq!(serde_json::from_str::<AgentType>(&stored).unwrap(), custom);
+            assert_ne!(custom, AgentType::Copilot);
+        }
+    }
+
+    #[test]
     fn custom_id_rejects_path_traversal_and_builtin_shadowing() {
         for bad in [
             "",
@@ -663,6 +693,8 @@ mod tests {
         assert!(AgentType::Kiro < AgentType::ZCode);
         assert!(AgentType::ZCode < AgentType::Trae);
         assert!(AgentType::Trae < AgentType::CommandCode);
+        assert!(AgentType::MiniMaxCode < AgentType::Copilot);
+        assert!(AgentType::Copilot < AgentType::custom("aaa").unwrap());
         // Custom agents order lexicographically among themselves.
         assert!(AgentType::custom("aaa").unwrap() < AgentType::custom("bbb").unwrap());
     }

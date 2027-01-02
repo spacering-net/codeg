@@ -265,32 +265,11 @@ async fn dispatch_command(
                 return DispatchResponse::none(target);
             }
 
-            if target.is_telegram_forum_topic() {
-                return DispatchResponse::current(
-                    session_commands::handle_followup(session_commands::FollowupRequest {
-                        db,
-                        text,
-                        channel_id,
-                        sender_id,
-                        target,
-                        conn_mgr,
-                        emitter,
-                        bridge,
-                        data_dir,
-                        lang,
-                        prefix,
-                    })
-                    .await,
-                    target,
-                );
-            }
-
-            // Check if sender has an active session for follow-up
-            let has_session = {
-                let guard = bridge.lock().await;
-                guard.find_by_sender(channel_id, sender_id).is_some()
-            };
-            if has_session {
+            // It is a message for the conversation the chat is in, whether or
+            // not anything has that open; a sender who is in none gets help.
+            let current =
+                session_commands::current_conversation(db, channel_id, sender_id, target).await;
+            if target.is_telegram_forum_topic() || !matches!(current, Ok(None)) {
                 return DispatchResponse::current(
                     session_commands::handle_followup(session_commands::FollowupRequest {
                         db,
@@ -353,8 +332,10 @@ async fn dispatch_command(
                 )
             } else {
                 DispatchResponse::current(
-                    session_commands::handle_folder(db, args, channel_id, sender_id, lang, prefix)
-                        .await,
+                    session_commands::handle_folder(
+                        db, emitter, args, channel_id, sender_id, lang, prefix,
+                    )
+                    .await,
                     target,
                 )
             }
@@ -614,5 +595,46 @@ mod tests {
 
         assert!(response.message.is_none());
         assert_eq!(response.target, target);
+    }
+
+    /// Text that is no command is for the conversation the sender is in, also
+    /// when nothing has it open; with none it gets the help.
+    #[tokio::test]
+    async fn plain_text_goes_to_the_senders_conversation() {
+        let db = fresh_in_memory_db().await;
+        let channel_id = seed_chat_channel(&db).await;
+        let gone = i18n::conversation_not_found(Lang::En).to_string();
+        let help = command_handlers::handle_help("/", Lang::En).body;
+        for (conversation_id, answer) in [(None, help), (Some(9_999), gone)] {
+            sender_context_service::update_session(
+                &db.conn,
+                channel_id,
+                "sender-1",
+                conversation_id,
+                None,
+            )
+            .await
+            .expect("sender session");
+            let response = dispatch_command(
+                "hello",
+                "/",
+                &db.conn,
+                &ChatChannelManager::new(),
+                &ConnectionManager::new(),
+                &EventEmitter::Noop,
+                &Arc::new(Mutex::new(SessionBridge::new())),
+                std::path::Path::new("/tmp/codeg-dispatch-data"),
+                channel_id,
+                "sender-1",
+                &ChannelMessageTarget::channel(channel_id),
+                None,
+                Lang::En,
+            )
+            .await;
+            let Some(DispatchMessage::Rich(message)) = response.message else {
+                panic!("an answer");
+            };
+            assert_eq!(message.body, answer);
+        }
     }
 }

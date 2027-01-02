@@ -1,0 +1,12 @@
+id: 37d48da4-9105-492f-a87a-6914e9b7354a
+cwd: /NDLIVE/ws/background-prompt
+git_root: /NDLIVE/ws/background-prompt
+branch: master
+client_name: probe
+last_client_name: probe
+name: 'TOOL bash {"command": "sleep 9; echo woke", "description": "wait", "mode": "async"}'
+user_named: false
+summary_count: 0
+fork_count: 0
+created_at: 2026-12-28T05:06:11.861Z
+updated_at: 2026-12-28T05:06:11.888Z

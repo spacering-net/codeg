@@ -1,0 +1,6 @@
+{
+  "class": "request",
+  "message": "invalid_encrypted_content",
+  "native_code": "invalid_encrypted_content",
+  "history_incompatible": true
+}

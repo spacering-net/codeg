@@ -11,7 +11,7 @@ messages, agents, MCP servers, …) and, with a `runtime`, run a Node.js process
 that handles hooks, events, commands, panel requests and model tools and calls
 Codeg's host API through the SDK `@spacering-net/codeg-extension`.
 
-This file covers **host API 1.6**: SDK `@spacering-net/codeg-extension` 1.6.
+This file covers **host API 1.8**: SDK `@spacering-net/codeg-extension` 1.8.
 Codeg 0.54.0 was the first with extensions; what came later says so.
 
 **How to read it.** Read this part and §17 (the checklist) first, whole.
@@ -34,7 +34,7 @@ lists them:
   build, `codeg-cli extension validate dist`, load with `dev`, read the log
   (§13). Never report an extension as working from reading your own code.
 - **Use only what exists.** The manifest fields, capabilities, hooks, events,
-  contribution kinds and host methods here are all of them for host API 1.6;
+  contribution kinds and host methods here are all of them for host API 1.8;
   Codeg refuses anything else. Exact shapes are the SDK's types
   (`node_modules/@spacering-net/codeg-extension/dist/index.d.ts`: `HookMap`,
   `EventMap`, `HostMethods`, `ContribKinds`, …): read them, never guess a
@@ -319,7 +319,11 @@ handlers may call any granted method.
 | `events:conversation` | `conversation.changed` |
 | `events:workspace` | `workspace.opened`, `workspace.closed`, `workspace.archived`, `worktree.created`, `worktree.archived`, `conversation.created` |
 
-Payloads: `EventMap` in the SDK.
+Payloads: `EventMap` in the SDK. A turn that failed may end `end_turn` all
+the same: `turn.completed`'s `failure` then says what it failed on (Codeg
+0.60.0 and older don't send it). With `agentsAtWork: true` the conversation
+isn't done with its turn: agents it started still work, or a question waits for
+the user (host API 1.8). Tell "finished" by a turn that ends without it.
 
 ## 7. Commands, status bar, navigation badge
 
@@ -496,6 +500,12 @@ void main()
   `--border`, … the §15 tokens), the `dark` class, the font (`--font-sans`)
   and the zoom (the root font size). Anything you draw yourself uses those
   variables and `rem`; no hard-coded colours or `px` font sizes.
+- **Let the user's theme through**: a theme may paint components and a scene
+  behind the workspace. The kit's components take its looks by themselves
+  (host API 1.7); mark what you draw yourself with `data-decor-part`:
+  `card`, `button`, `field`, `menu`, `menuItem` or `notice`. Give the page's
+  outermost element no background: `<body>` has Codeg's, and turns clear
+  over a scene or a background image.
 - **Your CSS does layout only** (padding, gaps, grids, widths), in plain CSS
   like `main.css`: `styles.css` has only the utility classes the kit itself
   uses, so a Tailwind class of yours (`p-3`, `mt-5`) may silently do
@@ -524,6 +534,16 @@ void main()
   window's own: `ui/openUrl` (`{ url }`, the user confirms), `ui/open`
   (`{ kind: "conversation" | "task" | "folder", id }`), `ui/launchPanel`
   (`{ panel, placement?, launch? }`), `ui/setPageAction`.
+- `codeg.onFileDrag((drag) => …)`: files dragged from the system over the
+  page in the desktop app, where the DOM has no drag events for them (host
+  API 1.8). `drag.kind` is `enter` or `over` (`x`, `y` as `clientX`,
+  `clientY`), `leave`, or `drop` (`x`, `y`, `paths`: absolute, on the machine
+  Codeg's backend runs on, for the process to read or for a
+  `conversations/sendPrompt` attachment; a folder may be among them). In a
+  remote workspace `leave` comes at the drop, and `drop` once the files are
+  uploaded. In a browser the page gets the DOM's `dragover` and `drop` with
+  `File`s and no paths: handle both where dropping files matters. Listen only
+  while the page takes files, and `dispose()` what it returned after.
 - The sandbox has no links, `localStorage` or toasts: use `ui/openUrl`,
   `storage/*`, `notify/toast`. A frame panel makes the extension a code
   extension even without `runtime`.
@@ -749,6 +769,11 @@ value)` for host methods (storage, settings and secrets work in memory);
   `sidebar-accent-foreground`, `sidebar-border`, `sidebar-ring`, `radius`
   (a length). Colours: `#rgb`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `hsl()`,
   `oklch()`.
+- A theme may also have a `decor`: drawings, a scene behind the workspace, a
+  look for each kind of component (host API 1.7: Codeg 0.60.0 and older
+  refuse the manifest). `ThemeDecor` in the SDK's
+  `schema/manifest.schema.json` has every field; the guide is
+  `docs/theme-decor.md` in Codeg's repository.
 - Terminal keys are xterm's (`foreground`, `background`, `cursor`, …,
   `black`…`white`, `brightBlack`…`brightWhite`), hex only.
 - Agents use the ACP registry's format with exactly one `distribution`:

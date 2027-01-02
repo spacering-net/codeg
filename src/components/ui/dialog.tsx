@@ -136,6 +136,16 @@ function attachOverlayScrollbars(node: HTMLElement): (() => void) | null {
   const observer = new ResizeObserver(placeRail)
   observer.observe(node)
   if (node.offsetParent) observer.observe(node.offsetParent)
+  // While the box opens it is scaled, and a transformed box holds its fixed
+  // children: the rail then sits off to its side and counts as something to
+  // scroll to. What was measured then is measured again once the box is still,
+  // or a dialog with nothing to scroll shows both bars.
+  const settled = (event: AnimationEvent) => {
+    if (event.target !== node) return
+    placeRail()
+    instance.update(true)
+  }
+  node.addEventListener("animationend", settled)
   // The library cancels a wheel over its bar and hands it on only to a host
   // that is the bar's parent; the rail is in between, so it is handed on
   // here, where the cancelled event bubbles to. (A fixed box's native wheel
@@ -149,6 +159,7 @@ function attachOverlayScrollbars(node: HTMLElement): (() => void) | null {
   }
   rail.addEventListener("wheel", forwardWheel, { passive: true })
   return () => {
+    node.removeEventListener("animationend", settled)
     rail.removeEventListener("wheel", forwardWheel)
     observer.disconnect()
     instance.destroy()
@@ -208,7 +219,9 @@ function DialogContent({
   return (
     <DialogPortal>
       <DialogOverlay />
-      <div className="pointer-events-none fixed inset-0 z-50 grid place-items-center p-4">
+      {/* Clear of a phone's status bar and home indicator (none elsewhere:
+          the usual 1rem), or a tall dialog's title and ✕ end up under them. */}
+      <div className="pointer-events-none fixed inset-0 z-50 grid place-items-center px-4 pt-[max(1rem,var(--safe-top,0px))] pb-[max(1rem,var(--safe-bottom,0px))]">
         <DialogPrimitive.Content
           data-slot="dialog-content"
           ref={contentRef}
@@ -217,7 +230,7 @@ function DialogContent({
             guardOutsidePress(event)
           }}
           className={cn(
-            "data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 data-closed:zoom-out-95 data-open:zoom-in-95 bg-background ring-border pointer-events-auto relative grid grid-cols-[minmax(0,1fr)] max-h-[calc(100dvh-2rem)] w-full max-w-md gap-6 overflow-y-auto rounded-4xl p-6 shadow-2xl ring-1 duration-100 outline-none",
+            "data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 data-closed:zoom-out-95 data-open:zoom-in-95 bg-background ring-border pointer-events-auto relative grid grid-cols-[minmax(0,1fr)] max-h-[calc(100dvh_-_max(1rem,var(--safe-top,0px))_-_max(1rem,var(--safe-bottom,0px)))] w-full max-w-md gap-6 overflow-y-auto rounded-4xl p-6 shadow-2xl ring-1 duration-100 outline-none",
             showCloseButton && "[&_[data-slot=dialog-header]]:pr-10",
             className
           )}

@@ -48,6 +48,23 @@ const SINGLE_OUTPUT = JSON.stringify({
 const result = enMessages.Folder.chat.askQuestionResult
 
 describe("AskQuestionResultCard", () => {
+  it("says a question that came back had no answer then", () => {
+    renderWithIntl(
+      <AskQuestionResultCard
+        input={SINGLE_INPUT}
+        output={JSON.stringify({ waiting: true, hint: "…" })}
+        errorText={null}
+        state="output-available"
+      />
+    )
+    const card = screen.getByTestId("ask-question-result-card")
+    expect(within(card).getByText(result.notYet)).toBeInTheDocument()
+    expect(within(card).getByText("Approach")).toBeInTheDocument()
+    expect(screen.queryByText(result.declined)).not.toBeInTheDocument()
+    // The call is over: nothing turns.
+    expect(card.querySelector(".animate-spin")).toBeNull()
+  })
+
   it("is collapsed by default into a capsule summarizing the picks", () => {
     renderWithIntl(
       <AskQuestionResultCard
@@ -257,6 +274,46 @@ describe("AskQuestionResultCard", () => {
     expect(tabs).toHaveLength(2)
     expect(within(tabs[0]).getByText("First")).toBeInTheDocument()
     expect(within(tabs[1]).getByText("Second")).toBeInTheDocument()
+  })
+
+  it("labels the tabs of a Codex async answer with its questions", () => {
+    const input = JSON.stringify({
+      questions: [
+        {
+          id: "question_0",
+          header: "",
+          question: "Which environment?",
+          options: [{ label: "Staging" }, { label: "Production" }],
+        },
+        { id: "question_1", header: "", question: "Any notes?", options: [] },
+      ],
+    })
+    const output = JSON.stringify({
+      answers: {
+        question_0: { answers: ["Staging"] },
+        question_1: { answers: ["user_note: After lunch"] },
+      },
+    })
+    renderWithIntl(
+      <AskQuestionResultCard
+        input={input}
+        output={output}
+        state="output-available"
+      />
+    )
+    const summary = screen.getByTestId("ask-question-result-card")
+    expect(summary).toHaveTextContent("Staging, After lunch")
+    expect(summary).not.toHaveTextContent("user_note:")
+    expand()
+    const first = screen.getByRole("tab", { name: "Which environment?" })
+    expect(first).toHaveAttribute("aria-selected", "true")
+    expect(screen.getByRole("radio", { name: "Staging" })).toBeChecked()
+    fireEvent.keyDown(screen.getByRole("tab", { name: "Any notes?" }), {
+      key: "Enter",
+    })
+    expect(screen.getByRole("textbox", { name: "Any notes?" })).toHaveValue(
+      "After lunch"
+    )
   })
 
   it("shows an awaiting state with question chips while in flight", () => {
@@ -744,5 +801,41 @@ describe("AskQuestionResultCard", () => {
     expect(screen.getByDisplayValue("Inspect flaky logs")).toBeInTheDocument()
     expect(screen.getByRole("radio", { name: /Run tests/ })).not.toBeChecked()
     expect(screen.getByRole("radio", { name: /Stop/ })).not.toBeChecked()
+  })
+
+  it("shows a question Factory Droid cancelled as declined, not as an error", () => {
+    const output = JSON.stringify({
+      text: "Error: Tool execution cancelled by user",
+    })
+    renderWithIntl(
+      <AskQuestionResultCard
+        input={JSON.stringify({
+          questions: [
+            {
+              question: "Which plan?",
+              header: "Plan",
+              options: [{ label: "Free", description: "" }],
+            },
+          ],
+        })}
+        output={output}
+        errorText={output}
+        state="output-error"
+      />
+    )
+    expect(screen.getByText(result.declined)).toBeInTheDocument()
+    expect(screen.queryByText(/cancelled by user/)).toBeNull()
+  })
+
+  it("still shows any other failure of a question as its error", () => {
+    renderWithIntl(
+      <AskQuestionResultCard
+        input={null}
+        output="AskUser collected 1 answers for 2 questions."
+        errorText="AskUser collected 1 answers for 2 questions."
+        state="output-error"
+      />
+    )
+    expect(screen.getByText(/collected 1 answers/)).toBeInTheDocument()
   })
 })

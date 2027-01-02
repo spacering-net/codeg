@@ -17,9 +17,11 @@ import {
 } from "@/lib/adapters/ai-elements-adapter"
 import { buildBackgroundTaskRows } from "@/lib/background-task"
 import { buildDelegationTaskRows } from "@/lib/delegation-status"
+import { extractPlanMarkdown } from "@/lib/plan-parse"
 import { delegationStepTaskId } from "./delegation-task"
 import { describeToolCall } from "./describe-tool-call"
 import { groupActivitySteps } from "./group"
+import { tryParseJson } from "./json"
 import { combineStatuses, toolCallStatus, type StepStatus } from "./status"
 import { summarizeActivity } from "./summarize"
 import { thoughtTitle } from "./thought"
@@ -40,7 +42,9 @@ function toolStep(part: AdaptedToolCallPart): ActivityStep {
   }
 }
 
-/** Whether two parts carry the same fields, each holding the same value. */
+/** Whether two parts carry the same fields, each holding the same value. A
+ *  part's `meta` is a record written for it on every adaptation, so it is
+ *  compared by what it says. */
 function sameFields(a: object, b: object): boolean {
   if (a === b) return true
   const left = a as Record<string, unknown>
@@ -48,8 +52,17 @@ function sameFields(a: object, b: object): boolean {
   const keys = Object.keys(left)
   return (
     keys.length === Object.keys(right).length &&
-    keys.every((key) => key in right && left[key] === right[key])
+    keys.every(
+      (key) =>
+        key in right &&
+        (left[key] === right[key] ||
+          (key === "meta" && sameMeta(left[key], right[key])))
+    )
   )
+}
+
+function sameMeta(a: unknown, b: unknown): boolean {
+  return !!a && !!b && JSON.stringify(a) === JSON.stringify(b)
 }
 
 function sameEach(a: readonly object[], b: readonly object[]): boolean {
@@ -269,6 +282,9 @@ function collectSteps(
         return
       case "proposed-plan":
       case "turn-error":
+      case "notice":
+      case "segment-boundary":
+      case "continuation":
         steps.push(note(`note:${anchor}:${index}`, part))
         return
       case "reasoning": {
@@ -369,6 +385,19 @@ function collectSteps(
         )
         return
       }
+      case "agent-messages":
+        part.messages.forEach((message, at) => {
+          const key = part.deliveryId
+            ? `agents:${part.deliveryId}:${at}`
+            : `agents:${anchor}:${index}:${at}`
+          const prev = prior(key)
+          steps.push(
+            prev?.type === "agent-message" && sameFields(prev.message, message)
+              ? prev
+              : { type: "agent-message", key, message }
+          )
+        })
+        return
       case "generated-image": {
         const key = `image:${anchor}:${index}`
         const prev = prior(key)
@@ -455,6 +484,22 @@ export function hasVisibleAnswer(answer: AdaptedContentPart[]): boolean {
   return answer.some(
     (part) => part.type !== "text" || part.text.trim().length > 0
   )
+}
+
+/**
+ * Is this row a card that holds the reply's answer? An agent may give it as a
+ * call rather than as prose: Cline's completion, or the plan a plan-mode call
+ * hands over (prose that repeats it is dropped, see
+ * `dropPlanTextDuplicatedByPlanCard`). As a reply's last row it is what the
+ * reply came to.
+ */
+export function isAnswerCard(item: ActivityItem): boolean {
+  if (item.type !== "step" || item.step.type !== "tool") return false
+  const { tool, part } = item.step
+  if (tool.kind === "completion") return true
+  if (tool.kind !== "plan-mode" || !part.input) return false
+  const input = tryParseJson(part.input)
+  return input !== null && extractPlanMarkdown(input) !== null
 }
 
 const cache = new WeakMap<

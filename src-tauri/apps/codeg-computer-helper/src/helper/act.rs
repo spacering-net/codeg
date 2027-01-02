@@ -1,17 +1,17 @@
 //! The ops that change a window, as fixed driver calls.
 //!
 //! Every action codeg sends is a closed [`WindowAction`]; this module builds
-//! the driver's arguments from its fields — the tool (`click`,
-//! `double_click`, `right_click`, `scroll`, `type_text`, `press_key`,
-//! `set_value`), the window, the element or the point, the `delivery_mode`
-//! codeg asked for where the tool takes one (macOS's `set_value` does not) —
-//! and nothing else: the driver refuses an argument its tool does not name.
+//! the driver's arguments from its fields — the tool (`click`, `scroll`,
+//! `type_text`, `press_key`, `set_value`), the window, the element or the
+//! point, the `delivery_mode` codeg asked for where the tool takes one
+//! (macOS's `set_value` does not) — and nothing else: the driver refuses an
+//! argument its tool does not name.
 //! That is `"background"` unless codeg asked for the front, which it does
 //! only where the person allows it: the driver then brings the window forward
-//! for the one call and sends real input — and on macOS and Windows switches
-//! back afterwards; on Linux the window stays in front. What the driver would
-//! also accept (a desktop scope, a file to write a debug image to, a zoom's
-//! coordinates) is never asked for.
+//! for the one call, sends real input and switches back afterwards — on
+//! Linux where the desktop lets it, and not from a menu the input opened.
+//! What the driver would also accept (a desktop scope, a file to write a
+//! debug image to, a zoom's coordinates) is never asked for.
 //!
 //! One action is the helper's own on macOS and Windows: putting a window back
 //! on the screen ([`WindowAction::Restore`]), which the driver has no call
@@ -67,8 +67,10 @@ use codeg_protocol::computer::types::{
     ActDelivery, ActEffect, ActRoute, PointerButton, Rect, ScrollDirection, ScrollUnit,
 };
 
-/// Everything but typing: one click, one key, one value.
-const ACT_TIMEOUT: Duration = Duration::from_secs(30);
+/// Everything but typing: one click, one key, one value — with the driver's
+/// own waits before it on macOS: up to 8 s for the person to stop typing, 12
+/// for other input to the window, 5 for a slow application.
+const ACT_TIMEOUT: Duration = Duration::from_secs(45);
 /// Typing: the driver budgets up to 100 s of synthesized keystrokes for one
 /// call and refuses more before sending any.
 const TYPE_TIMEOUT: Duration = Duration::from_secs(130);
@@ -103,6 +105,8 @@ pub struct ElementFacts {
     /// the platform's desktop units — for the marker, not for aiming (the
     /// driver aims by the element itself).
     pub frame: Option<Rect>,
+    /// Whether it offers a menu of its own (macOS; `None` elsewhere).
+    pub shows_menu: Option<bool>,
 }
 
 /// The latest snapshot of one window: the driver's id for it, and its
@@ -254,6 +258,31 @@ impl SnapshotBook {
                  left to the user. Ask them to fill it in themselves.",
             ));
         }
+        // On macOS the driver right-clicks an element by showing its menu,
+        // and double-clicks one that offers to open (which it may have come
+        // to since the snapshot) by opening it: neither holds a key down.
+        if let (
+            Some(shows_menu),
+            WindowAction::Click {
+                button,
+                count,
+                modifiers,
+                ..
+            },
+        ) = (found.shows_menu, action)
+        {
+            let right = *button == PointerButton::Right;
+            let refused = if right && !shows_menu {
+                Some(NO_MENU_THERE)
+            } else if !modifiers.is_empty() && (right || *count == 2) {
+                Some(KEYS_NOT_HELD)
+            } else {
+                None
+            };
+            if let Some(why) = refused {
+                return Err(HelperError::new(HelperErrorCode::ActionFailed, why));
+            }
+        }
         // Safari's pop-up menus with no accessible options are set by the
         // driver through AppleScript against Safari's *front* document — any
         // window of it, not necessarily this one — and in the helper's name.
@@ -288,6 +317,16 @@ impl SnapshotBook {
         Ok(())
     }
 }
+
+/// A right-click by ref on an element that offers no menu (macOS).
+const NO_MENU_THERE: &str = "That element offers no menu by its ref, so nothing was sent. \
+     Right-click a point on it from a computer_screenshot, or an element inside or around it.";
+
+/// Keys held over a click by ref that may go without the pointer (macOS).
+const KEYS_NOT_HELD: &str =
+    "Clicked by its ref, that element is opened, or its menu shown, with no \
+     keys held down, so nothing was sent. Click a point on it from a computer_screenshot instead, with \
+     the same `modifiers`.";
 
 /// The number in a driver snapshot id (`s` and eight hex digits).
 fn snapshot_number(id: &str) -> Option<u64> {
@@ -380,7 +419,7 @@ pub(super) async fn listed(
         .and_then(|windows| {
             windows
                 .iter()
-                .find(|w| w.get("window_id").and_then(Value::as_u64) == Some(window_id))
+                .find(|w| w.get("window_id").and_then(super::ops::window_id) == Some(window_id))
         })
         .cloned()
         .ok_or_else(|| HelperError::new(HelperErrorCode::NoSuchWindow, "the window is gone"))
@@ -610,24 +649,11 @@ pub async fn act(
             count,
             modifiers,
         } => {
-            let tool = match (button, count) {
-                (PointerButton::Left, 1) | (PointerButton::Middle, 1) => "click",
-                (PointerButton::Left, 2) => "double_click",
-                (PointerButton::Right, 1) => "right_click",
-                _ => {
-                    return Err(HelperError::new(
-                        HelperErrorCode::BadRequest,
-                        "a click is one or two presses of the left button, or one of another",
-                    ))
-                }
-            };
-            if *button == PointerButton::Middle {
-                args["button"] = json!("middle");
-            }
+            put_press(&mut args, *button, *count)?;
             put_modifiers(&mut args, *modifiers, platform);
             put_target(&mut args, at);
             deliverable.check()?;
-            one(driver, tool, args, mode, ACT_TIMEOUT).await
+            one(driver, "click", args, mode, ACT_TIMEOUT).await
         }
         WindowAction::Drag {
             from,
@@ -636,6 +662,27 @@ pub async fn act(
             modifiers,
             duration_ms,
         } => {
+            if platform == Platform::Linux
+                && mode == ActDelivery::Background
+                && !modifiers.is_empty()
+            {
+                // The driver would drag without them and say it dragged: a
+                // move where a copy was meant.
+                return Err(HelperError::new(
+                    HelperErrorCode::BackgroundUnavailable,
+                    MODIFIERS_NEED_THE_FRONT,
+                ));
+            }
+            #[cfg(target_os = "macos")]
+            if mode == ActDelivery::Background && crate::appident::runs_electron(pid) != Some(false)
+            {
+                // The driver would open the application's own debugger and
+                // send the drag by a script run inside it.
+                return Err(HelperError::new(
+                    HelperErrorCode::BackgroundUnavailable,
+                    ELECTRON_DRAG,
+                ));
+            }
             // Whole pixels: Linux's driver rounds a drag's points where it
             // truncates a click's, and rounding up could put a point in the
             // image's last half pixel just past its edge.
@@ -695,7 +742,7 @@ pub async fn act(
             let typed = if breaks_go_as_keys(platform, mode) && text.contains(BREAKS) {
                 type_in_pieces(driver, &args, text, mode, deliverable, web).await?
             } else {
-                args["text"] = json!(text);
+                put_text(&mut args, text);
                 type_text(driver, args, mode, web).await?
             };
             if !*submit {
@@ -735,6 +782,24 @@ pub async fn act(
             if let Some(element) = element {
                 put_element(&mut args, element);
             }
+            #[cfg(target_os = "macos")]
+            if mode == ActDelivery::Background && saves(chord) {
+                use super::axwin::SaveCommand;
+                let command = super::axwin::save_command(pid).await;
+                let its_own = menus_are_of(pid, window_id).await;
+                let why = match command {
+                    SaveCommand::On if !its_own => Some(SAVE_OF_ANOTHER_WINDOW),
+                    SaveCommand::On | SaveCommand::Absent => None,
+                    SaveCommand::Off => Some(SAVE_TURNED_OFF),
+                    SaveCommand::Unread => Some(SAVE_UNREAD),
+                };
+                if let Some(why) = why {
+                    return Err(HelperError::new(
+                        HelperErrorCode::BackgroundUnavailable,
+                        why,
+                    ));
+                }
+            }
             deliverable.check()?;
             keys_free(mode, held_modifiers)?;
             one(driver, "press_key", args, mode, ACT_TIMEOUT).await
@@ -746,10 +811,11 @@ pub async fn act(
             one(driver, "set_value", args, mode, ACT_TIMEOUT).await
         }
         WindowAction::InvokeMenu { path } => {
-            // The driver reads nothing but these three. On Linux it brings
-            // the application forward for the command itself; on macOS it
-            // leaves an application that is not in front in the background,
-            // and brings the window forward within one that is.
+            // On macOS the driver reads nothing but these three, leaves an
+            // application that is not in front in the background, and brings
+            // the window forward within one that is. On Linux it brings the
+            // window forward only if told to, which a command in a menu that
+            // must be opened needs.
             if platform == Platform::Windows {
                 return Err(HelperError::new(
                     HelperErrorCode::ActionFailed,
@@ -758,8 +824,11 @@ pub async fn act(
                 ));
             }
             #[cfg(target_os = "macos")]
-            menu_in_reach(pid, path, paste_ok).await?;
-            let args = json!({ "pid": pid, "window_id": window_id, "path": path });
+            menu_in_reach(pid, window_id, path, paste_ok).await?;
+            let mut args = json!({ "pid": pid, "window_id": window_id, "path": path });
+            if platform == Platform::Linux {
+                args["delivery_mode"] = json!(mode.as_str());
+            }
             deliverable.check()?;
             one(driver, "invoke_menu", args, mode, ACT_TIMEOUT).await
         }
@@ -813,11 +882,7 @@ pub async fn act(
 /// window: the windows the application names as its focused and main ones
 /// come forward with it, and the drag lands on whatever is then under the
 /// pointer. So it is sent only for the window that is already its
-/// application's front one: on the screen; ahead, in the window server's
-/// order, of every other window of the application on this desktop or on
-/// another (that one would come forward, and the desktop switch to it); and
-/// not behind another the application names as focused or main. Asked just
-/// before the drag.
+/// application's front one ([`leads_its_app`]). Asked just before the drag.
 #[cfg(target_os = "macos")]
 async fn front_of_its_app(
     driver: &DriverProc,
@@ -852,22 +917,8 @@ async fn front_of_its_app(
              minimized window or a hidden application; otherwise ask the user to bring it back.",
         ));
     }
-    let front = target.z_index;
-    let ahead = windows
-        .iter()
-        .filter(|w| w.pid == pid && w.window_id != window_id)
-        .filter(|w| w.on_screen || w.on_current_space == Some(false))
-        .any(|w| match (w.z_index, front) {
-            (Some(other), Some(front)) => other > front,
-            // Where the order cannot be told, it cannot be ruled out.
-            _ => true,
-        });
     let (focused, main) = super::axwin::focused_and_main(pid).await;
-    let named_other = [focused, main]
-        .into_iter()
-        .flatten()
-        .any(|named| named != window_id);
-    if ahead || named_other {
+    if !leads_its_app(&windows, target, [focused, main]) {
         return Err(HelperError::new(
             HelperErrorCode::Occluded,
             "Another window of this application is in front of this one, or is the one the \
@@ -879,6 +930,36 @@ async fn front_of_its_app(
     Ok(())
 }
 
+/// Whether `target`, on the screen, is the window its application brings
+/// forward: ahead, in the window server's order, of every other window of
+/// the application on the screen; and not behind another the application
+/// names as focused or main (`named`). A window on another desktop has no
+/// place in that order, and one of those would take the desktop with it: with
+/// one there, the application has to name this window.
+#[cfg(any(test, target_os = "macos"))]
+fn leads_its_app(
+    windows: &[codeg_protocol::computer::protocol::RawWindow],
+    target: &codeg_protocol::computer::protocol::RawWindow,
+    named: [Option<u64>; 2],
+) -> bool {
+    let others = || {
+        windows
+            .iter()
+            .filter(|w| w.pid == target.pid && w.window_id != target.window_id)
+    };
+    let behind = others().filter(|w| w.on_screen).any(|w| {
+        match (w.z_index, target.z_index) {
+            (Some(other), Some(this)) => other > this,
+            // Where the order cannot be told, it cannot be ruled out.
+            _ => true,
+        }
+    });
+    let elsewhere = others().any(|w| !w.on_screen && w.on_current_space == Some(false));
+    let named_this = named.contains(&Some(target.window_id));
+    let named_other = named.iter().flatten().any(|id| *id != target.window_id);
+    !(behind || named_other || (elsewhere && !named_this))
+}
+
 /// Whether a menu command an application shared as a whole may be chosen
 /// (macOS): not in the Apple menu or the application menu, which reach past
 /// the application — restarting, logging out, Services, hiding every other
@@ -887,16 +968,27 @@ async fn front_of_its_app(
 /// missing or met twice, a menu that fills itself only once opened — is
 /// refused: what it is cannot be told before it is chosen.
 #[cfg(target_os = "macos")]
-async fn menu_in_reach(pid: u32, path: &[String], paste_ok: bool) -> Result<(), HelperError> {
+async fn menu_in_reach(
+    pid: u32,
+    window_id: u64,
+    path: &[String],
+    paste_ok: bool,
+) -> Result<(), HelperError> {
     use super::axwin::{menu_target, MENU_NO_COMMAND};
     let target = menu_target(pid, path.to_vec()).await;
+    let its_own = menus_are_of(pid, window_id).await;
     match target.bar_index {
+        None if target.titles.is_empty() => Err(HelperError::new(
+            HelperErrorCode::ActionFailed,
+            "The application's menu bar could not be read just now, so nothing was chosen. Try \
+             again in a moment.",
+        )),
         None => Err(HelperError::new(
             HelperErrorCode::ActionFailed,
             format!(
-                "The menu bar has no single menu titled \"{}\". Read the menus again \
-                 (computer_snapshot) and use their titles exactly.",
-                path.first().map(String::as_str).unwrap_or_default()
+                "The menu bar has no single menu titled \"{}\". {}",
+                path.first().map(String::as_str).unwrap_or_default(),
+                titles_there(&target.titles)
             ),
         )),
         Some(0 | 1) => Err(HelperError::new(
@@ -908,10 +1000,11 @@ async fn menu_in_reach(pid: u32, path: &[String], paste_ok: bool) -> Result<(), 
         )),
         Some(_) if !target.reached => Err(HelperError::new(
             HelperErrorCode::ActionFailed,
-            "That command cannot be found in the application's menus as they stand: a title is \
-             missing or appears twice, or the menu fills itself only when opened. Read the menus \
-             again (computer_snapshot) and use their titles exactly; for a menu that fills itself, \
-             click it open and choose the item by ref.",
+            format!(
+                "That command cannot be found in the application's menus as they stand: a title \
+                 is missing or appears twice, or the menu fills itself only when opened. {}",
+                titles_there(&target.titles)
+            ),
         )),
         Some(_) => match target.shortcut {
             Some((key, mask))
@@ -924,21 +1017,98 @@ async fn menu_in_reach(pid: u32, path: &[String], paste_ok: bool) -> Result<(), 
                      instead.",
                 ))
             }
-            Some((key, mask)) if saves_by_script(&key, mask, target.enabled) => {
-                Err(HelperError::new(
-                    HelperErrorCode::BackgroundUnavailable,
-                    "That command (⌘S) is turned off just now, as some are while their \
-                     application is in the background, and choosing it anyway could have codeg \
-                     save the document by scripting the application — which macOS would ask the \
-                     user to allow — so it was not chosen. Press ⌘S with computer_press_key and \
-                     `delivery: \"foreground\"`, where the user allows bringing windows to the \
-                     front, or ask the user to save.",
-                ))
-            }
+            Some((key, mask)) if saves_by_script(&key, mask, target.enabled) => Err(
+                HelperError::new(HelperErrorCode::BackgroundUnavailable, SAVE_TURNED_OFF),
+            ),
+            Some((key, mask)) if is_save(&key, mask) && !its_own => Err(HelperError::new(
+                HelperErrorCode::BackgroundUnavailable,
+                SAVE_OF_ANOTHER_WINDOW,
+            )),
             _ => Ok(()),
         },
     }
 }
+
+/// Whether `pid`'s menus, as they stand, are those of `window_id`: the
+/// application names it as both its focused and its main window. With another
+/// one there, the driver turns to this one first, and the application then
+/// turns its commands on or off anew.
+#[cfg(target_os = "macos")]
+async fn menus_are_of(pid: u32, window_id: u64) -> bool {
+    let (focused, main) = super::axwin::focused_and_main(pid).await;
+    names_only(window_id, [focused, main])
+}
+
+/// Whether every one of `named` is `window_id`.
+#[cfg(any(test, target_os = "macos"))]
+fn names_only(window_id: u64, named: [Option<u64>; 2]) -> bool {
+    named == [Some(window_id); 2]
+}
+
+/// The titles a menu has where one asked for was not found, for the agent to
+/// use: a closed menu is not in a snapshot. A menu without any fills itself
+/// only when opened.
+#[cfg(any(test, target_os = "macos"))]
+fn titles_there(titles: &[String]) -> String {
+    if titles.is_empty() {
+        return "Its items cannot be read while it is closed: click it open, take a new \
+                computer_snapshot and choose the item by ref."
+            .to_string();
+    }
+    format!(
+        "The titles there: {}. Use one of them exactly.",
+        quoted(titles.iter().map(String::as_str), MAX_TITLES)
+    )
+}
+
+/// The most titles of a menu told at once.
+#[cfg(any(test, target_os = "macos"))]
+const MAX_TITLES: usize = 40;
+
+/// Whether `chord` is ⌘S alone: in the background the driver chooses the menu
+/// command that has it.
+#[cfg(any(test, target_os = "macos"))]
+fn saves(chord: &codeg_protocol::computer::keys::Chord) -> bool {
+    let just_meta = Modifiers {
+        meta: true,
+        ..Modifiers::default()
+    };
+    chord.modifiers == just_meta
+        && matches!(chord.key, codeg_protocol::computer::keys::Key::Char(c) if c.eq_ignore_ascii_case(&'s'))
+}
+
+/// ⌘S, by its keys or as a menu command, with the command turned off
+/// ([`saves_by_script`]).
+#[cfg(target_os = "macos")]
+const SAVE_TURNED_OFF: &str = "Saving (⌘S) is turned off in the application's menu just now — \
+     nothing to save, or turned off while the application is in the background — and doing it \
+     anyway could have codeg save the document by scripting the application, which macOS would ask \
+     the user to allow; so nothing was done. Press ⌘S with computer_press_key and `delivery: \
+     \"foreground\"`, where the user allows bringing windows to the front, or ask the user to save.";
+
+/// ⌘S in the background, with no telling whether the command is on.
+#[cfg(target_os = "macos")]
+const SAVE_UNREAD: &str =
+    "Whether saving (⌘S) is turned on in the application's menu could not be \
+     read just now, and if it is off, sending it could have codeg save the document by scripting \
+     the application; so nothing was done. Try again in a moment, press ⌘S with `delivery: \
+     \"foreground\"` where the user allows bringing windows to the front, or ask the user to save.";
+
+/// ⌘S, by its keys or as a menu command, for a window that is not the one the
+/// application's menus are of ([`menus_are_of`]).
+#[cfg(target_os = "macos")]
+const SAVE_OF_ANOTHER_WINDOW: &str =
+    "The application has another of its windows in use (or does not say which), so whether saving \
+     (⌘S) is turned on for this one cannot be told, and if it is off, sending it could have codeg \
+     save the document by scripting the application; so nothing was done. Press ⌘S with \
+     computer_press_key and `delivery: \"foreground\"`, where the user allows bringing windows to \
+     the front, or ask the user to save.";
+
+/// A drag in the background in an application built on Electron.
+#[cfg(target_os = "macos")]
+const ELECTRON_DRAG: &str = "This application is built on Electron (or codeg cannot tell that it \
+     is not), and in the background a drag reaches one only by a script run inside it, so nothing \
+     was sent.";
 
 /// Whether choosing a menu command would have the driver save its document
 /// through AppleScript: a command saved by ⌘S alone that is turned off — as
@@ -950,7 +1120,13 @@ async fn menu_in_reach(pid: u32, path: &[String], paste_ok: bool) -> Result<(), 
 /// driver may save by script — a request the person can turn down.
 #[cfg(any(test, target_os = "macos"))]
 fn saves_by_script(key: &str, mask: i64, enabled: Option<bool>) -> bool {
-    key.eq_ignore_ascii_case("s") && mask == 0 && enabled == Some(false)
+    is_save(key, mask) && enabled == Some(false)
+}
+
+/// Whether a menu command's shortcut is ⌘S alone.
+#[cfg(any(test, target_os = "macos"))]
+fn is_save(key: &str, mask: i64) -> bool {
+    key.eq_ignore_ascii_case("s") && mask == 0
 }
 
 /// Whether `action` pastes by its key: ⌘V / Ctrl+V and the rest of its
@@ -1055,6 +1231,32 @@ fn weaker(a: ActEffect, b: ActEffect) -> ActEffect {
 /// Accessibility alone.
 fn takes_delivery(action: &WindowAction, platform: Platform) -> bool {
     !(platform == Platform::Mac && matches!(action, WindowAction::SetValue { .. }))
+}
+
+/// Text to type, every character of it (`literal`): the driver otherwise
+/// drops closing tags at the end of a text that it takes for an agent's own
+/// markup, and a text may well end in some.
+fn put_text(args: &mut Value, text: &str) {
+    args["text"] = json!(text);
+    args["literal"] = json!(true);
+}
+
+/// What the driver's `click` presses: one press of the left button said with
+/// nothing, a double-click by its count, another button by its name.
+fn put_press(args: &mut Value, button: PointerButton, count: u8) -> Result<(), HelperError> {
+    match (button, count) {
+        (PointerButton::Left, 1) => {}
+        (PointerButton::Left, 2) => args["count"] = json!(2),
+        (PointerButton::Middle, 1) => args["button"] = json!("middle"),
+        (PointerButton::Right, 1) => args["button"] = json!("right"),
+        _ => {
+            return Err(HelperError::new(
+                HelperErrorCode::BadRequest,
+                "a click is one or two presses of the left button, or one of another",
+            ))
+        }
+    }
+    Ok(())
 }
 
 fn put_element(args: &mut Value, element: &ElementRef) {
@@ -1224,7 +1426,7 @@ async fn type_in_pieces(
             Ok(()) => match piece {
                 Piece::Text(run) => {
                     let mut args = base.clone();
-                    args["text"] = json!(run);
+                    put_text(&mut args, run);
                     type_text(driver, args, mode, web).await
                 }
                 Piece::Key(key) => {
@@ -1309,8 +1511,16 @@ fn action_result(
     let effect = structured
         .and_then(|s| s.get("effect"))
         .and_then(Value::as_str);
+    // macOS: a value read back as set, which the application then undid as
+    // the edit ended, or may not have taken as an edit at all.
+    let kept = !matches!(
+        structured
+            .and_then(|s| s.get("committed"))
+            .and_then(Value::as_str),
+        Some("not_committed" | "unproven")
+    );
     let effect = match effect {
-        Some("confirmed") => ActEffect::Confirmed,
+        Some("confirmed") if kept => ActEffect::Confirmed,
         Some("partial") => ActEffect::Partial,
         Some("suspected_noop") => ActEffect::SuspectedNoop,
         Some("refused") => {
@@ -1356,6 +1566,15 @@ const WEB_TYPING_REFUSED: &str = "This application is built on Chromium or Elect
      return, tab and the others here in the background, on an element by ref or on whatever has \
      focus. computer_set_value may fill a plain field as it is.";
 
+/// The way the driver recommends going on after a refusal.
+fn recommended(result: &ToolCallResult) -> Option<&str> {
+    result
+        .structured
+        .as_ref()?
+        .pointer("/escalation/recommended")?
+        .as_str()
+}
+
 /// What the agent is told when the driver would not send the input in the
 /// background. A key or text is refused for the application as a whole —
 /// aimed at an element by ref as much as at the window, and every time — so
@@ -1397,7 +1616,25 @@ fn background_refusal(tool: &str, result: &ToolCallResult) -> String {
         Some("windowserver_connection_invalid") => return WINDOW_SERVER_REFUSED.to_string(),
         Some("drag_and_drop_session") => return DRAG_AND_DROP.to_string(),
         Some("pointer_reading_toolkit") => return POINTER_READING_TOOLKIT.to_string(),
+        Some("popup_menu_would_raise_window") if tool != "set_value" => {
+            return POPUP_WOULD_RAISE.to_string()
+        }
+        Some("popup_menu_would_raise_window") => return OPTION_WOULD_RAISE.to_string(),
+        Some("context_menu_would_raise_window") => return CONTEXT_MENU_WOULD_RAISE.to_string(),
         _ => {}
+    }
+    let why = result
+        .structured
+        .as_ref()
+        .and_then(|s| s.pointer("/escalation/reason"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    // macOS: a shortcut goes to the menu command that has it, which is off.
+    if tool == "press_key" && why.contains("keeps this menu item disabled") {
+        return SHORTCUT_OFF_IN_BACKGROUND.to_string();
+    }
+    if matches!(tool, "click" | "drag") && why.contains("modifier") {
+        return MODIFIERS_NEED_THE_FRONT.to_string();
     }
     match tool {
         "drag" => {
@@ -1406,6 +1643,11 @@ fn background_refusal(tool: &str, result: &ToolCallResult) -> String {
                 .to_string()
         }
         "invoke_menu" => return MENU_OFF_IN_BACKGROUND.to_string(),
+        "set_value" => {
+            return "This application does not take that value in the background, so nothing was \
+                    changed. Type into the element with computer_type, or choose with clicks."
+                .to_string()
+        }
         _ => {}
     }
     if !matches!(tool, "press_key" | "type_text") {
@@ -1413,12 +1655,7 @@ fn background_refusal(tool: &str, result: &ToolCallResult) -> String {
                 element by ref, or computer_set_value."
             .to_string();
     }
-    let recommended = result
-        .structured
-        .as_ref()
-        .and_then(|s| s.pointer("/escalation/recommended"))
-        .and_then(Value::as_str);
-    if tool == "type_text" && recommended == Some("px") {
+    if tool == "type_text" && recommended(result) == Some("px") {
         return WEB_TYPING_REFUSED.to_string();
     }
     let mut words = "This application takes no key presses or typing while it is in the \
@@ -1472,6 +1709,29 @@ const MENU_OFF_IN_BACKGROUND: &str = "That menu command is turned off while its 
      with `delivery: \"foreground\"` where the user allows bringing windows to the front — or ask \
      the user to choose it.";
 
+/// Keys held over a click or a drag, which only real input carries.
+const MODIFIERS_NEED_THE_FRONT: &str = "Keys can be held down over a click or a drag only with \
+     the window at the front, so nothing was sent.";
+
+/// macOS: a shortcut whose menu command the application has turned off.
+const SHORTCUT_OFF_IN_BACKGROUND: &str = "The application's menu has the command for that \
+     shortcut turned off while it is in the background, so nothing was sent: it may be turned off \
+     anyway (nothing selected, nothing to undo), or only until the application is in front.";
+
+/// macOS: a pop-up menu that, opened, brings its window over the user's.
+const POPUP_WOULD_RAISE: &str = "Opening that pop-up menu would bring its window over the one the \
+     user is in, so nothing was sent. Choose the option without opening it: computer_set_value on \
+     the element, with the option's text.";
+
+/// macOS: an option that is chosen only by opening its menu, which would.
+const OPTION_WOULD_RAISE: &str = "That option can be chosen here only by opening the pop-up menu, \
+     which would bring its window over the one the user is in, so nothing was changed.";
+
+/// macOS: a context menu that, opened, brings its window over the user's.
+const CONTEXT_MENU_WOULD_RAISE: &str = "Opening a context menu there would bring its window over \
+     the one the user is in, so nothing was sent. The same command may be in the application's \
+     menus (computer_invoke_menu) or have a keyboard shortcut (computer_press_key).";
+
 /// The keys could not be sent to this window in the background: its
 /// application would not confirm it as the window they go to (macOS).
 const KEY_WINDOW_UNCONFIRMED: &str = "Its application would not confirm this window as the one \
@@ -1517,22 +1777,33 @@ const FRONT_TYPED_PART: &str = "The window lost the front, or stopped taking the
 
 /// How the driver begins, on Windows, a failure at the front that came after
 /// some of the input went out: the window gave up the front, stopped reading
-/// the keys, or Windows took only some of the events.
-const FRONT_PARTWAY: [&str; 3] = [
+/// the keys, or Windows took only some of the events. (`input interrupted` is
+/// macOS's as well.)
+const FRONT_PARTWAY: [&str; 7] = [
     "foreground_lost",
     "text_delivery_stalled",
     "SendInput inserted",
+    "input_delivery_stalled",
+    "input interrupted",
+    "foreign window holds the foreground",
+    "SendInput did not insert",
 ];
 
 /// What the driver says, word for word, only of a front it failed to have
 /// before any input went out: on Windows its `foreground_unavailable: …`
-/// texts that end "no input was sent" (or never got as far as the mouse); on
-/// macOS the activation that came before the keys or the click. A failure
-/// said any other way may have come after.
-const NOTHING_SENT: [&str; 7] = [
+/// texts that say so in one way or another; on macOS the activation that came
+/// before the keys or the click. A failure said any other way may have come
+/// after.
+const NOTHING_SENT: [&str; 13] = [
     "no input was sent",
+    "nothing was sent",
+    "nothing was focused",
     "no mouse input was sent",
-    "before mouse input could be sent",
+    "no mouse buttons or modifiers were sent",
+    "no keyboard input was sent",
+    "before pointer input",
+    "desktop target not active",
+    "target lost foreground before element focus",
     "foreground HID delivery is unavailable",
     "could not resolve target window for foreground HID delivery",
     "rejected foreground HID activation",
@@ -1547,12 +1818,23 @@ const NOTHING_SENT: [&str; 7] = [
 /// `delivery_failed`, or `foreground_unavailable` for a click at a point; on
 /// Linux by `foreground_unavailable` or, for a window manager that did not
 /// answer in time, `foreground_timeout`. Only a failure the driver says came
-/// before any input went out is one to simply try again: a click it found the
+/// before any input went out — in words, or by the effect `refused` — is one
+/// to simply try again: a click it found the
 /// window gone from the front *after* may well have landed — and on Windows
 /// it says of some ([`FRONT_PARTWAY`]) that part of the input went out.
-fn front_failure(tool: &str, code: &str, text: &str) -> Option<&'static str> {
+fn front_failure(tool: &str, result: &ToolCallResult) -> Option<&'static str> {
+    let (code, text) = (result.code().unwrap_or(""), result.text());
+    let refused = result
+        .structured
+        .as_ref()
+        .and_then(|s| s.get("effect"))
+        .and_then(Value::as_str)
+        == Some("refused");
     let text = text.trim_start();
-    if text.starts_with("UIPI") {
+    // By its code, input the driver stopped before it began.
+    if code == "input_interrupted" {
+        None
+    } else if text.starts_with("UIPI") {
         Some(HIGHER_RIGHTS)
     } else if FRONT_PARTWAY.iter().any(|said| text.starts_with(said)) {
         Some(if tool == "type_text" {
@@ -1566,7 +1848,7 @@ fn front_failure(tool: &str, code: &str, text: &str) -> Option<&'static str> {
     ) || text.starts_with("foreground_unavailable")
         || text.starts_with("foreground_timeout")
     {
-        if NOTHING_SENT.iter().any(|said| text.contains(said)) {
+        if refused || NOTHING_SENT.iter().any(|said| text.contains(said)) {
             Some(FRONT_NOT_HAD)
         } else {
             Some(FRONT_LOST)
@@ -1574,6 +1856,59 @@ fn front_failure(tool: &str, code: &str, text: &str) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// An action that failed with the driver unable to say whether it went
+/// through.
+const MAY_HAVE_GONE: &str = "Whether that went through cannot be told — it may have. Read the \
+     window (computer_snapshot or computer_screenshot) before doing it again: repeating it blindly \
+     could do it twice.";
+
+/// Whether the driver says of an action that failed that it may have gone
+/// through even so: by its code, by the state or the effect it gives it, or
+/// — on Windows, and for input whose clean-up failed — only in words.
+pub(super) fn may_have_gone(result: &ToolCallResult) -> bool {
+    const CODES: [&str; 5] = [
+        "save_indeterminate",
+        "action_outcome_mismatch",
+        "typed_output_mismatch",
+        "tool_output_invalid",
+        "foreground_partial_unknown",
+    ];
+    const SAID: [&str; 18] = [
+        "input_delivery_stalled",
+        "input interrupted",
+        "foreign window holds the foreground",
+        "SendInput did not insert",
+        "may still be held",
+        "may have been ",
+        "may have applied",
+        "may have executed",
+        "may already have ",
+        "input may have started",
+        "may have gone",
+        "may have reached",
+        "may have taken effect",
+        "was sent, but",
+        "outcome is unknown",
+        "after button-down",
+        "typing stopped",
+        "type_text stopped",
+    ];
+    let code = result.code().unwrap_or("");
+    let said = |key: &str| {
+        result
+            .structured
+            .as_ref()
+            .and_then(|s| s.get(key))
+            .and_then(Value::as_str)
+    };
+    let text = result.text();
+    code != "input_interrupted"
+        && (CODES.contains(&code)
+            || said("execution_state") == Some("unknown")
+            || matches!(said("effect"), Some("indeterminate" | "unverifiable"))
+            || SAID.iter().any(|s| text.contains(s)))
 }
 
 /// A refused action, by the driver's code, in words for the agent. Only where
@@ -1584,7 +1919,7 @@ fn act_error(tool: &str, mode: ActDelivery, result: &ToolCallResult) -> HelperEr
     let code = result.code().unwrap_or("");
     let error = |code: HelperErrorCode, words: &str| HelperError::new(code, words);
     if mode == ActDelivery::Foreground {
-        if let Some(words) = front_failure(tool, code, &result.text()) {
+        if let Some(words) = front_failure(tool, result) {
             return error(HelperErrorCode::ActionFailed, words);
         }
     }
@@ -1617,6 +1952,12 @@ fn act_error(tool: &str, mode: ActDelivery, result: &ToolCallResult) -> HelperEr
             "That point is outside the window as it is now, so nothing was sent. Take a new \
              computer_screenshot and use a point from it.",
         ),
+        // A menu or a list of its own, open over the point (macOS).
+        "target_occluded" if covered_by_its_own(result) => error(
+            HelperErrorCode::Occluded,
+            "A menu or pop-up of the same application is open over that point, so nothing was \
+             sent. Choose from it by ref (computer_snapshot), or close it with escape first.",
+        ),
         "target_occluded" => error(
             HelperErrorCode::Occluded,
             "Another application's window is over that point, and the click would land on it \
@@ -1628,7 +1969,13 @@ fn act_error(tool: &str, mode: ActDelivery, result: &ToolCallResult) -> HelperEr
             "The window is on another desktop (Space), or its contents cannot be reached right \
              now. Ask the user to bring it onto the current desktop.",
         ),
-        "minimized_or_hidden_window" | "window_minimized" | "element_not_visible" => error(
+        "element_not_visible" => error(
+            HelperErrorCode::Occluded,
+            "That element is not in sight — scrolled out of view, covered, or changed since the \
+             snapshot — so nothing was sent. Scroll to it or clear what is over it, take a new \
+             computer_snapshot and use a ref from it.",
+        ),
+        "minimized_or_hidden_window" | "window_minimized" => error(
             HelperErrorCode::Occluded,
             "The window is minimized or its application is hidden, so pointer and key input \
              cannot reach it. Such a window (computer_list_windows marks it minimized or hidden) \
@@ -1670,7 +2017,8 @@ fn act_error(tool: &str, mode: ActDelivery, result: &ToolCallResult) -> HelperEr
              reaching the prompt, so it is not sent, in the background or at the front. Ask the \
              user to type it, or run the command another way.",
         ),
-        "type_text_synthesis_budget_exceeded" => {
+        // Too long — or, once some of it was tried another way, unsure.
+        "type_text_synthesis_budget_exceeded" if !may_have_gone(result) => {
             let chunk = result
                 .structured
                 .as_ref()
@@ -1698,11 +2046,72 @@ fn act_error(tool: &str, mode: ActDelivery, result: &ToolCallResult) -> HelperEr
             HelperErrorCode::ActionFailed,
             "The window is busy with other input. Try again in a moment.",
         ),
+        "user_busy" => error(
+            HelperErrorCode::ActionFailed,
+            "The user is typing or dragging just now, and this would have come in between, so \
+             nothing was sent. Try the same action again in a few seconds.",
+        ),
+        "input_interrupted" => error(
+            HelperErrorCode::ActionFailed,
+            "Something else changed on the desktop just as this was to go, so nothing was sent. \
+             Try again in a moment.",
+        ),
+        "screen_locked" => error(
+            HelperErrorCode::Paused,
+            "The screen is locked, or its screen saver is on, so nothing was sent. Ask the user \
+             to unlock it.",
+        ),
+        "security_prompt_protected" => error(
+            HelperErrorCode::ActionFailed,
+            "That is a security prompt of the system's — a password or a permission it asks the \
+             user for — and answering it is left to them, so nothing was sent. Ask the user to.",
+        ),
+        "element_disabled" => error(
+            // macOS: some are turned off only while the application is behind.
+            match recommended(result) {
+                Some("foreground") if mode == ActDelivery::Background => {
+                    HelperErrorCode::BackgroundUnavailable
+                }
+                _ => HelperErrorCode::ActionFailed,
+            },
+            "That element, or its window, is disabled just now, so nothing was sent. A dialog \
+             may be open over the window, or something has to be selected or filled in first: \
+             take a new computer_snapshot to see.",
+        ),
+        "app_unresponsive" | "app_running_element_action" => error(
+            HelperErrorCode::ActionFailed,
+            "The application is not answering just now — still busy with the last action, \
+             perhaps — so nothing was sent. Try again in a moment.",
+        ),
+        "window_scope_unproven" => error(
+            HelperErrorCode::StaleRef,
+            "Whether that element is still part of this window cannot be told, so nothing was \
+             sent. Take a new computer_snapshot and use a ref from it.",
+        ),
+        "select_menu_would_raise_window" => {
+            error(HelperErrorCode::BackgroundUnavailable, POPUP_WOULD_RAISE)
+        }
         "set_value_unavailable" => error(
             HelperErrorCode::ActionFailed,
             "That element's value cannot be set directly here; nothing was changed. Type into it \
              with computer_type, or choose with clicks.",
         ),
+        // Windows: the old text is gone, and part of the new may stand.
+        "write_not_applied"
+            if result
+                .structured
+                .as_ref()
+                .and_then(|s| s.get("effect"))
+                .and_then(serde_json::Value::as_str)
+                == Some("mismatch") =>
+        {
+            error(
+                HelperErrorCode::ActionFailed,
+                "The element took the new value but does not hold it as given — it may hold only \
+                 part of it, as where its length is limited — and what it held before is gone. \
+                 Look at the window before doing anything more to it.",
+            )
+        }
         "write_not_applied" => error(
             HelperErrorCode::ActionFailed,
             "The application took the new value without keeping it: the element still holds \
@@ -1711,14 +2120,14 @@ fn act_error(tool: &str, mode: ActDelivery, result: &ToolCallResult) -> HelperEr
         ),
         "option_not_found" => error(HelperErrorCode::ActionFailed, &no_such_option(result)),
         "file_name_needs_rename" => error(HelperErrorCode::ActionFailed, &not_renamed(result)),
-        "window_not_key" => error(
+        "window_not_key" | "target_focus_unconfirmed" => error(
             HelperErrorCode::BackgroundUnavailable,
             KEY_WINDOW_UNCONFIRMED,
         ),
         "element_bounds_unavailable" => error(
             HelperErrorCode::ActionFailed,
-            "Where that element is cannot be read, so it was not clicked. Click a point on it \
-             from a computer_screenshot, or an element inside it.",
+            "Where that element is cannot be read, or something else is at that place, so it was \
+             not clicked. Click a point on it from a computer_screenshot, or an element inside it.",
         ),
         "ax_timeout" => error(
             HelperErrorCode::ActionFailed,
@@ -1770,16 +2179,42 @@ fn act_error(tool: &str, mode: ActDelivery, result: &ToolCallResult) -> HelperEr
                     ),
                 );
             }
+            if may_have_gone(result) {
+                let front = mode == ActDelivery::Foreground && tool == "type_text";
+                let words = if front {
+                    FRONT_TYPED_PART
+                } else {
+                    MAY_HAVE_GONE
+                };
+                return error(HelperErrorCode::ActionFailed, words);
+            }
+            // Not told as something that did not happen: the driver may have
+            // done part of it before it failed (deleted the old text, moved a
+            // slider some of the way) without saying so.
+            const LOOK: &str = "Look at the window before doing it again.";
             error(
                 HelperErrorCode::ActionFailed,
                 &if text.trim().is_empty() {
-                    format!("The {tool} did not happen.")
+                    format!("The {tool} failed. {LOOK}")
                 } else {
-                    format!("The {tool} did not happen: {}", text.trim())
+                    format!("The {tool} failed: {}\n{LOOK}", text.trim())
                 },
             )
         }
     }
+}
+
+/// Whether what the driver found over a point is of the target's own
+/// application.
+fn covered_by_its_own(result: &ToolCallResult) -> bool {
+    let number = |key: &str| {
+        result
+            .structured
+            .as_ref()
+            .and_then(|s| s.get(key))
+            .and_then(Value::as_u64)
+    };
+    number("covering_pid").is_some_and(|covering| number("pid") == Some(covering))
 }
 
 /// The `K` and `N` of the driver's "typed K of N characters", wherever in
@@ -1804,18 +2239,12 @@ fn typed_count(text: &str) -> Option<(u64, u64)> {
 /// value it has none of: at most [`MAX_OPTIONS`] of them, each cut short.
 fn no_such_option(result: &ToolCallResult) -> String {
     const MAX_OPTIONS: usize = 20;
-    let options: Vec<String> = result
+    let options: Vec<&str> = result
         .structured
         .as_ref()
         .and_then(|s| s.get("options"))
         .and_then(Value::as_array)
-        .map(|options| {
-            options
-                .iter()
-                .filter_map(Value::as_str)
-                .map(|o| format!("\"{}\"", o.chars().take(60).collect::<String>()))
-                .collect()
-        })
+        .map(|options| options.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
     let said = "That pop-up menu or list has no option by that name, so nothing was changed.";
     if options.is_empty() {
@@ -1824,16 +2253,23 @@ fn no_such_option(result: &ToolCallResult) -> String {
              them exactly."
         );
     }
-    let more = options.len().saturating_sub(MAX_OPTIONS);
-    let mut listed = options
-        .into_iter()
-        .take(MAX_OPTIONS)
+    let listed = quoted(options.into_iter(), MAX_OPTIONS);
+    format!("{said} Its options: {listed}. Use one of them exactly.")
+}
+
+/// `names` in quotes, one after the other: at most `most` of them, each cut
+/// short, and how many more there are.
+fn quoted<'a>(names: impl ExactSizeIterator<Item = &'a str>, most: usize) -> String {
+    let more = names.len().saturating_sub(most);
+    let mut listed = names
+        .take(most)
+        .map(|name| format!("\"{}\"", name.chars().take(60).collect::<String>()))
         .collect::<Vec<_>>()
         .join(", ");
     if more > 0 {
         listed.push_str(&format!(" and {more} more"));
     }
-    format!("{said} Its options: {listed}. Use one of them exactly.")
+    listed
 }
 
 /// A value set refused on a file's name: renaming a file is not what setting
@@ -1877,6 +2313,7 @@ mod tests {
                             paste: false,
                             web: false,
                             frame: None,
+                            shows_menu: None,
                         },
                     )
                 })
@@ -2177,6 +2614,16 @@ mod tests {
         .unwrap();
         assert_eq!(act.effect, ActEffect::Confirmed);
         assert_eq!(act.route, Some(ActRoute::Accessibility));
+        // A value the application is not known to have kept is not confirmed.
+        for (committed, effect) in [
+            ("committed", ActEffect::Confirmed),
+            ("not_committed", ActEffect::Unverifiable),
+            ("unproven", ActEffect::Unverifiable),
+        ] {
+            let said = ok(json!({"effect": "confirmed", "committed": committed}));
+            let set = action_result("set_value", back, &said).unwrap();
+            assert_eq!(set.effect, effect, "{committed}");
+        }
         let vague = action_result("click", back, &ToolCallResult::default()).unwrap();
         assert_eq!(vague.effect, ActEffect::Unverifiable);
         let novel = action_result(
@@ -2519,8 +2966,8 @@ mod tests {
              UIAccess-manifested cua-driver-uia worker; no input was sent.",
             "foreground_unavailable: Windows did not activate exact target HWND 0x1 (actual \
              foreground HWND 0x2); no mouse input was sent",
-            "foreground_unavailable: exact target HWND 0x1 disappeared before mouse input could \
-             be sent",
+            "foreground_unavailable: exact target HWND 0x1 disappeared before pointer input",
+            "foreground_unavailable: target HWND 0x1 did not take the focus; nothing was sent",
         ] {
             not_had(&act_error("click", front, &failed(None, before)));
         }
@@ -2530,6 +2977,14 @@ mod tests {
              window was not foreground after the click (actual foreground HWND 0x2)",
         );
         lost(&act_error("click", front, &after));
+        not_had(&act_error(
+            "drag",
+            front,
+            &ToolCallResult {
+                structured: Some(json!({"code": "foreground_unavailable", "effect": "refused"})),
+                ..after.clone()
+            },
+        ));
         lost(&act_error(
             "press_key",
             front,
@@ -2605,6 +3060,10 @@ mod tests {
             "SendInput inserted only 2 of 4 key events for text unit 4 of 9 (3 earlier units \
              were read). Windows blocked the rest: the target runs at a higher integrity level \
              than the Driver (UIPI)",
+            "foreign window holds the foreground: Update (setup.exe); 3 of 9 text units were \
+             read and the remaining 6 were not sent. Nothing was retried; the foreground owner \
+             must be closed or dismissed before the rest can be sent.",
+            "input_delivery_stalled: Windows did not confirm that the target read the text",
         ] {
             let e = act_error("type_text", front, &failed(partway));
             assert_eq!(e.code, HelperErrorCode::ActionFailed);
@@ -2655,7 +3114,7 @@ mod tests {
                 .message
                 .starts_with("Only part of the text was typed — 3 of 10"));
             let none = act_error("type_text", mode, &failed("typed 0 of 10 characters: gone"));
-            assert!(none.message.starts_with("The type_text did not happen"));
+            assert!(none.message.starts_with("The type_text failed: typed 0"));
         }
     }
 
@@ -2686,6 +3145,12 @@ mod tests {
         );
         assert_eq!(e.code, HelperErrorCode::ActionFailed);
         assert!(e.message.contains("nothing changed"), "{}", e.message);
+        let e = act_error(
+            "set_value",
+            back,
+            &refused(json!({"code": "write_not_applied", "effect": "mismatch"})),
+        );
+        assert!(e.message.contains("before is gone"), "{}", e.message);
 
         let many: Vec<String> = (0..25).map(|i| format!("Option {i}")).collect();
         let e = act_error(
@@ -2774,6 +3239,312 @@ mod tests {
             json!({"reason": "Electron windows drop wheel events"})
         )
         .contains("window server"));
+    }
+
+    /// The refusals 0.86 added: those that sent nothing say so, and why; one
+    /// that would have brought its window over the user's says what does not;
+    /// and a pop-up of the application's own is not another application.
+    #[test]
+    fn the_refusals_of_0_86_are_told_in_codegs_words() {
+        let refused = |structured: Value| ToolCallResult {
+            is_error: true,
+            content: vec![json!({"type": "text", "text": "driver words"})],
+            structured: Some(structured),
+        };
+        let back = ActDelivery::Background;
+        for (code, told) in [
+            ("user_busy", HelperErrorCode::ActionFailed),
+            ("input_interrupted", HelperErrorCode::ActionFailed),
+            ("element_disabled", HelperErrorCode::ActionFailed),
+            ("app_unresponsive", HelperErrorCode::ActionFailed),
+            ("app_running_element_action", HelperErrorCode::ActionFailed),
+            ("security_prompt_protected", HelperErrorCode::ActionFailed),
+            ("element_not_visible", HelperErrorCode::Occluded),
+            ("screen_locked", HelperErrorCode::Paused),
+            ("window_scope_unproven", HelperErrorCode::StaleRef),
+            (
+                "target_focus_unconfirmed",
+                HelperErrorCode::BackgroundUnavailable,
+            ),
+            (
+                "select_menu_would_raise_window",
+                HelperErrorCode::BackgroundUnavailable,
+            ),
+        ] {
+            for mode in [back, ActDelivery::Foreground] {
+                let e = act_error("press_key", mode, &refused(json!({ "code": code })));
+                assert_eq!(e.code, told, "{code}");
+                assert!(
+                    e.message.contains("nothing was sent"),
+                    "{code}: {}",
+                    e.message
+                );
+                assert!(!e.message.contains("driver words"), "{code}");
+            }
+        }
+        // Turned off, perhaps, only for being behind: the front may be tried.
+        let off = refused(json!({
+            "code": "element_disabled", "escalation": {"recommended": "foreground"}
+        }));
+        assert_eq!(
+            act_error("click", back, &off).code,
+            HelperErrorCode::BackgroundUnavailable
+        );
+        assert_eq!(
+            act_error("click", ActDelivery::Foreground, &off).code,
+            HelperErrorCode::ActionFailed
+        );
+
+        let raises = |tool: &str, reason: &str| {
+            let said = json!({"code": "background_unavailable", "reason": reason});
+            act_error(tool, back, &refused(said)).message
+        };
+        let popup = "popup_menu_would_raise_window";
+        assert_eq!(raises("click", popup), POPUP_WOULD_RAISE);
+        assert_eq!(raises("press_key", popup), POPUP_WOULD_RAISE);
+        assert!(!raises("set_value", popup).contains("computer_set_value"));
+        assert_eq!(
+            raises("click", "context_menu_would_raise_window"),
+            CONTEXT_MENU_WOULD_RAISE
+        );
+        let shortcut = refused(json!({
+            "code": "background_unavailable",
+            "escalation": {
+                "recommended": "foreground",
+                "reason": "macOS keeps this menu item disabled while the app is in the background"
+            }
+        }));
+        assert_eq!(
+            act_error("press_key", back, &shortcut).message,
+            SHORTCUT_OFF_IN_BACKGROUND
+        );
+        let covered = act_error(
+            "set_value",
+            back,
+            &refused(json!({"code": "background_occluded"})),
+        );
+        assert!(
+            !covered.message.contains("computer_set_value"),
+            "{}",
+            covered.message
+        );
+
+        let held = refused(json!({
+            "code": "background_unavailable", "effect": "refused",
+            "escalation": {
+                "recommended": "foreground",
+                "reason": "Windows modifier drags require SendInput"
+            }
+        }));
+        for tool in ["click", "drag"] {
+            assert_eq!(
+                act_error(tool, back, &held).message,
+                MODIFIERS_NEED_THE_FRONT
+            );
+        }
+
+        let over = |covering: u32| {
+            let said = json!({"code": "target_occluded", "pid": 5, "covering_pid": covering});
+            act_error("click", back, &refused(said)).message
+        };
+        assert!(over(5).contains("of the same application"));
+        assert!(over(6).contains("Another application's window"));
+    }
+
+    /// What the driver cannot vouch for either way is not told as something
+    /// that did not happen, however it was sent — by its code, by the state
+    /// or the effect it gives, or by its words.
+    #[test]
+    fn an_action_that_may_have_gone_through_is_said_to() {
+        let failed = |structured: Value, text: &str| ToolCallResult {
+            is_error: true,
+            content: vec![json!({"type": "text", "text": text})],
+            structured: Some(structured),
+        };
+        for result in [
+            failed(
+                json!({"code": "save_indeterminate", "effect": "indeterminate"}),
+                "x",
+            ),
+            failed(json!({"code": "typed_output_mismatch"}), "x"),
+            failed(json!({"code": "new", "execution_state": "unknown"}), "x"),
+            failed(json!({"effect": "unverifiable"}), "x"),
+            failed(
+                json!({}),
+                "click: input may have been sent, but restoring focus failed: x",
+            ),
+            failed(json!({}), "input interrupted: target closed"),
+            // Windows, by UI Automation.
+            failed(
+                json!({}),
+                "UIA write task failed. The text may have been applied. Take a fresh snapshot \
+                 before retrying.",
+            ),
+            // Linux: what was sent is not undone by a focus that would not
+            // come back.
+            failed(
+                json!({}),
+                "the input was sent, but the prior focus could not be restored: timed out",
+            ),
+            failed(
+                json!({"code": "type_text_synthesis_budget_exceeded",
+                "effect": "indeterminate", "max_chunk_chars": 9}),
+                "x",
+            ),
+        ] {
+            for mode in [ActDelivery::Background, ActDelivery::Foreground] {
+                let e = act_error("click", mode, &result);
+                assert_eq!(e.code, HelperErrorCode::ActionFailed);
+                assert!(e.message.contains("it may have"), "{}", e.message);
+            }
+        }
+        // macOS: typing at the front cut short by another window of its own.
+        let cut = failed(
+            json!({}),
+            "type_text failed: the focus moved during foreground keyboard delivery, so typing \
+             stopped; check what arrived before retrying",
+        );
+        assert_eq!(
+            act_error("type_text", ActDelivery::Foreground, &cut).message,
+            FRONT_TYPED_PART
+        );
+        // Stopped before it began, by its code, whatever the words.
+        let before = failed(json!({"code": "input_interrupted"}), "input interrupted: x");
+        assert!(!may_have_gone(&before));
+        let plain = failed(json!({}), "no such element");
+        assert_eq!(
+            act_error("click", ActDelivery::Background, &plain).message,
+            "The click failed: no such element\nLook at the window before doing it again."
+        );
+        // Nor is one the driver gave up on after it had begun, by words of
+        // its own: the old text may be gone.
+        for begun in [
+            "[4] AXTextField did not clear its old text after Delete, so nothing was typed",
+            "the edit control did not answer EM_REPLACESEL",
+        ] {
+            let e = act_error(
+                "set_value",
+                ActDelivery::Background,
+                &failed(json!({}), begun),
+            );
+            assert!(e.message.contains(begun), "{}", e.message);
+            assert!(e.message.contains("Look at the window"), "{}", e.message);
+            assert!(!e.message.contains("did not happen"), "{}", e.message);
+        }
+    }
+
+    /// A drag at the front goes only to the window its application brings
+    /// forward: windows on the screen are told apart by their order, one on
+    /// another desktop — which has no place in it — by what the application
+    /// names.
+    #[test]
+    fn the_front_window_of_an_application_is_told() {
+        let listed = super::super::ops::parse_windows(&json!({"windows": [
+            {"window_id": 1, "pid": 5, "bounds": {"x": 0, "y": 0, "width": 9, "height": 9},
+             "is_on_screen": true, "on_current_space": true, "z_index": 7},
+            {"window_id": 2, "pid": 5, "bounds": {"x": 0, "y": 0, "width": 9, "height": 9},
+             "is_on_screen": true, "on_current_space": true, "z_index": 3},
+            {"window_id": 3, "pid": 5, "bounds": {"x": 0, "y": 0, "width": 9, "height": 9},
+             "is_on_screen": false, "on_current_space": false, "z_index": null},
+            {"window_id": 4, "pid": 6, "bounds": {"x": 0, "y": 0, "width": 9, "height": 9},
+             "is_on_screen": true, "on_current_space": true, "z_index": 9},
+        ]}))
+        .unwrap();
+        let here = [listed[0].clone(), listed[1].clone(), listed[3].clone()];
+        assert!(leads_its_app(&here, &here[0], [None, None]));
+        assert!(leads_its_app(&here, &here[0], [Some(1), None]));
+        assert!(!leads_its_app(&here, &here[1], [Some(2), None]));
+        assert!(!leads_its_app(&here, &here[0], [Some(1), Some(2)]));
+        // With one on another desktop, the application has to name it.
+        assert!(!leads_its_app(&listed, &listed[0], [None, None]));
+        assert!(leads_its_app(&listed, &listed[0], [None, Some(1)]));
+        assert!(!leads_its_app(&listed, &listed[0], [Some(3), Some(1)]));
+        // An order that cannot be told rules nothing out.
+        let mut untold = here.clone();
+        untold[1].z_index = None;
+        assert!(!leads_its_app(&untold, &untold[0], [Some(1), None]));
+    }
+
+    /// ⌘S alone is a save; with another modifier, or on another key, it is
+    /// not.
+    #[test]
+    fn a_save_is_the_plain_shortcut() {
+        let chord = |key, shift| Chord {
+            key,
+            modifiers: Modifiers {
+                meta: true,
+                shift,
+                ..Modifiers::default()
+            },
+        };
+        assert!(saves(&chord(Key::Char('s'), false)));
+        assert!(!saves(&chord(Key::Char('s'), true)));
+        assert!(!saves(&chord(Key::Char('o'), false)));
+        assert!(!saves(&Chord {
+            key: Key::Char('s'),
+            modifiers: Modifiers::default(),
+        }));
+    }
+
+    /// A title that is not in the menus is answered with the ones there are,
+    /// as many as can be told; a menu that has none until it is opened, with
+    /// what to do instead.
+    #[test]
+    fn the_titles_of_a_menu_are_told() {
+        let titles: Vec<String> = (0..MAX_TITLES + 2).map(|i| format!("Item {i}")).collect();
+        let told = titles_there(&titles);
+        assert!(told.contains("\"Item 0\", \"Item 1\""), "{told}");
+        assert!(told.contains("\"Item 39\" and 2 more"), "{told}");
+        assert!(titles_there(&[]).contains("click it open"));
+    }
+
+    /// On macOS a right-click by ref opens the menu its element offers, and
+    /// a double-click may open the element: a menu it does not offer is not
+    /// asked for, and neither goes with keys held, which would be dropped.
+    #[test]
+    fn clicks_by_ref_are_what_the_element_can_take() {
+        let mut book = SnapshotBook::default();
+        let mut snapshot = facts(
+            "s00000001",
+            &[
+                (3, "AXRow", false),
+                (4, "Edit", false),
+                (5, "AXLink", false),
+            ],
+        );
+        snapshot.elements.get_mut(&3).unwrap().shows_menu = Some(false);
+        snapshot.elements.get_mut(&5).unwrap().shows_menu = Some(true);
+        book.record(1, 10, Some(snapshot));
+        let (left, right) = (PointerButton::Left, PointerButton::Right);
+        for (index, button, count, shift, goes) in [
+            (3, left, 2, false, true),
+            (3, left, 1, true, true),
+            (3, left, 2, true, false),
+            (3, right, 1, false, false),
+            (5, right, 1, false, true),
+            (5, right, 1, true, false),
+            // Elsewhere every click goes with the pointer.
+            (4, left, 2, true, true),
+            (4, right, 1, true, true),
+        ] {
+            let click = WindowAction::Click {
+                at: DriverTarget::Element(element("s00000001", index)),
+                button,
+                count,
+                modifiers: Modifiers {
+                    shift,
+                    ..Modifiers::default()
+                },
+            };
+            match book.check(1, 10, &click, None, false) {
+                Ok(()) => assert!(goes, "{click:?}"),
+                Err(e) => {
+                    assert!(!goes, "{click:?}");
+                    assert_eq!(e.code, HelperErrorCode::ActionFailed);
+                    assert!(e.message.contains("nothing was sent"), "{}", e.message);
+                }
+            }
+        }
     }
 
     /// Line breaks and tabs go as keys between the runs of text around them
@@ -2875,6 +3646,17 @@ mod tests {
         // ⇧⌘S (Save As / Duplicate), and a key other than S.
         assert!(!saves_by_script("s", 1, Some(false)));
         assert!(!saves_by_script("o", 0, Some(false)));
+        // One turned on is of the window the application is on, and no other.
+        assert!(is_save("s", 0) && !is_save("s", 1));
+        assert!(names_only(7, [Some(7), Some(7)]));
+        for named in [
+            [Some(8), Some(8)],
+            [Some(8), Some(7)],
+            [Some(7), None],
+            [None, None],
+        ] {
+            assert!(!names_only(7, named), "{named:?}");
+        }
     }
 
     /// At the front, keys and typing wait for the person's modifiers: none

@@ -7,11 +7,21 @@ import {
 } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+import type { ClosedWorkspaceTab } from "@/lib/closed-tab-stack"
 import { DEFAULT_SHORTCUTS } from "@/lib/keyboard-shortcuts"
+import {
+  clearAskPanelFocusElement,
+  setAskPanelFocusElement,
+} from "@/lib/ask-panel-focus"
 import {
   CLOSE_SHORTCUT_EVENT,
   type CloseShortcutPayload,
 } from "@/lib/menu-close-shortcut"
+import {
+  resetDraftSourcesForTest,
+  setDraftSource,
+  useDraftSourcesStore,
+} from "@/stores/draft-sources-store"
 
 import { WorkspaceChromeController } from "./workspace-chrome-controller"
 
@@ -25,9 +35,12 @@ const state = vi.hoisted(() => ({
   desktop: true,
   shortcuts: {} as Record<string, string>,
   listeners: new Map<string, (payload: unknown) => void>(),
+  closed: null as ClosedWorkspaceTab | null,
+  draftIsBlank: true,
 }))
 
 const spies = vi.hoisted(() => ({
+  setAuxOpen: vi.fn(),
   closeTab: vi.fn(),
   closeFileTab: vi.fn(),
   switchTab: vi.fn(),
@@ -35,6 +48,7 @@ const spies = vi.hoisted(() => ({
   closeAllFileTabs: vi.fn(),
   setActivePane: vi.fn(),
   closeCurrentWindow: vi.fn(() => Promise.resolve()),
+  openNewConversationTab: vi.fn(() => ({ tabId: "draft-2" })),
   subscribe: vi.fn(),
 }))
 
@@ -49,7 +63,7 @@ vi.mock("@/contexts/sidebar-context", () => ({
   useSidebarContext: () => ({ toggle: vi.fn() }),
 }))
 vi.mock("@/contexts/aux-panel-context", () => ({
-  useAuxPanelContext: () => ({ toggle: vi.fn() }),
+  useAuxPanelContext: () => ({ toggle: vi.fn(), setOpen: spies.setAuxOpen }),
   useOptionalAuxPanelContext: () => null,
   useOptionalAuxPanelTabs: () => null,
 }))
@@ -57,12 +71,13 @@ vi.mock("@/contexts/terminal-context", () => ({
   useTerminalContext: () => ({ toggle: vi.fn() }),
 }))
 vi.mock("@/stores/tab-store", () => ({
+  isBlankDraftTab: () => state.draftIsBlank,
   useVisibleConversationTabs: () =>
     state.activeTabId ? [{ id: state.activeTabId }] : [],
 }))
 vi.mock("@/contexts/tab-context", () => ({
   useTabActions: () => ({
-    openNewConversationTab: vi.fn(),
+    openNewConversationTab: spies.openNewConversationTab,
     openTab: vi.fn(),
     switchTab: spies.switchTab,
     closeTab: spies.closeTab,
@@ -108,7 +123,9 @@ vi.mock("@/stores/app-workspace-store", () => ({
   isConversationDeleted: () => false,
   useAppWorkspaceStore: { getState: () => ({ getFolder: () => null }) },
 }))
-vi.mock("@/lib/closed-tab-stack", () => ({ popClosedTab: () => null }))
+vi.mock("@/lib/closed-tab-stack", () => ({
+  popClosedTab: () => state.closed,
+}))
 vi.mock("@/components/conversations/search-command-dialog", () => ({
   SearchCommandDialog: () => null,
 }))
@@ -165,6 +182,7 @@ beforeEach(() => {
   spies.switchFileTab.mockClear()
   spies.closeAllFileTabs.mockClear()
   spies.setActivePane.mockClear()
+  spies.setAuxOpen.mockClear()
   spies.closeCurrentWindow.mockClear()
   spies.subscribe.mockReset()
   spies.subscribe.mockImplementation(
@@ -176,6 +194,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  clearAskPanelFocusElement()
   vi.restoreAllMocks()
   document.body.innerHTML = ""
 })
@@ -314,6 +333,57 @@ describe("WorkspaceChromeController — ⌘W from the app menu", () => {
   })
 })
 
+describe("WorkspaceChromeController — reopening a closed draft", () => {
+  const picks = () => useDraftSourcesStore.getState().picks
+  const reopen = (source?: string) => {
+    state.closed = {
+      kind: "conversation",
+      key: "draft-1",
+      index: 1,
+      folderId: 1,
+      conversationId: null,
+      agentType: "codex",
+      ...(source ? { source } : {}),
+      title: "",
+      workingDir: "/repo",
+      isPinned: true,
+    }
+    render(<WorkspaceChromeController />)
+    fireEvent.keyDown(document, { key: "t", metaKey: true, shiftKey: true })
+  }
+  beforeEach(() => {
+    resetDraftSourcesForTest()
+    spies.openNewConversationTab.mockClear()
+  })
+  afterEach(() => {
+    state.closed = null
+    state.draftIsBlank = true
+  })
+
+  it("brings its agent and the source picked for it back", () => {
+    reopen("codex@work")
+    expect(spies.openNewConversationTab).toHaveBeenCalledWith(1, "/repo", {
+      index: 1,
+      forceAgent: "codex",
+    })
+    expect(picks()).toEqual({ "draft-2": "codex@work" })
+  })
+
+  it("leaves one that had no pick to the rules", () => {
+    // The group's own draft, which it is reopened in.
+    setDraftSource("draft-2", "codex@home")
+    reopen()
+    expect(picks()).toEqual({})
+  })
+
+  it("leaves a draft with something in it on the source picked there", () => {
+    state.draftIsBlank = false
+    setDraftSource("draft-2", "codex@home")
+    reopen("codex@work")
+    expect(picks()).toEqual({ "draft-2": "codex@home" })
+  })
+})
+
 describe("WorkspaceChromeController — ⌘W the page hears", () => {
   it("closes the active pane's tab and keeps the keystroke from the menu", () => {
     render(<WorkspaceChromeController />)
@@ -371,4 +441,47 @@ describe("WorkspaceChromeController — ⌘W the page hears", () => {
     expect(spies.closeFileTab).not.toHaveBeenCalled()
     expect(event.defaultPrevented).toBe(false)
   })
+})
+
+it("collapses the auxiliary ask editor on keyboard and native menu close without closing a main tab", async () => {
+  mount(
+    '<aside data-aux-panel><div data-ask-panel><input id="ask-input" /></div></aside>'
+  )
+  const press = await renderController()
+  const input = document.getElementById("ask-input")!
+  input.focus()
+  fireEvent.keyDown(input, { key: "w", code: "KeyW", metaKey: true })
+  expect(spies.setAuxOpen).toHaveBeenCalledWith(false)
+  expect(spies.closeTab).not.toHaveBeenCalled()
+  vi.spyOn(document, "hasFocus").mockReturnValue(true)
+  press({ window: "main", surfaceTabId: null })
+  expect(spies.setAuxOpen).toHaveBeenCalledTimes(2)
+  expect(spies.closeCurrentWindow).not.toHaveBeenCalled()
+  expect(spies.closeTab).not.toHaveBeenCalled()
+})
+
+it("routes close from a portalled ask control until it loses focus", async () => {
+  mount('<input id="menu" />')
+  await renderController()
+  const menu = document.getElementById("menu")!
+  menu.focus()
+  setAskPanelFocusElement(menu)
+  fireEvent.keyDown(menu, { key: "w", code: "KeyW", metaKey: true })
+  expect(spies.setAuxOpen).toHaveBeenCalledWith(false)
+  expect(spies.closeTab).not.toHaveBeenCalled()
+  clearAskPanelFocusElement(menu)
+  fireEvent.keyDown(menu, { key: "w", code: "KeyW", metaKey: true })
+  expect(spies.closeTab).toHaveBeenCalledWith("conv-1")
+})
+
+it("keeps Cmd-W closing the active workspace tab when focus is inside non-ask aux tabs", async () => {
+  mount(
+    '<aside data-aux-panel><div data-testid="file-tree"><input id="file-input" /></div></aside>'
+  )
+  await renderController()
+  const input = document.getElementById("file-input")!
+  input.focus()
+  fireEvent.keyDown(input, { key: "w", code: "KeyW", metaKey: true })
+  expect(spies.closeTab).toHaveBeenCalledWith("conv-1")
+  expect(spies.setAuxOpen).not.toHaveBeenCalled()
 })

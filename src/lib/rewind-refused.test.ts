@@ -17,6 +17,18 @@ describe("asRewindRefusedError", () => {
     expect(asRewindRefusedError(own)).toBe(own)
   })
 
+  it("keeps what an agent says in a sentence", () => {
+    const said = "The files can't be restored: src/a.ts was deleted."
+    const refusal = asRewindRefusedError({
+      message: `edited message refused: ${said}`,
+    })
+    expect(refusal?.reason).toBe("other")
+    expect(refusal?.detail).toBe(said)
+    expect(asRewindRefusedError("edited message refused: busy")?.detail).toBe(
+      null
+    )
+  })
+
   it("leaves every other failure alone", () => {
     expect(asRewindRefusedError("turn already in progress")).toBeNull()
     expect(asRewindRefusedError(new Error("network down"))).toBeNull()

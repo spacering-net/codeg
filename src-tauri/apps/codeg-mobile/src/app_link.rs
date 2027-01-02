@@ -6,8 +6,9 @@
 //! `gen/android/…/AndroidManifest.xml`, both kept by the build script of
 //! `plugins/codeg-native`):
 //!
-//! - `https://codeg.app/add#d=…`, a direct-access invitation (iOS and
-//!   Android);
+//! - `https://codeg.app/add#d=…`, a direct-access invitation, or the
+//!   pairing link of a relay under any domain, handed over by the button on
+//!   the relay's page (iOS and Android);
 //! - `https://<hostId>.<region>.relay.codeg.app/#pair=…`, a relay pairing
 //!   link (iOS only: an Android App Link cannot tell by the fragment, and
 //!   would take every visit of the relay's page away from the browser).

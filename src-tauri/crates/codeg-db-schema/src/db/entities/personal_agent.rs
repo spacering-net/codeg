@@ -92,6 +92,14 @@ pub struct Model {
     /// sync package names it by.
     #[sea_orm(column_type = "Text", nullable)]
     pub legacy_assistant_uid: Option<String>,
+    /// The instance of `agent_type` the brain runs on, when it is fixed to one
+    /// (`<agent_type>`, or `<agent_type>@<slug>`); `None` = picked by the
+    /// agent's rules at each start.
+    #[sea_orm(column_type = "Text", nullable)]
+    pub agent_instance: Option<String>,
+    /// The same for `work_agent_type`, which its work runs on.
+    #[sea_orm(column_type = "Text", nullable)]
+    pub work_agent_instance: Option<String>,
 }
 
 #[derive(

@@ -1,14 +1,15 @@
 import type { FlatFileEntry } from "@/hooks/use-file-tree"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import { buildFileUri } from "@/lib/reference-link"
+import type { MentionedConversation } from "@/lib/session-attachment-events"
 import {
   type AcpAgentInfo,
-  type DbConversationSummary,
   type GitLogEntry,
   type RosterEntry,
 } from "@/lib/types"
 import { getAgentLabel } from "@/lib/custom-agents"
 
+import { buildAgentReferenceUri } from "../reference-uri"
 import type { SuggestionItem } from "./types"
 
 function joinPath(root: string, relative: string): string {
@@ -61,7 +62,8 @@ export function folderToSuggestion(folder: {
  * routing anchor: it serializes inline as `[@label](codeg://agent/…)` and
  * renders as a badge in the transcript. The readable link IS the routing
  * anchor: the backend derives the delegation reminder from it at send time, so
- * nothing has to travel out-of-band alongside the prompt.
+ * nothing has to travel out-of-band alongside the prompt. What is picked for
+ * the agent afterwards, from its badge, goes into the same uri.
  */
 export function agentToSuggestion(agent: AcpAgentInfo): SuggestionItem {
   return {
@@ -69,7 +71,7 @@ export function agentToSuggestion(agent: AcpAgentInfo): SuggestionItem {
       refType: "agent",
       id: agent.agent_type,
       label: agent.name || getAgentLabel(agent.agent_type),
-      uri: `codeg://agent/${agent.agent_type}`,
+      uri: buildAgentReferenceUri(agent.agent_type),
       meta: { agentType: agent.agent_type, available: agent.available },
     },
     detail: agent.description || null,
@@ -120,7 +122,7 @@ export function assistantToSuggestion(
  * badge shows a neutral conversation glyph, not the agent icon.
  */
 export function sessionToSuggestion(
-  conversation: DbConversationSummary
+  conversation: MentionedConversation
 ): SuggestionItem {
   // Fold any inline reference badges in the title (`[name](file://…)`, …) down
   // to their bracket text, so the panel row and the inserted session badge read

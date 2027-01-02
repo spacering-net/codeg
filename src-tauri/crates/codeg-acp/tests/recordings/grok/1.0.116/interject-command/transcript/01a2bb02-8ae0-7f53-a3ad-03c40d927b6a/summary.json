@@ -1,0 +1,27 @@
+{
+ "info": {
+  "id": "01a2bb02-8ae0-7f53-a3ad-03c40d927b6a",
+  "cwd": "/NDLIVE/ws/interject-command"
+ },
+ "agent_id": "ag1.be2c36692e4f44cd86622946c623cda5",
+ "attempt_id": "at1.9e2381551835451bb24af5dae5eda6bc",
+ "session_summary": "after the text",
+ "created_at": "2026-12-28T04:57:15.770209Z",
+ "updated_at": "2026-12-28T04:57:26.119978Z",
+ "num_messages": 15,
+ "num_chat_messages": 14,
+ "current_model_id": "fake-1",
+ "next_trace_turn": 2,
+ "chat_format_version": 1,
+ "git_root_dir": "/NDLIVE/ws/interject-command/",
+ "head_commit": "26461265eb687f041bf0471ee251a18c3d7b62fe",
+ "head_branch": "master",
+ "request_id": "8c092d7b-995c-47c1-842f-ab5fd5b48da4",
+ "grok_home": "/NDLIVE/home-interject-command/grok",
+ "last_active_at": "2026-12-28T04:57:26.067767Z",
+ "generated_title": "after the text",
+ "agent_name": "grok-build-plan",
+ "sandbox_profile": "off",
+ "last_turn_summary": "nobody there",
+ "last_turn_summary_prompt_id": "interject-fallback-01a2bb02-b26c-7623-ba62-352faf182e4a"
+}

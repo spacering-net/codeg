@@ -108,6 +108,18 @@ function makeData(): ExportConversationData {
   }
 }
 
+/** What `run` writes of `data`. */
+async function exported(
+  run: (data: ExportConversationData) => Promise<unknown>,
+  data: ExportConversationData
+): Promise<string> {
+  mockIsDesktop.mockReturnValue(true)
+  mockSave.mockResolvedValue("/Users/me/out")
+  mockInvoke.mockResolvedValue(undefined)
+  await run(data)
+  return (mockInvoke.mock.calls[0][1] as { contents: string }).contents
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
 })
@@ -216,6 +228,115 @@ describe("exportAsHtml", () => {
   })
 })
 
+describe("a conversation of several agents", () => {
+  const usage = (input: number, output: number) => ({
+    input_tokens: input,
+    output_tokens: output,
+    cache_creation_input_tokens: 0,
+    cache_read_input_tokens: 0,
+  })
+
+  /** A question to Claude Code, then one to Codex. */
+  function dataOfTwo(): ExportConversationData {
+    const data = makeData()
+    data.summary.agent_type = "codex"
+    data.summary.model = "gpt-5"
+    data.turns = ["user", "assistant", "user", "assistant"].map((role, i) => ({
+      id: `t${i}`,
+      role: role as "user" | "assistant",
+      blocks: [{ type: "text", text: `text ${i}` }],
+      timestamp: "2026-05-27T00:00:00Z",
+    }))
+    data.turnAgents = ["claude_code", "claude_code", "codex", "codex"]
+    data.sessionStats = { total_usage: usage(30, 7), total_duration_ms: 0 }
+    data.agentStats = [
+      {
+        agent_type: "claude_code",
+        stats: { total_usage: usage(10, 3), total_duration_ms: 0 },
+      },
+      {
+        agent_type: "codex",
+        stats: { total_usage: usage(20, 4), total_duration_ms: 0 },
+      },
+    ]
+    return data
+  }
+
+  it("names each reply's agent in Markdown, and what each used", async () => {
+    const contents = await exported(exportAsMarkdown, dataOfTwo())
+    expect(contents.match(/^## .*$/gm)).toEqual([
+      "## User",
+      "## Claude Code",
+      "## User",
+      "## Codex",
+    ])
+    expect(contents.match(/^\| \*\*.*$/gm)).toEqual([
+      "| **Agent** | Claude Code, Codex |",
+      "| **Status** | completed |",
+      expect.stringContaining("**Started**"),
+      expect.stringContaining("**Updated**"),
+      "| **Tokens** | Input: 30 · Output: 7 |",
+      "| **Claude Code** | Input: 10 · Output: 3 |",
+      "| **Codex** | Input: 20 · Output: 4 |",
+    ])
+  })
+
+  it("names them in HTML, too", async () => {
+    const contents = await exported(exportAsHtml, dataOfTwo())
+    const speakers = contents.match(/<div class="role">.*?<\/div>/g)
+    expect(speakers).toEqual(
+      ["User", "Claude Code", "User", "Codex"].map(
+        (who) => `<div class="role">${who}</div>`
+      )
+    )
+    expect(contents).toContain("<td>Agent</td><td>Claude Code, Codex</td>")
+    expect(contents).toContain("<td>Codex</td><td>Input: 20 · Output: 4</td>")
+  })
+
+  it("names only the one that said something, not the one it is on", async () => {
+    const data = dataOfTwo()
+    data.turnAgents = data.turns.map(() => "claude_code")
+    delete data.agentStats
+    const contents = await exported(exportAsMarkdown, data)
+    expect(contents).toContain("| **Agent** | Claude Code |")
+    expect(contents).not.toContain("Codex")
+    expect(contents).not.toContain("gpt-5")
+  })
+
+  it("names one that only used something", async () => {
+    const data = dataOfTwo()
+    data.turnAgents = data.turns.map(() => "claude_code")
+    const contents = await exported(exportAsMarkdown, data)
+    expect(contents).toContain("| **Agent** | Claude Code, Codex |")
+    expect(contents).toContain("| **Codex** | Input: 20 · Output: 4 |")
+  })
+
+  it("speaks of the assistant while there is only one", async () => {
+    const data = dataOfTwo()
+    delete data.turnAgents
+    delete data.agentStats
+    const contents = await exported(exportAsMarkdown, data)
+    expect(contents.match(/^## .*$/gm)).toEqual([
+      "## User",
+      "## Assistant",
+      "## User",
+      "## Assistant",
+    ])
+    expect(contents).toContain("| **Agent** | Codex |")
+    expect(contents).toContain("| **Model** | gpt-5 |")
+    expect(contents).toContain("| **Tokens** | Input: 30 | Output: 7 |")
+  })
+
+  it("keeps what each turn used as it always was", async () => {
+    const data = dataOfTwo()
+    data.turns[1].usage = usage(10, 3)
+    for (const run of [exportAsMarkdown, exportAsHtml]) {
+      mockInvoke.mockClear()
+      expect(await exported(run, data)).toContain("Input: 10 | Output: 3")
+    }
+  })
+})
+
 // A failed turn's line exports under its own label, never as text someone
 // said — and its message is escaped like any other agent text.
 describe("a failed turn", () => {
@@ -230,25 +351,26 @@ describe("a failed turn", () => {
     return data
   }
 
-  async function exported(
-    run: (data: ExportConversationData) => Promise<unknown>
-  ): Promise<string> {
-    mockIsDesktop.mockReturnValue(true)
-    mockSave.mockResolvedValue("/Users/me/out")
-    mockInvoke.mockResolvedValue(undefined)
-    await run(dataWithFailure())
-    return (mockInvoke.mock.calls[0][1] as { contents: string }).contents
-  }
-
   it("exports to Markdown as a labeled quote", async () => {
-    const contents = await exported(exportAsMarkdown)
+    const contents = await exported(exportAsMarkdown, dataWithFailure())
     expect(contents).toContain(
       "> **Turn failed**\n>\n> API Error: 503\n> <overloaded>"
     )
   })
 
+  it.each([
+    ["Markdown", exportAsMarkdown, "| **Status** | Failed |"],
+    ["HTML", exportAsHtml, "<td>Status</td><td>Failed</td>"],
+  ])("is the status %s names if it was the last", async (_to, run, line) => {
+    const data = dataWithFailure()
+    data.summary.status = "cancelled"
+    data.summary.turn_failed = true
+    data.labels.statusLabels = { cancelled: "Cancelled", failed: "Failed" }
+    expect(await exported(run, data)).toContain(line)
+  })
+
   it("exports to HTML as a labeled, escaped line", async () => {
-    const contents = await exported(exportAsHtml)
+    const contents = await exported(exportAsHtml, dataWithFailure())
     expect(contents).toContain(
       '<div class="turn-error"><strong>Turn failed</strong><br>API Error: 503<br>&lt;overloaded&gt;</div>'
     )

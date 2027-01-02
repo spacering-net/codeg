@@ -26,6 +26,7 @@ use std::time::Duration;
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 
+use crate::acp::collab::Collab;
 use super::listener::DelegationListener;
 use super::transport::client_ping;
 
@@ -75,6 +76,10 @@ impl DelegationService {
 
     pub fn socket_path(&self) -> &Path {
         &self.socket_path
+    }
+
+    pub(crate) fn collab(&self) -> &Collab {
+        &self.listener.collab
     }
 
     /// Bind the socket and spawn its accept loop, replacing whatever was
@@ -127,10 +132,9 @@ impl DelegationService {
     ///    it: `first_pipe_instance` is refused while ANY instance exists, and
     ///    the connection workers this loop spawned are deliberately left
     ///    running — a parked `ask_user_question` holds its instance until a
-    ///    human answers, an unbounded `get_delegation_status` until a child's
-    ///    turn ends. The result would be no acceptor at all, for as long as
-    ///    that connection lives. So on Windows a live loop is reported as
-    ///    already-running and left alone.
+    ///    human answers, for hours on an agent that waits that long. The result
+    ///    would be no acceptor at all, for as long as that connection lives. So
+    ///    on Windows a live loop is reported as already-running and left alone.
     ///
     ///    What remains is narrow and fails safely: if the loop has genuinely
     ///    died while such a worker is still parked, the rebind returns
@@ -257,23 +261,13 @@ pub fn current() -> Option<Arc<DelegationService>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::acp::delegation::broker::{ConversationDepthLookup, DelegationBroker};
     use crate::acp::delegation::listener::{ParentSessionLookup, TokenRegistry};
-    use crate::acp::delegation::spawner::{mock::MockSpawner, ConnectionSpawner};
-    use crate::acp::delegation::types::DelegationError;
     use async_trait::async_trait;
 
     /// One stub for every access trait `DelegationListener::new` demands. The
     /// ping arm answers before any of them is consulted, which is the point of
     /// these tests — so every method is unreachable in practice.
     struct Stub;
-
-    #[async_trait]
-    impl ConversationDepthLookup for Stub {
-        async fn parent_of(&self, _id: i32) -> Result<Option<i32>, DelegationError> {
-            Ok(None)
-        }
-    }
 
     #[async_trait]
     impl ParentSessionLookup for Stub {
@@ -307,6 +301,16 @@ mod tests {
         ) -> Option<crate::acp::question::RegisteredQuestion> {
             None
         }
+        async fn ask(
+            &self,
+            _parent_connection_id: &str,
+            _questions: Vec<crate::acp::question::QuestionSpec>,
+            _for_input: Option<String>,
+            _within: Option<Duration>,
+            _gone: tokio_util::sync::CancellationToken,
+        ) -> crate::acp::delegation::transport::AskAnswer {
+            crate::acp::delegation::transport::AskAnswer::Waiting
+        }
         async fn cancel_question(&self, _parent_connection_id: &str, _question_id: &str) {}
         async fn cancel_questions_by_parent(&self, _parent_connection_id: &str) {}
     }
@@ -317,6 +321,7 @@ mod tests {
             &self,
             session_id: i32,
             _max_messages: u32,
+            _before: Option<u32>,
         ) -> crate::acp::session_info::SessionInfo {
             crate::acp::session_info::SessionInfo::not_found(session_id)
         }
@@ -393,6 +398,7 @@ mod tests {
             &self,
             tab_id: &str,
             _request: codeg_protocol::browser::eval::EvalRequest,
+            _max_wait: Option<Duration>,
         ) -> crate::acp::browser_tools::BrowserEvalOutcome {
             crate::acp::browser_tools::BrowserEvalOutcome::refused(
                 tab_id,
@@ -486,13 +492,10 @@ mod tests {
         path
     }
 
-    fn make_service(socket_path: PathBuf) -> Arc<DelegationService> {
-        let broker = Arc::new(DelegationBroker::new(
-            Arc::new(MockSpawner::new()) as Arc<dyn ConnectionSpawner>,
-            Arc::new(Stub) as Arc<dyn ConversationDepthLookup>,
-        ));
+    async fn make_service(socket_path: PathBuf) -> Arc<DelegationService> {
+        let db = crate::db::test_helpers::fresh_in_memory_db().await;
         let listener = DelegationListener::new(
-            broker,
+            crate::acp::collab::testing::idle(&db.conn),
             Arc::new(TokenRegistry::default()),
             Arc::new(Stub),
             Arc::new(Stub),
@@ -515,7 +518,7 @@ mod tests {
         // A directory is not a bindable socket address on either platform.
         let unbindable = dir.path().join("nested").join("dir");
         std::fs::create_dir_all(&unbindable).unwrap();
-        let service = make_service(unbindable);
+        let service = make_service(unbindable).await;
 
         let err = service.start().await.unwrap_err();
         assert!(!err.is_empty());
@@ -539,7 +542,7 @@ mod tests {
     async fn start_binds_probeable_socket_and_survives_a_restart() {
         let dir = socket_dir();
         let socket = dir.path().join("codeg-delegation-test.sock");
-        let service = make_service(socket.clone());
+        let service = make_service(socket.clone()).await;
 
         service.start().await.unwrap();
         assert!(service.is_listening().await);
@@ -562,7 +565,7 @@ mod tests {
     #[tokio::test]
     async fn ensure_running_is_a_noop_while_the_socket_answers() {
         let dir = socket_dir();
-        let service = make_service(dir.path().join("codeg-delegation-noop.sock"));
+        let service = make_service(dir.path().join("codeg-delegation-noop.sock")).await;
 
         service.start().await.unwrap();
         let before = service.snapshot().await.started_at;
@@ -586,7 +589,7 @@ mod tests {
         let nest = dir.path().join("nest");
         std::fs::create_dir(&nest).unwrap();
         let socket = nest.join("codeg-delegation-keep.sock");
-        let service = make_service(socket.clone());
+        let service = make_service(socket.clone()).await;
 
         service.start().await.unwrap();
         assert!(service.is_listening().await);
@@ -638,7 +641,7 @@ mod tests {
 
         let dir = socket_dir();
         let socket = dir.path().join("codeg-delegation-swap.sock");
-        let service = make_service(socket.clone());
+        let service = make_service(socket.clone()).await;
 
         service.start().await.unwrap();
         let first_inode = std::fs::metadata(&socket).unwrap().ino();
@@ -678,7 +681,7 @@ mod tests {
     #[tokio::test]
     async fn concurrent_ensure_running_calls_settle_on_one_acceptor() {
         let dir = socket_dir();
-        let service = make_service(dir.path().join("codeg-delegation-race.sock"));
+        let service = make_service(dir.path().join("codeg-delegation-race.sock")).await;
 
         let results = futures::future::join_all(
             (0..4).map(|_| {
@@ -720,7 +723,7 @@ mod tests {
     async fn start_never_reports_success_for_a_socket_nobody_can_reach() {
         let holder = socket_dir();
         let socket = over_long_socket_path(holder.path());
-        let service = make_service(socket.clone());
+        let service = make_service(socket.clone()).await;
 
         let err = service.start().await.unwrap_err();
         assert!(

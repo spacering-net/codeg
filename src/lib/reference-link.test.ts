@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest"
 import {
   buildFileUri,
   buildFileUriWithRange,
+  foldCutReferenceLink,
   foldReferenceLinks,
   formatFileRangeLabel,
   tokenizeReferenceLinks,
@@ -228,6 +229,30 @@ describe("tokenizeReferenceLinks", () => {
       .map((t) => (t.type === "link" ? t.raw : t.value))
       .join("")
     expect(rebuilt).toBe(partial)
+  })
+})
+
+describe("foldCutReferenceLink", () => {
+  // The same cases as `a_title_cut_in_a_reference_reads_as_its_label`.
+  it.each([
+    [
+      "[@Codex CLI](codeg://agent/codex) [@Pi · low](codeg://agent",
+      "@Codex CLI @Pi · low",
+    ],
+    ["调用 [@Codex](codeg://agent/codex) [@Pi](", "调用 @Codex @Pi"],
+    ["see [@Codex CL", "see @Codex CL"],
+    ["see [@Codex CLI]", "see @Codex CLI"],
+    ["see [@", "see"],
+    ["what is [a (1).png](<file:///tmp/a (1", "what is a (1).png"],
+    ["look [a.png](file:///Users/x/new...", "look a.png"],
+    ["ask [@Pi](cod...", "ask @Pi"],
+    // Nothing of the kind.
+    ["fix [WIP] the page", "fix [WIP] the page"],
+    ["call f[0](x", "call f[0](x"],
+    ["a list [1, 2", "a list [1, 2"],
+    ["plain", "plain"],
+  ])("reads %s as %s", (title, words) => {
+    expect(foldCutReferenceLink(foldReferenceLinks(title))).toBe(words)
   })
 })
 

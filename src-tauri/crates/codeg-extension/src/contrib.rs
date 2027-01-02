@@ -379,6 +379,10 @@ pub struct ExtensionContributions {
     pub media: BTreeMap<String, String>,
     /// Interface themes.
     pub themes: Vec<ThemeContribution>,
+    /// Every drawing the themes' decors name: package path → what is in the
+    /// file. Left out when there are none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub drawings: BTreeMap<String, Value>,
     /// Terminal color schemes.
     pub terminal_themes: Vec<TerminalThemeContribution>,
     /// Quick messages.

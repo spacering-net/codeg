@@ -16,8 +16,9 @@
 //!
 //! The resolution deliberately starts from the installation
 //! `commands::acp::resolve_npx_command_for` already picked (PATH, then
-//! `~/.local/bin`, then the npm prefix), so codeg never launches a different
-//! Qoder than the one the user sees installed. A wrapper codeg cannot place a
+//! `~/.local/bin`, then the npm prefix; a `qoder` that is the Qoder IDE's
+//! ([`is_cli_launcher`]) is passed over for `qodercli`), so codeg never
+//! launches a different Qoder than the one the user sees installed. A wrapper codeg cannot place a
 //! real CLI behind is an error with that wrapper's path, never a silent
 //! switch to another installation. The dispatcher branch follows the same
 //! order as `qoder-dispatcher.ps1`'s own `Find-Cli` (`QODER_CLI_BIN`, then a
@@ -86,9 +87,9 @@ impl QoderWindowsLaunch {
 #[derive(Debug, thiserror::Error)]
 pub enum LaunchError {
     #[error(
-        "{0} is not a Qoder launcher codeg recognizes (neither the official installer's \
-         dispatcher nor an npm shim). Run `qoder --version` in a terminal to check that \
-         installation, or point a custom Qoder agent at the qodercli executable directly."
+        "{0} is not a Qoder CLI launcher codeg recognizes (neither the official installer's \
+         dispatcher nor an npm shim). Run `qodercli --version` in a terminal to check that \
+         the CLI is installed, or install it with `npm install -g @qoder-ai/qodercli`."
     )]
     UnknownWrapper(String),
     #[error(
@@ -328,6 +329,25 @@ fn npm_launch(
         return finish_npm(&entry, dir, env);
     }
     Err(LaunchError::EntryMissing(shim.display().to_string()))
+}
+
+/// Whether the `qoder` found at `path` starts the CLI. Qoder's IDE installs a
+/// command of the same name (`…\Programs\Qoder\bin\qoder.cmd`, on PATH), which
+/// opens its window whatever it is given.
+pub fn is_cli_launcher(path: &Path) -> bool {
+    match lower_extension(path).as_str() {
+        "cmd" | "bat" => read_launcher(path).is_some_and(|launcher| {
+            launcher.contains("qoder-dispatcher.ps1") || looks_like_npm_shim(&launcher)
+        }),
+        // The CLI's own program has a name of its own, maybe behind a link.
+        _ => {
+            let is_named = |path: &Path| {
+                path.file_stem()
+                    .is_some_and(|stem| stem.eq_ignore_ascii_case("qodercli"))
+            };
+            is_named(path) || std::fs::canonicalize(path).is_ok_and(|real| is_named(&real))
+        }
+    }
 }
 
 /// Classify a target a dispatcher or a PATH hit leads to: only the two real
@@ -748,6 +768,32 @@ pub mod tests {
         ));
     }
 
+    /// The command Qoder's IDE puts on PATH, as VS Code's is written.
+    pub fn ide_fixture(root: &Path) -> PathBuf {
+        let path = root.join("Programs/Qoder/bin/qoder.cmd");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            "@echo off\r\nsetlocal\r\nset VSCODE_DEV=\r\nset ELECTRON_RUN_AS_NODE=1\r\n\
+             \"%~dp0..\\Qoder.exe\" \"%~dp0..\\resources\\app\\out\\cli.js\" %*\r\n\
+             IF %ERRORLEVEL% NEQ 0 EXIT /b %ERRORLEVEL%\r\nendlocal\r\n",
+        )
+        .unwrap();
+        path
+    }
+
+    #[test]
+    fn the_ides_command_is_no_launcher_of_the_cli() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(!is_cli_launcher(&ide_fixture(root.path())));
+        assert!(!is_cli_launcher(Path::new("C:/Qoder/Qoder.exe")));
+        assert!(is_cli_launcher(&dispatcher_fixture(root.path())));
+        let npm = npm_fixture(root.path(), true);
+        assert!(is_cli_launcher(&npm));
+        assert!(is_cli_launcher(&npm.with_file_name("qodercli.cmd")));
+        assert!(is_cli_launcher(Path::new("C:/x/QoderCLI.exe")));
+    }
+
     #[test]
     fn unknown_wrapper_is_an_error_not_a_fallback() {
         let root = tempfile::tempdir().unwrap();
@@ -846,7 +892,7 @@ pub mod tests {
                 .args([
                     "--acp",
                     "--settings",
-                    crate::acp::connection::QODER_LAUNCH_SETTINGS,
+                    crate::acp::dialect::qoder::QODER_LAUNCH_SETTINGS,
                 ])
                 .current_dir(&workspace)
                 .kill_on_drop(true);
@@ -872,7 +918,7 @@ pub mod tests {
                 [
                     "--acp".to_string(),
                     "--settings".to_string(),
-                    crate::acp::connection::QODER_LAUNCH_SETTINGS.to_string(),
+                    crate::acp::dialect::qoder::QODER_LAUNCH_SETTINGS.to_string(),
                 ]
             );
         }

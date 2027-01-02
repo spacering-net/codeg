@@ -7,6 +7,8 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type ReactElement,
+  type ReactNode,
   type RefObject,
 } from "react"
 import {
@@ -28,14 +30,21 @@ import {
 } from "@/components/ui/popover"
 import { useOverlaySafeArea } from "@/components/ui/overlay-safe-area"
 import { ScrollArea } from "@/components/ui/scroll-area"
-import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { COMPOSER_HOVER_PILL } from "@/components/chat/composer/composer-frame"
-import { ModelOptionList } from "@/components/chat/model-option-list"
+import {
+  LIST_GROWS,
+  ModelOptionList,
+} from "@/components/chat/model-option-list"
 import {
   SettingsAgentRail,
+  useLockedHint,
   type ComposerAgentPicker,
 } from "@/components/chat/settings-agent-rail"
+import { NextAgentNotice } from "@/components/chat/source-menu/next-agent-notice"
+import { TrustCard } from "@/components/chat/trust-card"
+import { PhoneSheet, PhoneSheetScroll } from "@/components/shared/phone-sheet"
+import { useMobileUi } from "@/contexts/mobile-ui-context"
 import { useRovingFocus } from "@/hooks/use-roving-focus"
 import { useScrollbarSafeDismiss } from "@/hooks/use-scrollbar-safe-dismiss"
 import { getAgentLabel } from "@/lib/custom-agents"
@@ -43,6 +52,7 @@ import { fitSummaryParts } from "@/lib/fit-summary-parts"
 import { flattenModelGroups } from "@/lib/model-config-groups"
 import {
   isBriefSetting,
+  type OptionLock,
   type SessionChoiceSetting,
   type SessionSetting,
   type SessionSettingTarget,
@@ -53,12 +63,24 @@ import { cn } from "@/lib/utils"
 
 type OnChange = (target: SessionSettingTarget, value: string) => void
 
+/** For settings that are not the session's: the panel opens from a button of
+ *  the host's, whatever there is to set yet. */
+export interface SettingsOwnButton {
+  trigger: ReactElement
+  /** What the panel is headed with. */
+  title: string
+  /** Under the settings: what is awaited, or what went wrong. */
+  notice: ReactNode
+  onOpenChange: (open: boolean) => void
+}
+
 interface SessionSettingsPickerProps {
   agentType: AgentType | null
   /** Ordered by `buildSessionSettings`. Empty → the placeholder, or nothing. */
   settings: SessionSetting[]
-  /** While no setting is known yet and they are on their way: the label of
-   *  the placeholder held in their place. `null` when nothing is loading. */
+  /** While they, or what they are set to, are on their way: what says so in
+   *  the panel. The chip reads the agent's name until then. `null` when
+   *  nothing is loading. */
   loadingLabel: string | null
   onChange: OnChange
   /** The popover was opened, by the user: the host's moment to bring back a
@@ -68,6 +90,8 @@ interface SessionSettingsPickerProps {
    *  chip is always there — an agent still loading, or that cannot run, is
    *  one to switch away from — and the popover stays open over a switch. */
   agentPicker?: ComposerAgentPicker | null
+  /** The panel only, without the chip. */
+  own?: SettingsOwnButton
   /**
    * Fit the chip to the room its slot has, dropping values by priority
    * (`fitSummaryParts`) instead of squeezing them all. The picker then
@@ -249,6 +273,10 @@ function useSummaryFit(
  * a second Radix layer — a DropdownMenu, a Select, a Tooltip — inside this
  * portal silently drops the selection on WKWebView.
  *
+ * On the phone the same panel is a sheet from the bottom, its rows a finger
+ * tall, and a setting's options are the sheet's second level: there is no room
+ * beside it.
+ *
  * With `fit` (the chat composer) the chip drops values by priority to fit
  * its slot — the model last, then the mode, then the effort — and cuts the
  * model short, or shows only the icon, when even that does not fit. On the
@@ -264,6 +292,7 @@ export function SessionSettingsPicker({
   onChange,
   onOpen,
   agentPicker = null,
+  own,
   fit = false,
   iconOnly = false,
   brief = false,
@@ -278,11 +307,19 @@ export function SessionSettingsPicker({
   const { contentRef, onPointerDownOutside, onFocusOutside } =
     useScrollbarSafeDismiss()
 
+  // Opened, or closed, by what the user did elsewhere.
+  const told = agentPicker?.next?.panel ?? null
+  const [heard, setHeard] = useState(told)
+  if (told !== heard) {
+    setHeard(told)
+    if (told) setOpen(told.open)
+  }
+
   // A popover left open over a session that lost its settings would reopen
   // the moment they come back.
-  if (open && settings.length === 0 && !agentPicker) setOpen(false)
+  if (open && settings.length === 0 && !agentPicker && !own) setOpen(false)
 
-  if (settings.length === 0 && !agentPicker) {
+  if (settings.length === 0 && !agentPicker && !own) {
     if (!loadingLabel) return null
     const placeholder = (
       <SettingsPlaceholder
@@ -318,14 +355,15 @@ export function SessionSettingsPicker({
   const offLabel = t("toggleOff")
   const label = `${t("agentSettings")}: ${[
     ...(agentPicker && agentType ? [getAgentLabel(agentType)] : []),
-    ...settings.map((setting) => {
+    ...settings.flatMap((setting) => {
       const value =
         setting.kind === "switch"
           ? setting.checked
             ? onLabel
             : offLabel
           : setting.currentLabel
-      return `${setting.title} ${value}`
+      // One whose value isn't known yet has nothing to say.
+      return value ? [`${setting.title} ${value}`] : []
     }),
     ...(agentPicker?.error ? [agentPicker.error] : []),
   ].join(", ")}`
@@ -341,6 +379,7 @@ export function SessionSettingsPicker({
       settings={settings}
       loadingLabel={loadingLabel}
       agentPicker={agentPicker}
+      own={own}
       parts={parts}
       textRef={textRef}
       label={label}
@@ -364,6 +403,7 @@ function SettingsChip({
   settings,
   loadingLabel,
   agentPicker,
+  own,
   parts,
   textRef,
   label,
@@ -383,6 +423,7 @@ function SettingsChip({
   settings: SessionSetting[]
   loadingLabel: string | null
   agentPicker: ComposerAgentPicker | null
+  own?: SettingsOwnButton
   parts: SessionSetting[]
   textRef?: RefObject<HTMLElement | null>
   label: string
@@ -400,6 +441,9 @@ function SettingsChip({
 }) {
   const t = useTranslations("Folder.chat.messageInput")
   const tSelector = useTranslations("Folder.chat.agentSelector")
+  const tMenu = useTranslations("SourceMenu")
+  const tNotices = useTranslations("Folder.chat.composerNotices")
+  const phone = useMobileUi()
   const slotRef = useRef<HTMLDivElement | null>(null)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
   const summaryRef = useRef<HTMLSpanElement | null>(null)
@@ -428,10 +472,21 @@ function SettingsChip({
   const expanded =
     expandedKey !== null &&
     settings.some(
-      (setting) => setting.key === expandedKey && setting.kind !== "switch"
+      (setting) =>
+        setting.key === expandedKey &&
+        setting.kind !== "switch" &&
+        !setting.lock
     )
       ? expandedKey
       : null
+  // Locked while its options were out: they close, and stay closed once it
+  // can be changed again.
+  if (
+    expandedKey !== null &&
+    settings.some((setting) => setting.key === expandedKey && setting.lock)
+  ) {
+    setExpandedKey(null)
+  }
   const expandedSetting =
     expanded === null
       ? null
@@ -455,113 +510,346 @@ function SettingsChip({
   // The panel's height when an agent was last picked, kept as its least until
   // it closes. Standing on the chip, it would otherwise shrink and grow from
   // the top as the agents' settings load, moving the agents from under the
-  // pointer that is going through them.
+  // pointer that is going through them. The model list gives way for the same
+  // reason, to an agent with a few more settings than the last.
   const [heldHeight, setHeldHeight] = useState<number | null>(null)
-  const handleOpenChange = (next: boolean) => {
-    setOpen(next)
-    if (next) {
-      onOpen?.()
-    } else {
-      setExpandedKey(null)
-      setHeldHeight(null)
-    }
+  const [wasOpen, setWasOpen] = useState(open)
+  if (open !== wasOpen) {
+    setWasOpen(open)
+    // A sheet goes down as it is, and comes up at its first level.
+    if (open || !phone) setExpandedKey(null)
+    setHeldHeight(null)
   }
+  const next = agentPicker?.next
+  const handleOpenChange = (to: boolean) => {
+    setOpen(to)
+    if (to) onOpen?.()
+    next?.onOpenChange(to)
+    own?.onOpenChange(to)
+  }
+  // One that can't be used as it is takes the panel, not the chip.
+  const shown = next?.shown ?? null
+  const panelAgent = shown?.agent ?? agentType
+  const lockedHint = useLockedHint(agentPicker ?? { locked: false })
   // An error takes the place of the loading: nothing more is on its way.
   const error = agentPicker?.error ?? null
   const noneEnabled = agentPicker?.noneEnabled ?? false
   // Nothing to pick from and nothing to set: the way to enable one instead.
   const empty = noneEnabled && error !== null
   const noAgent = empty && !agentType
-  const loading = settings.length === 0 && !error ? loadingLabel : null
+  // Signed out, an agent lists no models: the sign-in stands in their place,
+  // rather than a list that will not come.
+  const signIn = agentPicker?.signInForModels
+  const signInInstead = settings.length === 0 && !empty && signIn !== undefined
+  // Nor do they before it is told whether it may open the folder: that
+  // question is asked in their place, as this covers the card that asks it.
+  const trust =
+    settings.length === 0 && !error && !signInInstead
+      ? (agentPicker?.trust ?? null)
+      : null
+  const awaited = !error && !signInInstead && !trust ? loadingLabel : null
+  const loading = settings.length === 0 ? awaited : null
+  const openSignIn = () => {
+    handleOpenChange(false)
+    signIn?.()
+  }
 
-  const chip = (
-    <Popover open={open} onOpenChange={handleOpenChange}>
-      <PopoverTrigger asChild>
-        <Button
-          ref={triggerRef}
-          variant="ghost"
-          // `sm` (32px tall): level with the "+" and the send button on the
-          // composer's bottom bar. `text-xs` keeps the summary at the size
-          // it had as an `xs` chip.
-          size="sm"
-          aria-label={label}
-          title={error ?? t("agentSettings")}
-          // Like the "+": no fill at rest, a pill on hover and while the
-          // popover is open (`COMPOSER_HOVER_PILL`).
-          // The agent's mark is an SVG without a `size-*` class inside its
-          // 16px AgentIcon box; hold such SVGs at the box's size so the mark
-          // stays on the line the values are centered on.
-          className={cn(
-            "max-w-full min-w-0 shrink gap-1.5 px-2.5 text-xs [&_svg:not([class*='size-'])]:size-4",
-            COMPOSER_HOVER_PILL
-          )}
-        >
-          <span className="relative flex shrink-0">
-            {noAgent ? (
-              <Bot className="size-4 text-muted-foreground" />
-            ) : (
-              <TriggerIcon agentType={agentType} />
+  const button = own?.trigger ?? (
+    <Button
+      ref={triggerRef}
+      variant="ghost"
+      // `sm` (32px tall): level with the "+" and the send button on the
+      // composer's bottom bar. `text-xs` keeps the summary at the size
+      // it had as an `xs` chip.
+      size="sm"
+      aria-label={label}
+      title={error ?? t("agentSettings")}
+      // Like the "+": no fill at rest, a pill on hover and while the
+      // popover is open (`COMPOSER_HOVER_PILL`).
+      // The agent's mark is an SVG without a `size-*` class inside its
+      // 16px AgentIcon box; hold such SVGs at the box's size so the mark
+      // stays on the line the values are centered on.
+      className={cn(
+        "max-w-full min-w-0 shrink gap-1.5 px-2.5 text-xs [&_svg:not([class*='size-'])]:size-4",
+        COMPOSER_HOVER_PILL
+      )}
+    >
+      <span className="relative flex shrink-0">
+        {noAgent ? (
+          <Bot className="size-4 text-muted-foreground" />
+        ) : (
+          <TriggerIcon agentType={agentType} />
+        )}
+        {error && !noAgent ? (
+          <span
+            aria-hidden
+            data-slot="settings-error-mark"
+            className="absolute -end-0.5 -top-0.5 size-1.5 rounded-full bg-destructive ring-1 ring-background"
+          />
+        ) : null}
+      </span>
+      {/* `overflow-hidden`: when even the shortest form of every value
+          does not fit, the last ones are cut at the chevron rather than
+          drawn underneath it. */}
+      <span
+        ref={summaryRef}
+        hidden={iconOnly}
+        data-slot="settings-summary"
+        className="flex min-w-0 items-center overflow-hidden"
+      >
+        {/* No value to read: the agent's name, fainter while they load. */}
+        {parts.length > 0 ? null : agentType ? (
+          <span
+            className={cn(
+              "min-w-0 truncate",
+              awaited && "text-muted-foreground"
             )}
-            {error && !noAgent ? (
+          >
+            {getAgentLabel(agentType)}
+          </span>
+        ) : noAgent ? (
+          <span className="min-w-0 truncate text-muted-foreground">
+            {tSelector("noAgent")}
+          </span>
+        ) : null}
+        {shownParts.map((setting, index) => (
+          <Fragment key={setting.key}>
+            {index > 0 ? (
               <span
                 aria-hidden
-                data-slot="settings-error-mark"
-                className="absolute -end-0.5 -top-0.5 size-1.5 rounded-full bg-destructive ring-1 ring-background"
-              />
+                className="shrink-0 px-1 text-muted-foreground/50"
+              >
+                /
+              </span>
             ) : null}
-          </span>
-          {/* `overflow-hidden`: when even the shortest form of every value
-              does not fit, the last ones are cut at the chevron rather than
-              drawn underneath it. */}
-          <span
-            ref={summaryRef}
-            hidden={iconOnly}
-            data-slot="settings-summary"
-            className="flex min-w-0 items-center overflow-hidden"
+            <span
+              className={cn(
+                fitting
+                  ? fitting.truncated === setting.key
+                    ? "min-w-0 shrink truncate"
+                    : "shrink-0"
+                  : [...(setting.summary ?? "")].length <= 8
+                    ? "shrink-0"
+                    : "min-w-12 shrink truncate",
+                showsModel && !isModelList(setting) && "opacity-75"
+              )}
+            >
+              {setting.summary}
+            </span>
+          </Fragment>
+        ))}
+      </span>
+      <ChevronDown className="size-3.5 shrink-0" />
+    </Button>
+  )
+  const leastHeight =
+    heldHeight && !noneEnabled
+      ? {
+          minHeight: `min(${heldHeight}px, var(--radix-popover-content-available-height))`,
+        }
+      : undefined
+  const pending = shown ? null : next?.pending
+  // Said once for them all, and only once there is one.
+  const waiting = !shown && settings.some((setting) => setting.waiting)
+  const heading =
+    // The phone's sheet has it as its own title.
+    own && !phone ? (
+      <p className="truncate px-2 pt-1 pb-1.5 text-sm font-medium">
+        {own.title}
+      </p>
+    ) : agentPicker && panelAgent && !empty ? (
+      <>
+        <div className="flex items-center gap-2 px-2 pt-1 pb-1.5 text-sm font-medium">
+          <div
+            className={cn(
+              "truncate",
+              waiting ? "max-w-1/2 shrink-0" : "min-w-0 flex-1"
+            )}
           >
-            {/* No value to read: the agent's name, or the values' own
-                placeholder while they load. */}
-            {parts.length > 0 ? null : loading ? (
-              <SummarySkeleton />
-            ) : agentType ? (
-              <span className="min-w-0 truncate">
-                {getAgentLabel(agentType)}
+            {getAgentLabel(panelAgent)}
+          </div>
+          {/* Beside the name, so that nothing below moves for it. */}
+          {waiting ? (
+            <span
+              role="status"
+              data-slot="settings-waiting"
+              title={tNotices("changesAfterTurn")}
+              className="min-w-0 flex-1 truncate text-end text-xs font-normal text-muted-foreground"
+            >
+              {tNotices("changesAfterTurn")}
+            </span>
+          ) : null}
+          {shown?.onSwitch ? (
+            <Button
+              type="button"
+              size={phone ? "sm" : "xs"}
+              className="-my-1 max-w-3/4"
+              onClick={shown.onSwitch}
+            >
+              <span className="truncate">
+                {tMenu("switchTo", { agent: getAgentLabel(panelAgent) })}
               </span>
-            ) : noAgent ? (
-              <span className="min-w-0 truncate text-muted-foreground">
-                {tSelector("noAgent")}
-              </span>
+            </Button>
+          ) : null}
+        </div>
+        {pending ? (
+          <NextAgentNotice
+            agentType={panelAgent}
+            settings={settings}
+            carried={pending.carried}
+            mode={pending.mode}
+            unread={pending.unread}
+            turnRuns={agentPicker.turnRuns ?? false}
+          />
+        ) : null}
+      </>
+    ) : null
+  const panel = shown ? (
+    shown.missing
+  ) : (
+    <>
+      {agentPicker && empty ? (
+        <NoAgents
+          message={error}
+          onOpenAgentsSettings={agentPicker.onOpenAgentsSettings}
+          onLeave={() => handleOpenChange(false)}
+        />
+      ) : agentPicker && error ? (
+        <AgentError
+          message={error}
+          onOpenAgentsSettings={agentPicker.onOpenAgentsSettings}
+          onDiagnose={agentPicker.onDiagnose}
+          onLeave={() => handleOpenChange(false)}
+        />
+      ) : null}
+      {trust ? (
+        <TrustCard
+          key={trust.request.request_id}
+          embedded
+          request={trust.request}
+          onRespond={(answer) => trust.onRespond(trust.request, answer)}
+          agentType={agentType}
+        />
+      ) : null}
+      {loading ? <SettingsLoading label={loading} /> : null}
+      {signInInstead ? (
+        <SignInForModels onSignIn={openSignIn} />
+      ) : settings.length === 0 &&
+        !loading &&
+        !error &&
+        !trust &&
+        !own?.notice ? (
+        <p className="px-2 py-1 text-xs text-muted-foreground">
+          {t("noAgentSettings")}
+        </p>
+      ) : null}
+      {(empty ? [] : settings).map((setting, index) => {
+        const previous = settings[index - 1]
+        // A rule around the model list (it scrolls on its own) and above the
+        // switches, which read as a group of their own.
+        const separated =
+          previous !== undefined &&
+          (isModelList(setting) ||
+            isModelList(previous) ||
+            (setting.kind === "switch" && previous.kind !== "switch"))
+        return (
+          <Fragment key={setting.key}>
+            {separated ? (
+              <div aria-hidden className="mx-2 my-1 h-px shrink-0 bg-border" />
             ) : null}
-            {shownParts.map((setting, index) => (
-              <Fragment key={setting.key}>
-                {index > 0 ? (
-                  <span
-                    aria-hidden
-                    className="shrink-0 px-1 text-muted-foreground/50"
-                  >
-                    /
-                  </span>
-                ) : null}
-                <span
-                  className={cn(
-                    fitting
-                      ? fitting.truncated === setting.key
-                        ? "min-w-0 shrink truncate"
-                        : "shrink-0"
-                      : [...(setting.summary ?? "")].length <= 8
-                        ? "shrink-0"
-                        : "min-w-12 shrink truncate",
-                    showsModel && !isModelList(setting) && "opacity-75"
-                  )}
-                >
-                  {setting.summary}
-                </span>
-              </Fragment>
-            ))}
-          </span>
-          <ChevronDown className="size-3.5 shrink-0" />
-        </Button>
-      </PopoverTrigger>
+            {signIn && isModelList(setting) && !hasModels(setting) ? (
+              <SignInForModels onSignIn={openSignIn} />
+            ) : setting.lock ? (
+              <LockedSetting setting={setting} lock={setting.lock} />
+            ) : setting.kind === "switch" ? (
+              <SwitchSetting setting={setting} onChange={onChange} />
+            ) : setting.isModel ? (
+              <ModelSetting
+                setting={setting}
+                fills={leastHeight !== undefined}
+                onChange={onChange}
+              />
+            ) : (
+              <ChoiceSetting
+                setting={setting}
+                expanded={expanded === setting.key}
+                onToggle={toggleExpanded}
+              />
+            )}
+          </Fragment>
+        )
+      })}
+      {own?.notice}
+    </>
+  )
+  const pick = (value: string) => {
+    if (expandedSetting && value !== expandedSetting.currentValue) {
+      onChange(expandedSetting.target, value)
+    }
+    collapse()
+  }
+
+  const rail =
+    agentPicker && !noneEnabled ? (
+      <SettingsAgentRail
+        agentType={panelAgent}
+        picker={agentPicker}
+        onSelect={(picked) => {
+          setExpandedKey(null)
+          setHeldHeight(contentRef.current?.offsetHeight ?? null)
+          agentPicker.onSelect(picked)
+        }}
+      />
+    ) : null
+
+  const chip = phone ? (
+    <PhoneSheet
+      open={open}
+      onOpenChange={handleOpenChange}
+      title={own?.title ?? t("agentSettings")}
+      titleHidden={!own}
+      // Why the others can't be picked, which only a tooltip says elsewhere.
+      hint={lockedHint}
+      trigger={button}
+      column
+      page={
+        expandedSetting && !empty
+          ? {
+              title: expandedSetting.title,
+              hint: expandedSetting.description,
+              onBack: collapse,
+              tall: expandedSetting.searchable,
+              children: (
+                <SheetOptions
+                  key={expandedSetting.key}
+                  setting={expandedSetting}
+                  onPick={pick}
+                />
+              ),
+            }
+          : null
+      }
+    >
+      <div className="flex min-h-0 flex-1">
+        {rail}
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          {/* Tall enough beside the agents to reach them in. */}
+          <PhoneSheetScroll least={rail ? "20rem" : undefined}>
+            <div
+              // Per agent: a search typed for one is not the next one's.
+              key={panelAgent}
+              className="flex flex-col gap-0.5 pt-1.5"
+            >
+              {heading}
+              {panel}
+            </div>
+          </PhoneSheetScroll>
+        </div>
+      </div>
+    </PhoneSheet>
+  ) : (
+    <Popover open={open} onOpenChange={handleOpenChange}>
+      <PopoverTrigger asChild>{button}</PopoverTrigger>
       <PopoverContent
         ref={contentRef}
         side="top"
@@ -569,7 +857,7 @@ function SettingsChip({
         // width follows the values: aligned there, so does the panel.
         align={fit ? "end" : "start"}
         collisionPadding={8}
-        aria-label={t("agentSettings")}
+        aria-label={own?.title ?? t("agentSettings")}
         tabIndex={-1}
         // Focus the panel itself rather than its first control: when that is
         // a search box, focusing it raises the on-screen keyboard on a touch
@@ -603,13 +891,7 @@ function SettingsChip({
             !noneEnabled &&
             "min-h-[min(20rem,var(--radix-popover-content-available-height))]"
         )}
-        style={
-          heldHeight && !noneEnabled
-            ? {
-                minHeight: `min(${heldHeight}px, var(--radix-popover-content-available-height))`,
-              }
-            : undefined
-        }
+        style={leastHeight}
       >
         {/* A press on anything but a setting's row closes the options out
             beside it. */}
@@ -626,17 +908,7 @@ function SettingsChip({
             setExpandedKey(null)
           }}
         >
-          {agentPicker && !noneEnabled ? (
-            <SettingsAgentRail
-              agentType={agentType}
-              locked={agentPicker.locked}
-              onSelect={(next) => {
-                setExpandedKey(null)
-                setHeldHeight(contentRef.current?.offsetHeight ?? null)
-                agentPicker.onSelect(next)
-              }}
-            />
-          ) : null}
+          {rail}
           {/* The app's own scrollbar, here and in every list below, like the
               side panel's: a real element inside the content, so grabbing it
               is not a press outside the popover (see
@@ -646,66 +918,13 @@ function SettingsChip({
             <ScrollArea className="min-h-0 flex-1">
               <div
                 // Per agent: a search typed for one is not the next one's.
-                key={agentType}
+                key={panelAgent}
                 ref={panelRef}
                 className="flex flex-col gap-0.5 p-1.5"
+                style={leastHeight}
               >
-                {agentPicker && agentType && !empty ? (
-                  <div className="truncate px-2 pt-1 pb-1.5 text-sm font-medium">
-                    {getAgentLabel(agentType)}
-                  </div>
-                ) : null}
-                {agentPicker && empty ? (
-                  <NoAgents
-                    message={error}
-                    onOpenAgentsSettings={agentPicker.onOpenAgentsSettings}
-                    onLeave={() => handleOpenChange(false)}
-                  />
-                ) : agentPicker && error ? (
-                  <AgentError
-                    message={error}
-                    onOpenAgentsSettings={agentPicker.onOpenAgentsSettings}
-                    onDiagnose={agentPicker.onDiagnose}
-                    onLeave={() => handleOpenChange(false)}
-                  />
-                ) : null}
-                {loading ? <SettingsLoading label={loading} /> : null}
-                {settings.length === 0 && !loading && !error ? (
-                  <p className="px-2 py-1 text-xs text-muted-foreground">
-                    {t("noAgentSettings")}
-                  </p>
-                ) : null}
-                {(empty ? [] : settings).map((setting, index) => {
-                  const previous = settings[index - 1]
-                  // A rule around the model list (it scrolls on its own) and
-                  // above the switches, which read as a group of their own.
-                  const separated =
-                    previous !== undefined &&
-                    (isModelList(setting) ||
-                      isModelList(previous) ||
-                      (setting.kind === "switch" && previous.kind !== "switch"))
-                  return (
-                    <Fragment key={setting.key}>
-                      {separated ? (
-                        <div
-                          aria-hidden
-                          className="mx-2 my-1 h-px shrink-0 bg-border"
-                        />
-                      ) : null}
-                      {setting.kind === "switch" ? (
-                        <SwitchSetting setting={setting} onChange={onChange} />
-                      ) : setting.isModel ? (
-                        <ModelSetting setting={setting} onChange={onChange} />
-                      ) : (
-                        <ChoiceSetting
-                          setting={setting}
-                          expanded={expanded === setting.key}
-                          onToggle={toggleExpanded}
-                        />
-                      )}
-                    </Fragment>
-                  )
-                })}
+                {heading}
+                {panel}
               </div>
             </ScrollArea>
           </div>
@@ -717,12 +936,7 @@ function SettingsChip({
             setting={expandedSetting}
             panelRef={panelRef}
             focusSearch={expandedByKeyboard}
-            onPick={(value) => {
-              if (value !== expandedSetting.currentValue) {
-                onChange(expandedSetting.target, value)
-              }
-              collapse()
-            }}
+            onPick={pick}
           />
         ) : null}
       </PopoverContent>
@@ -807,41 +1021,27 @@ function SettingsPlaceholder({
       className="flex h-8 max-w-full shrink-0 items-center gap-1.5 overflow-hidden px-2.5 text-muted-foreground"
     >
       <TriggerIcon agentType={agentType} />
-      {/* Neutral ink, not the Skeleton's own `bg-muted` (it all but vanishes
-          on the box's surface in light mode) and not the theme color: the
-          bars pulse, and an animated layer can mis-draw an out-of-gamut
-          primary (orange's came out cyan in Chrome's software compositor). */}
-      {iconOnly ? null : <SummarySkeleton />}
+      {iconOnly ? null : (
+        <span className="min-w-0 truncate text-xs font-medium">
+          {agentType ? getAgentLabel(agentType) : label}
+        </span>
+      )}
     </div>
   )
 }
 
-function SummarySkeleton() {
-  return (
-    <span className="flex shrink-0 items-center gap-1.5">
-      <Skeleton className="h-3 w-16 rounded-sm bg-foreground/10" />
-      <Skeleton className="h-3 w-10 rounded-sm bg-foreground/10" />
-    </span>
-  )
-}
-
-/** The picked agent's settings on their way: rows in their place. */
+/** The picked agent's settings on their way. It takes its room at once, and
+ *  is drawn only when the wait lasts long enough to be one: a moment's would
+ *  just flash. */
 function SettingsLoading({ label }: { label: string }) {
   return (
-    <div
+    <p
       role="status"
-      aria-live="polite"
       aria-label={label}
-      title={label}
-      className="flex flex-col gap-3 px-2 py-1.5"
+      className="animate-in px-2 py-1 text-xs text-muted-foreground delay-150 fade-in-0 fill-mode-backwards motion-reduce:animate-none"
     >
-      {["w-1/2", "w-3/4", "w-2/3", "w-1/2"].map((width, index) => (
-        <Skeleton
-          key={index}
-          className={cn("h-3.5 rounded-sm bg-foreground/10", width)}
-        />
-      ))}
-    </div>
+      {label}
+    </p>
   )
 }
 
@@ -944,6 +1144,91 @@ function isModelList(setting: SessionSetting): boolean {
   return setting.kind !== "switch" && setting.isModel
 }
 
+/** Whether a model setting has models to pick from now. */
+function hasModels(setting: SessionSetting): boolean {
+  return (
+    setting.lock !== "sign_in" &&
+    setting.kind !== "switch" &&
+    setting.groups.some((group) => group.options.length > 0)
+  )
+}
+
+/** In place of the models of an agent that is signed out. */
+function SignInForModels({ onSignIn }: { onSignIn: () => void }) {
+  const t = useTranslations("Folder.chat.composerNotices")
+  const tReadiness = useTranslations("AgentReadiness")
+  const phone = useMobileUi()
+  return (
+    <div
+      data-slot="settings-sign-in"
+      className={cn(
+        "flex flex-wrap items-center gap-2 px-2 py-1.5 text-xs",
+        phone && TOUCH_ROW
+      )}
+    >
+      <p className="min-w-0 flex-1 basis-32 text-muted-foreground">
+        {t("signInForModels")}
+      </p>
+      <Button type="button" size={phone ? "sm" : "xs"} onClick={onSignIn}>
+        {tReadiness("fix.signIn")}
+      </Button>
+    </div>
+  )
+}
+
+/** The rows of the phone's sheet: the same ones, a finger tall. */
+const TOUCH_ROW = "min-h-11"
+
+const LOCK_TEXT = {
+  models_loading: "lock.modelsLoading",
+  sign_in: "signInForModels",
+  session_start: "lock.sessionStart",
+  other: "lock.other",
+} as const satisfies Record<OptionLock, string>
+
+/** A setting that can't be changed now: its value, and why. The reason is
+ *  also written out, as a touch screen shows no tooltip (and a Radix one in
+ *  here would lose the selection on WebKit, see `SessionSettingsPicker`). */
+function LockedSetting({
+  setting,
+  lock,
+}: {
+  setting: SessionSetting
+  lock: OptionLock
+}) {
+  const t = useTranslations("Folder.chat.messageInput")
+  const tNotices = useTranslations("Folder.chat.composerNotices")
+  const phone = useMobileUi()
+  const reason = tNotices(LOCK_TEXT[lock])
+  const value =
+    setting.kind === "switch"
+      ? setting.checked
+        ? t("toggleOn")
+        : t("toggleOff")
+      : setting.currentLabel
+  return (
+    <div
+      role="group"
+      aria-disabled
+      aria-label={`${setting.title}, ${value}, ${reason}`}
+      title={reason}
+      data-slot="settings-locked"
+      className={cn(
+        "flex shrink-0 cursor-not-allowed flex-col justify-center px-2 py-1.5 text-sm opacity-60",
+        phone && TOUCH_ROW
+      )}
+    >
+      <span className="flex min-w-0 items-center gap-3">
+        <span className="max-w-1/2 shrink-0 truncate">{setting.title}</span>
+        <span className="min-w-0 flex-1 truncate text-end text-muted-foreground">
+          {value}
+        </span>
+      </span>
+      <span className="text-xs text-muted-foreground">{reason}</span>
+    </div>
+  )
+}
+
 function SettingHeader({
   id,
   title,
@@ -962,21 +1247,33 @@ function SettingHeader({
   )
 }
 
+/** A list of so few models is no taller than one that grows is at least
+ *  (`LIST_GROWS`), and keeps its own height. */
+const FEW_MODELS = 4
+
 /** The model picker: its list always open under its title, searchable past a
  *  threshold — the one setting changed most, a click away. */
 function ModelSetting({
   setting,
+  fills,
   onChange,
 }: {
   setting: SessionChoiceSetting
+  /** The panel has a least height of its own, which the list makes up for. */
+  fills: boolean
   onChange: OnChange
 }) {
   const headerId = useId()
   const commit = (value: string) => {
     if (value !== setting.currentValue) onChange(setting.target, value)
   }
+  const models = setting.groups.reduce(
+    (count, group) => count + group.options.length,
+    0
+  )
+  const grows = fills && models > FEW_MODELS
   return (
-    <div className="flex min-h-0 shrink-0 flex-col">
+    <div className={cn("flex min-h-0 shrink-0 flex-col", grows && "grow")}>
       <SettingHeader
         id={headerId}
         title={setting.title}
@@ -988,6 +1285,7 @@ function ModelSetting({
         focusOnMount={false}
         focusSearch={false}
         onPick={commit}
+        grows={grows}
       />
     </div>
   )
@@ -995,8 +1293,9 @@ function ModelSetting({
 
 /**
  * Any other pick-one setting: a row reading its title on the left and its
- * current value with a chevron on the right, whose options come out beside
- * the panel (`OptionsFlyout`).
+ * current value with a chevron on the right, whose options come out beside the
+ * panel (`OptionsFlyout`), or on the phone as the sheet's second level
+ * (`SheetOptions`).
  */
 function ChoiceSetting({
   setting,
@@ -1007,11 +1306,14 @@ function ChoiceSetting({
   expanded: boolean
   onToggle: (key: string, byKeyboard: boolean) => void
 }) {
+  const phone = useMobileUi()
   return (
     <button
       type="button"
       data-setting-row={setting.key}
-      aria-label={`${setting.title}, ${setting.currentLabel}`}
+      aria-label={[setting.title, setting.currentLabel]
+        .filter(Boolean)
+        .join(", ")}
       aria-expanded={expanded}
       title={setting.description ?? undefined}
       // `detail === 0`: activated from the keyboard, which goes on into a
@@ -1024,7 +1326,10 @@ function ChoiceSetting({
         event.preventDefault()
         onToggle(setting.key, true)
       }}
-      className="flex h-8 w-full shrink-0 items-center gap-3 rounded-lg px-2 text-start text-sm transition-colors outline-none hover:bg-muted focus-visible:bg-muted aria-expanded:bg-muted dark:hover:bg-muted/50 dark:focus-visible:bg-muted/50 dark:aria-expanded:bg-muted/50"
+      className={cn(
+        phone && TOUCH_ROW,
+        "flex h-8 w-full shrink-0 items-center gap-3 rounded-lg px-2 text-start text-sm transition-colors outline-none hover:bg-muted focus-visible:bg-muted aria-expanded:bg-muted dark:hover:bg-muted/50 dark:focus-visible:bg-muted/50 dark:aria-expanded:bg-muted/50"
+      )}
     >
       <span className="max-w-1/2 shrink-0 truncate">{setting.title}</span>
       <span className="flex min-w-0 flex-1 items-center justify-end gap-1 text-muted-foreground">
@@ -1147,6 +1452,7 @@ function OptionsFlyout({
     <div
       ref={flyoutRef}
       data-slot="settings-options"
+      data-decor-part="menu"
       style={place ?? undefined}
       // Measured before it is seen: drawn once placed.
       className={cn(
@@ -1171,6 +1477,67 @@ function OptionsFlyout({
   )
 }
 
+/** A setting's options as a sheet's second level, which names it. */
+function SheetOptions({
+  setting,
+  onPick,
+}: {
+  setting: SessionChoiceSetting
+  onPick: (value: string) => void
+}) {
+  const t = useTranslations("Folder.chat.messageInput")
+  return setting.searchable ? (
+    <SearchableOptions setting={setting} onPick={onPick} fill />
+  ) : (
+    <PlainList
+      setting={setting}
+      label={setting.title}
+      recommendedLabel={t("recommendedBadge")}
+      onPick={onPick}
+    />
+  )
+}
+
+function SearchableOptions({
+  setting,
+  onPick,
+  autoFocus = false,
+  fill = false,
+  grows = false,
+}: {
+  setting: SessionChoiceSetting
+  onPick: (value: string) => void
+  autoFocus?: boolean
+  fill?: boolean
+  grows?: boolean
+}) {
+  const t = useTranslations("Folder.chat.messageInput")
+  const phone = useMobileUi()
+  return (
+    <ModelOptionList
+      groups={setting.groups}
+      currentValue={setting.currentValue}
+      recommendedValue={setting.recommendedValue}
+      recommendedLabel={t("recommendedBadge")}
+      asides={setting.effortRanges}
+      asideTitle={(range) => t("effortRange", { range })}
+      onSelect={onPick}
+      searchPlaceholder={
+        setting.isModel ? t("searchModel") : t("searchOptions")
+      }
+      searchAriaLabel={
+        setting.isModel ? t("searchModelAria") : t("searchOptionsAria")
+      }
+      listAriaLabel={setting.title}
+      emptyLabel={setting.isModel ? t("noModels") : t("noOptions")}
+      autoFocus={autoFocus}
+      maxHeightRem={phone ? 17 : 13}
+      fill={fill}
+      grows={grows}
+    />
+  )
+}
+
 /** A setting's options: the searchable list past a threshold, plain buttons
  *  otherwise. */
 function ChoiceOptions({
@@ -1179,7 +1546,8 @@ function ChoiceOptions({
   focusOnMount,
   focusSearch,
   onPick,
-  scrollClassName = "max-h-52 shrink-0",
+  scrollClassName,
+  grows = false,
 }: {
   setting: SessionChoiceSetting
   labelId: string
@@ -1190,8 +1558,11 @@ function ChoiceOptions({
   onPick: (value: string) => void
   /** The plain list's scroll box: capped on its own by default. */
   scrollClassName?: string
+  /** The list takes the room there is (see `ModelOptionList`). */
+  grows?: boolean
 }) {
   const t = useTranslations("Folder.chat.messageInput")
+  const phone = useMobileUi()
   const rootRef = useRef<HTMLDivElement | null>(null)
   useLayoutEffect(() => {
     const root = rootRef.current
@@ -1203,31 +1574,25 @@ function ChoiceOptions({
     // Mounted on arrival, and these are fixed until the options close.
   }, [focusOnMount, focusSearch, setting.searchable])
   return (
-    <div ref={rootRef} className="flex min-h-0 flex-col">
+    <div ref={rootRef} className={cn("flex min-h-0 flex-col", grows && "grow")}>
       {setting.searchable ? (
-        <ModelOptionList
-          groups={setting.groups}
-          currentValue={setting.currentValue}
-          recommendedValue={setting.recommendedValue}
-          recommendedLabel={t("recommendedBadge")}
-          asides={setting.effortRanges}
-          asideTitle={(range) => t("effortRange", { range })}
-          onSelect={onPick}
-          searchPlaceholder={
-            setting.isModel ? t("searchModel") : t("searchOptions")
-          }
-          searchAriaLabel={
-            setting.isModel ? t("searchModelAria") : t("searchOptionsAria")
-          }
-          listAriaLabel={setting.title}
-          emptyLabel={setting.isModel ? t("noModels") : t("noOptions")}
+        <SearchableOptions
+          setting={setting}
+          onPick={onPick}
           autoFocus={focusOnMount && focusSearch}
-          maxHeightRem={13}
+          grows={grows}
         />
       ) : (
         // Capped and scrolling on its own, so a long list never pushes the
         // settings below it out of the panel.
-        <ScrollArea className={scrollClassName}>
+        <ScrollArea
+          className={
+            scrollClassName ??
+            (grows
+              ? LIST_GROWS
+              : cn("shrink-0", phone ? "max-h-68" : "max-h-52"))
+          }
+        >
           <PlainList
             setting={setting}
             labelId={labelId}
@@ -1242,16 +1607,20 @@ function ChoiceOptions({
 
 function PlainList({
   setting,
+  label,
   labelId,
   recommendedLabel,
   onPick,
 }: {
   setting: SessionChoiceSetting
-  labelId: string
+  /** Its accessible name, where nothing on screen has `labelId`. */
+  label?: string
+  labelId?: string
   recommendedLabel: string
   onPick: (value: string) => void
 }) {
   const t = useTranslations("Folder.chat.messageInput")
+  const phone = useMobileUi()
   const rows = flattenModelGroups(setting.groups)
   const options = rows.flatMap((row) => (row.kind === "option" ? [row] : []))
   const roving = useRovingFocus(
@@ -1262,6 +1631,7 @@ function PlainList({
   return (
     <div
       role="group"
+      aria-label={label}
       aria-labelledby={labelId}
       {...roving.groupProps}
       className="flex flex-col gap-0.5"
@@ -1289,6 +1659,7 @@ function PlainList({
             key={row.key}
             type="button"
             aria-current={selected ? "true" : undefined}
+            data-decor-part="menuItem"
             title={
               option.description
                 ? `${option.name} — ${option.description}`
@@ -1297,7 +1668,8 @@ function PlainList({
             {...roving.itemProps(row.key)}
             onClick={() => onPick(option.value)}
             className={cn(
-              "flex w-full shrink-0 items-start gap-2 rounded-md px-2 py-1 text-start text-sm transition-colors outline-none hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground",
+              "flex w-full shrink-0 items-start gap-2 rounded-md px-2 text-start text-sm transition-colors outline-none hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground",
+              phone ? "py-3" : "py-1",
               selected && "bg-accent/60"
             )}
           >
@@ -1316,7 +1688,13 @@ function PlainList({
                 ) : null}
               </span>
               {effortRange || option.description ? (
-                <span className="block truncate text-xs text-muted-foreground">
+                <span
+                  className={cn(
+                    "block text-xs text-muted-foreground",
+                    // Nothing hovers on a phone: in full.
+                    phone ? "wrap-anywhere" : "truncate"
+                  )}
+                >
                   {effortRange ? (
                     <span title={t("effortRange", { range: effortRange })}>
                       {effortRange}
@@ -1346,6 +1724,7 @@ function SwitchSetting({
   setting: SessionSwitchSetting
   onChange: OnChange
 }) {
+  const phone = useMobileUi()
   const id = useId()
   const titleId = `${id}-title`
   const descriptionId = `${id}-description`
@@ -1353,7 +1732,10 @@ function SwitchSetting({
     // The whole row is the switch's label, so it toggles from anywhere on it.
     <label
       htmlFor={id}
-      className="flex shrink-0 cursor-pointer items-center gap-3 rounded-lg px-2 py-1.5 transition-colors hover:bg-muted dark:hover:bg-muted/50"
+      className={cn(
+        "flex shrink-0 cursor-pointer items-center gap-3 rounded-lg px-2 py-1.5 transition-colors hover:bg-muted dark:hover:bg-muted/50",
+        phone && TOUCH_ROW
+      )}
     >
       <span className="min-w-0 flex-1">
         <span id={titleId} className="block text-sm">

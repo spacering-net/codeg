@@ -1,9 +1,8 @@
 //! What the ACP layer asks of the personal agent running in this process:
 //! the answers to its tools, and the owner's acts it must hear of (a prompt
-//! sent on a connection, a cancel, the input an ask is for). The personal
-//! agent sits above the ACP layer, so it implements [`PersonalAgentBridge`]
-//! and installs it at startup (`personal_agent::bridge::install_hooks`); split
-//! out for the crate layering.
+//! sent on a connection, a cancel). The personal agent sits above the ACP
+//! layer, so it implements [`PersonalAgentBridge`] and installs it at startup
+//! (`personal_agent::bridge::install_hooks`); split out for the crate layering.
 //!
 //! With no bridge installed every call answers as it does in a process that
 //! runs no assistants (where `personal_agent::host::host()` is `None`): a
@@ -73,10 +72,6 @@ pub trait PersonalAgentBridge: Send + Sync {
     /// conversation (`personal_agent::note_owner_prompt`).
     fn note_owner_prompt(&self, connection_id: &str, conversation_id: Option<i32>);
 
-    /// The brain on `connection_id` is about to ask the owner something, for
-    /// this input (`personal_agent::note_ask_for`).
-    async fn note_ask_for(&self, connection_id: &str, for_input: Option<String>);
-
     /// The owner canceled the turn on `connection_id` from its session; `true`
     /// when that stopped a dispatch (`personal_agent::stop::note_owner_cancel`).
     async fn note_owner_cancel(&self, connection_id: &str) -> Result<bool, String>;
@@ -104,13 +99,6 @@ pub async fn call_tool(parent_connection_id: &str, tool: &str, args: Value) -> T
 /// over. Called from the UI's send entry points only.
 pub fn note_owner_prompt(connection_id: &str, conversation_id: Option<i32>) {
     note_owner_prompt_on(installed(), connection_id, conversation_id);
-}
-
-/// The brain on `connection_id` is about to ask the owner something and
-/// named the input it asks for. Nothing for a connection that is no
-/// assistant's.
-pub async fn note_ask_for(connection_id: &str, for_input: Option<String>) {
-    note_ask_for_on(installed(), connection_id, for_input).await;
 }
 
 /// The owner canceled the turn on `connection_id` from its session: a
@@ -142,16 +130,6 @@ fn note_owner_prompt_on(
     }
 }
 
-async fn note_ask_for_on(
-    bridge: Option<&Arc<dyn PersonalAgentBridge>>,
-    connection_id: &str,
-    for_input: Option<String>,
-) {
-    if let Some(b) = bridge {
-        b.note_ask_for(connection_id, for_input).await;
-    }
-}
-
 async fn note_owner_cancel_on(
     bridge: Option<&Arc<dyn PersonalAgentBridge>>,
     connection_id: &str,
@@ -178,7 +156,6 @@ mod tests {
         assert_eq!(out.text, NOT_RUNNING);
         assert!(out.data.is_null());
         note_owner_prompt_on(None, "conn-1", Some(3));
-        note_ask_for_on(None, "conn-1", Some("#4".into())).await;
         assert_eq!(note_owner_cancel_on(None, "conn-1").await, Ok(false));
     }
 
@@ -199,13 +176,6 @@ mod tests {
                 .push(format!("prompt {connection_id} {conversation_id:?}"));
         }
 
-        async fn note_ask_for(&self, connection_id: &str, for_input: Option<String>) {
-            self.0
-                .lock()
-                .unwrap()
-                .push(format!("ask {connection_id} {for_input:?}"));
-        }
-
         async fn note_owner_cancel(&self, connection_id: &str) -> Result<bool, String> {
             self.0.lock().unwrap().push(format!("cancel {connection_id}"));
             Ok(true)
@@ -220,14 +190,12 @@ mod tests {
         let out = call_tool_on(Some(&bridge), "c", "bot_list", Value::Null).await;
         assert!(out.ok);
         note_owner_prompt_on(Some(&bridge), "c", None);
-        note_ask_for_on(Some(&bridge), "c", Some("#1".into())).await;
         assert_eq!(note_owner_cancel_on(Some(&bridge), "c").await, Ok(true));
         assert_eq!(
             *rec.0.lock().unwrap(),
             vec![
                 "tool c bot_list".to_string(),
                 "prompt c None".to_string(),
-                "ask c Some(\"#1\")".to_string(),
                 "cancel c".to_string(),
             ]
         );

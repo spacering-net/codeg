@@ -1,16 +1,13 @@
-//! The link a delegated child carries to its parent call (and the assistant
-//! it runs as), as the broker, the ACP layer and the database services pass
-//! it. Split out of `acp::delegation::spawner` for the crate layering (the
-//! conversation service writes it below the ACP layer); `spawner` re-exports
-//! it.
+//! What the row of a conversation an agent started says of where it came from,
+//! and the assistant it runs as.
 
-/// Identifies a delegation call across the broker, the ACP layer, and the DB.
+/// What links a child from before agents had names (`collab_session`) to the
+/// call of its parent that asked for it.
 ///
 /// `parent_conversation_id` is the **DB** id (i32) of the parent's conversation
-/// row, not the ACP-side external session id. The child's new conversation
-/// row will carry this as `parent_id` plus `parent_tool_use_id` (the MCP
-/// tool_use_id from the parent's LLM-issued ToolUse) and `delegation_call_id`
-/// (broker-internal UUID).
+/// row, not the ACP-side external session id. The child's row carries this as
+/// `parent_id` plus `parent_tool_use_id` (the MCP tool_use_id from the parent's
+/// LLM-issued ToolUse) and `delegation_call_id` (the delegation's task id).
 #[derive(Debug, Clone)]
 pub struct DelegationLink {
     pub parent_conversation_id: i32,
@@ -19,6 +16,11 @@ pub struct DelegationLink {
     /// Set when the delegation runs as an assistant: written onto the child row
     /// (`assistant_id` + `assistant_snapshot`) with the link itself.
     pub assistant: Option<AssistantLink>,
+    /// The added agent instance the child runs on, written onto the child
+    /// row (`agent_instance`) with the link itself, so a resume finds it
+    /// there. `None`, a default instance or one of another agent leave the
+    /// column NULL: the agent's default instance.
+    pub agent_instance: Option<codeg_protocol::agent::AgentInstanceId>,
 }
 
 /// The assistant a delegated child runs as, and what the child row keeps of it.

@@ -134,6 +134,33 @@ self.addEventListener("fetch", (event) => {
   }
 })
 
+// A notification the page posted through this worker, where the browser has
+// no other way (src/lib/notification.ts). Unlike one the page constructs
+// itself, clicking it does nothing unless the worker does it.
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close()
+  event.waitUntil(openApp(event.notification.data))
+})
+
+// `data` is null, or what the page wants done with the click
+// (NotificationClickData): `message` for the window that is focused, `url`
+// for a new one.
+async function openApp(data) {
+  const windows = await self.clients.matchAll({
+    type: "window",
+    includeUncontrolled: true,
+  })
+  // The most recently focused window comes first. A frame inside one (a file
+  // preview) is not the app.
+  const client = windows.find(({ frameType }) => frameType !== "nested")
+  if (!client) {
+    await self.clients.openWindow(data?.url ?? "/")
+    return
+  }
+  await client.focus()
+  if (data?.message) client.postMessage(data.message)
+}
+
 async function seedRelease() {
   // New bytes under the active worker's own URL come from the browser's
   // update check after the server moved to another release: the static

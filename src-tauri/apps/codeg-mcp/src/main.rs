@@ -1,29 +1,30 @@
 //! `codeg-mcp` — the per-launch stdio MCP companion that an agent CLI runs
-//! to surface codeg's tools to its LLM: the multi-agent delegation tools
-//! (`delegate_to_agent` etc.), `check_user_feedback` (pull the user's mid-turn
-//! steering notes), `ask_user_question` (block on a multiple-choice card), and
+//! to surface codeg's tools to its LLM: the ones agents have for one another
+//! (`start_agent` etc.), `check_user_feedback` (pull the user's mid-turn
+//! steering notes), `ask_user_question` (wait on a multiple-choice card), and
 //! `get_session_info` (resolve a referenced session by id), plus the
 //! chat-authoring tools (`create_automation` / `create_work_task`) and the
 //! `submit_result` of a `codeg-cli --output-schema` run, gated by the
-//! `--features` groups (`delegation` / `feedback` / `ask` / `sessions` /
-//! `tasks` / `result` / `automations` / `taskboard`).
+//! `--features` groups (`delegation` / `agents` / `feedback` / `ask` /
+//! `sessions` / `tasks` / `result` / `automations` / `taskboard`).
 //!
 //! The agent's MCP config (injected by codeg via `load_mcp_servers_for_agent`)
-//! spawns this binary with three required flags:
+//! spawns this binary with
 //!
 //!   codeg-mcp \
 //!     --parent-connection-id <uuid> \
 //!     --socket-path <abs path> \
 //!     --token <ephemeral secret>
 //!
-//! All three are required and the binary exits early if any is missing.
+//! and the binary exits early without a socket or a token. Every call goes by
+//! the token; the connection id only names the launch in a process list.
 //! `--custom-agents` optionally carries the `custom:<id>` slugs registered
-//! in the parent, so `delegate_to_agent`'s schema can offer them as targets;
+//! in the parent, so `start_agent`'s schema can offer them as targets;
 //! `--disabled-agents` optionally names the built-ins to drop from that
 //! schema so only agents enabled in settings are advertised.
 //! Everything heavyweight — JSON-RPC dispatch, UDS round-trip, MCP tool
 //! schema, cancellation tracking — lives in
-//! the `codeg_mcp` library (`companion`, `parent_watcher`) and
+//! the `codeg_mcp` library (`companion`, `relay`, `parent_watcher`) and
 //! `codeg_protocol::acp::delegation::transport` so it's unit-testable
 //! without spawning a process.
 //!
@@ -39,15 +40,14 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use codeg_mcp::companion::{
-    dispatch_line, drain_and_cancel_all, CompanionContext, CompanionFeatures, InflightCalls,
-    JsonRpcResponse, LineAction, SpawnResult,
+    dispatch_line, CompanionContext, CompanionFeatures, InflightCalls, LineAction,
 };
 use codeg_mcp::parent_watcher::{wait_for_parent_exit, DEFAULT_POLL_INTERVAL};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Stdout};
+use codeg_mcp::relay::{relay, write_message};
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::Mutex;
 
 struct Args {
-    parent_connection_id: String,
     socket_path: String,
     token: String,
     /// Optional PID of the codeg / codeg-server process that owns this
@@ -62,19 +62,16 @@ struct Args {
     /// delegation-only).
     features: Option<String>,
     /// Comma-joined `custom:<id>` slugs of the custom ACP agents registered
-    /// in the parent at injection time, appended to `delegate_to_agent`'s
-    /// `agent_type` enum. Omitted when the parent has none (the embedded
-    /// builtin-only schema is served unchanged).
+    /// in the parent at injection time, which `start_agent` names behind the
+    /// built-in ones. Omitted when the parent has none.
     custom_agents: Option<String>,
     /// Comma-joined wire slugs of the built-in agents the user has disabled
-    /// in settings, removed from `delegate_to_agent`'s `agent_type` enum so
-    /// only launchable targets are advertised. Omitted when nothing is
+    /// in settings, which `start_agent` leaves out. Omitted when nothing is
     /// disabled (disabled customs are simply left out of `--custom-agents`).
     disabled_agents: Option<String>,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut parent_connection_id = None;
     let mut socket_path = None;
     let mut token = None;
     let mut parent_pid = None;
@@ -86,10 +83,8 @@ fn parse_args() -> Result<Args, String> {
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "--parent-connection-id" => {
-                parent_connection_id = Some(
-                    iter.next()
-                        .ok_or_else(|| "--parent-connection-id requires a value".to_string())?,
-                );
+                iter.next()
+                    .ok_or_else(|| "--parent-connection-id requires a value".to_string())?;
             }
             "--socket-path" => {
                 socket_path = Some(
@@ -132,7 +127,7 @@ fn parse_args() -> Result<Args, String> {
             }
             "--help" | "-h" => {
                 println!(
-                    "codeg-mcp --parent-connection-id <uuid> --socket-path <path> --token <secret> [--parent-pid <pid>] [--features delegation,feedback,ask,sessions,tasks,result] [--custom-agents custom:<id>,...] [--disabled-agents <agent>,...]"
+                    "codeg-mcp --parent-connection-id <uuid> --socket-path <path> --token <secret> [--parent-pid <pid>] [--features delegation,agents,feedback,ask,sessions,tasks,result] [--custom-agents custom:<id>,...] [--disabled-agents <agent>,...]"
                 );
                 std::process::exit(0);
             }
@@ -140,8 +135,6 @@ fn parse_args() -> Result<Args, String> {
         }
     }
     Ok(Args {
-        parent_connection_id: parent_connection_id
-            .ok_or_else(|| "missing --parent-connection-id".to_string())?,
         socket_path: socket_path.ok_or_else(|| "missing --socket-path".to_string())?,
         token: token.ok_or_else(|| "missing --token".to_string())?,
         parent_pid,
@@ -163,22 +156,6 @@ fn parse_csv(raw: Option<&str>) -> Vec<String> {
     .unwrap_or_default()
 }
 
-/// Serialize a `JsonRpcResponse` and append a newline; small enough to keep
-/// inline so the write-mutex critical section stays tight.
-async fn write_response(
-    stdout: &Arc<Mutex<Stdout>>,
-    resp: &JsonRpcResponse,
-) -> std::io::Result<()> {
-    let serialized = serde_json::to_string(resp).map_err(|e| {
-        std::io::Error::new(std::io::ErrorKind::InvalidData, format!("encode: {e}"))
-    })?;
-    let mut guard = stdout.lock().await;
-    guard.write_all(serialized.as_bytes()).await?;
-    guard.write_all(b"\n").await?;
-    guard.flush().await?;
-    Ok(())
-}
-
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     // Stderr-only subscriber: stdout is the JSON-RPC protocol channel, and
@@ -193,13 +170,11 @@ async fn main() -> ExitCode {
         }
     };
     let ctx = CompanionContext {
-        parent_connection_id: args.parent_connection_id,
         socket_path: args.socket_path,
         token: args.token,
         features: CompanionFeatures::parse(args.features.as_deref()),
         custom_agents: parse_csv(args.custom_agents.as_deref()),
         disabled_agents: parse_csv(args.disabled_agents.as_deref()),
-        assistant_support: Default::default(),
         result_schema: Default::default(),
     };
 
@@ -226,18 +201,12 @@ async fn main() -> ExitCode {
             // whose response no one will read.
             biased;
             _ = &mut watchdog => {
-                // Best-effort: cancel every in-flight delegation BEFORE we
-                // hard-exit so the broker doesn't park each pending row
-                // on `rx.await` waiting for a TurnComplete it can never
-                // deliver. cancel_by_parent on the codeg main side is the
-                // ultimate backstop, but firing the explicit cancels here
-                // closes the window between MCP shutdown and parent ACP
-                // disconnect detection on the codeg side.
-                drain_and_cancel_all(&ctx, &inflight, "parent process exited").await;
                 let _ = writeln!(
                     std::io::stderr(),
                     "codeg-mcp: parent process exited, shutting down"
                 );
+                // The sockets of the calls in flight close with the process,
+                // which is how the parent learns that nobody waits for them.
                 // Hard exit on purpose: `tokio::io::stdin()` parks a
                 // blocking worker thread that the runtime can't cancel,
                 // so returning normally would keep the process alive
@@ -249,17 +218,9 @@ async fn main() -> ExitCode {
             line_result = lines.next_line() => {
                 let line = match line_result {
                     Ok(Some(l)) => l,
-                    Ok(None) => {
-                        // Parent closed stdin. Same shutdown rationale as
-                        // the watchdog branch: drain pending delegations
-                        // before returning so the broker can resolve them
-                        // immediately.
-                        drain_and_cancel_all(&ctx, &inflight, "companion stdio closed").await;
-                        break;
-                    }
+                    Ok(None) => break,
                     Err(e) => {
                         let _ = writeln!(std::io::stderr(), "codeg-mcp: read stdin: {e}");
-                        drain_and_cancel_all(&ctx, &inflight, "companion stdin error").await;
                         return ExitCode::from(1);
                     }
                 };
@@ -270,7 +231,7 @@ async fn main() -> ExitCode {
                 let action = dispatch_line(&ctx, inflight.clone(), &line).await;
                 match action {
                     LineAction::Respond(resp) => {
-                        if let Err(e) = write_response(&stdout, &resp).await {
+                        if let Err(e) = write_message(&stdout, &resp).await {
                             let _ = writeln!(std::io::stderr(), "codeg-mcp: write stdout: {e}");
                             return ExitCode::from(1);
                         }
@@ -281,30 +242,11 @@ async fn main() -> ExitCode {
                         // be a `notifications/cancelled` for THIS request.
                         let stdout = stdout.clone();
                         tokio::spawn(async move {
-                            let SpawnResult {
-                                response,
-                                after_relay,
-                            } = spawned.future.await;
-                            // `None` → cancellation won; suppress per MCP spec.
-                            let Some(resp) = response else {
-                                return;
-                            };
-                            if let Err(e) = write_response(&stdout, &resp).await {
+                            if let Err(e) = relay(&stdout, spawned).await {
                                 let _ = writeln!(
                                     std::io::stderr(),
                                     "codeg-mcp: write stdout: {e}"
                                 );
-                                // Relay failed (agent stdin gone) → skip any
-                                // post-relay action so feedback notes stay
-                                // pending for the next check (at-least-once).
-                                return;
-                            }
-                            // The response reached the agent's stdin. Only now
-                            // run any post-relay action — for
-                            // `check_user_feedback`, the delivery commit that
-                            // marks the pulled notes `Delivered`.
-                            if let Some(after) = after_relay {
-                                after.await;
                             }
                         });
                     }

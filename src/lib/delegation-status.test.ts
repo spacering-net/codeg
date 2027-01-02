@@ -422,7 +422,7 @@ describe("parseStatusReport", () => {
     )
   })
 
-  it("reads the two-line 'Running.\\nAwaiting your decision: …' blocked message", () => {
+  it("reads the two-line 'Running.\\nAwaiting your decision: …' message of one that waits", () => {
     // #447: a sub-agent parked on a permission still reports status `running`,
     // so a content-only host must recognize the blocked second line the same
     // way it recognizes the live-reply one — otherwise the poll degrades to a
@@ -432,56 +432,46 @@ describe("parseStatusReport", () => {
       null
     )
     expect(report.status).toBe("running")
-    expect(report.blockedOn).toBe("permission")
-    expect(deriveBadge("status", report, "output-available", false)).toEqual({
-      status: "waiting",
-    })
-  })
-
-  it("reads structured blocked_on from the report envelope", () => {
-    const report = parseStatusReport(
-      envelope({
-        task_id: "abc12345",
-        status: "running",
-        message: "Running.\nAwaiting your decision: a question",
-        blocked_on: { kind: "question", request_id: "q-1", title: "which?" },
-      }),
-      null
-    )
-    expect(report.status).toBe("running")
-    expect(report.blockedOn).toBe("question")
-    expect(deriveBadge("status", report, "output-available", false)).toEqual({
-      status: "waiting",
-    })
-  })
-
-  it("treats an unrecognized blocked_on kind as still blocked", () => {
-    // A newer backend adding a fourth kind must not silently degrade to
-    // "working" — the presence of the field is the load-bearing signal.
-    const report = parseStatusReport(
-      envelope({
-        task_id: "abc12345",
-        status: "running",
-        message: "Running.",
-        blocked_on: { kind: "some_future_kind", request_id: "x-1" },
-      }),
-      null
-    )
-    expect(report.blockedOn).toBe("permission")
-    expect(deriveBadge("status", report, "output-available", false)).toEqual({
-      status: "waiting",
-    })
-  })
-
-  it("leaves an ordinary running poll unblocked", () => {
-    const report = parseStatusReport(
-      "Running.\nLatest sub-agent reply: Reading config.rs",
-      null
-    )
-    expect(report.blockedOn).toBeNull()
     expect(deriveBadge("status", report, "output-available", false)).toEqual({
       status: "checked",
     })
+  })
+
+  it("reads the two-line 'Running.\\nWaiting until …' message of one at its limit", () => {
+    // It stands still until then, but it is not done.
+    const report = parseStatusReport(
+      "Running.\nWaiting until 18:30: the connection it runs on is at its " +
+        "usage limit.\nThe sub-agent goes on by itself then.",
+      null
+    )
+    expect(report.status).toBe("running")
+    expect(deriveBadge("status", report, "output-available", false)).toEqual({
+      status: "checked",
+    })
+    expect(
+      parseStatusReport("Running. Waiting until 18:30: nothing.", null).status
+    ).toBeNull()
+  })
+
+  it("reads the reply of one whose command still runs as running, once and again", () => {
+    // Its turn is over, the task is not.
+    const early = parseStatusReport(
+      "Running.\nStill running behind its reply: npm run dev\n" +
+        "The sub-agent's turn is over, but the task is not: …\n" +
+        "Its reply so far:\n\nThe server is up.",
+      null
+    )
+    const later = parseStatusReport(
+      "Running.\nStill running behind its reply: npm run dev",
+      null
+    )
+    for (const report of [early, later]) {
+      expect(report.status).toBe("running")
+      expect(deriveBadge("status", report, "output-available", false)).toEqual({
+        status: "checked",
+      })
+    }
+    expect(early.text).toContain("The server is up.")
   })
 
   it("does NOT misread a completed single-line 'Running. Awaiting your decision: …' result as running", () => {
@@ -493,7 +483,6 @@ describe("parseStatusReport", () => {
       null
     )
     expect(report.status).toBeNull()
-    expect(report.blockedOn).toBeNull()
   })
 
   it("does NOT misread a completed single-line 'Running. Latest sub-agent reply: …' result as running", () => {

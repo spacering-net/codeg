@@ -34,7 +34,9 @@ export function WorkspaceOpenFolderListener() {
         (detail) => {
           const store = useAppWorkspaceStore.getState()
           store.upsertFolder(detail)
-          store.setBranch(detail.id, detail.git_branch ?? null)
+          if (detail.git_branch != null) {
+            store.setBranch(detail.id, detail.git_branch)
+          }
           // Return to the conversation workspace if a route (e.g. Automations)
           // was covering the content region, else the new tab opens unseen.
           openConversations()

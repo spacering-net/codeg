@@ -9,10 +9,10 @@ import { buildEmbeddedReferenceUri } from "@/components/chat/composer/reference-
 import { serializeDocToDisplayText } from "@/components/chat/composer/to-prompt-blocks"
 import zhMessages from "@/i18n/messages/zh-CN.json"
 import {
-  adaptMessageTurn,
   type AdaptedMessage,
   type AdapterMessageText,
 } from "@/lib/adapters/ai-elements-adapter"
+import { adaptLegacyTurn } from "@/lib/adapters/__fixtures__/legacy-turn"
 import { usePageHandoffName } from "@/lib/browser/use-page-handoff-name"
 import type { ContentBlock } from "@/lib/types"
 
@@ -179,7 +179,7 @@ describe("a page handed to a conversation, sent and read back", () => {
       .insertContent(prose)
       .run()
     const displayText = serializeDocToDisplayText(editor.state.doc).trim()
-    return adaptMessageTurn(
+    return adaptLegacyTurn(
       {
         id: "optimistic-1",
         role: "user",
@@ -203,7 +203,7 @@ describe("a page handed to a conversation, sent and read back", () => {
       type: "text",
       text: `\n<context ref="${PAGE}">\n${block}\n</context>`,
     })
-    return adaptMessageTurn(
+    return adaptLegacyTurn(
       {
         id: "user-0",
         role: "user",
@@ -220,7 +220,7 @@ describe("a page handed to a conversation, sent and read back", () => {
     block: string,
     prose: string
   ): AdaptedMessage {
-    return adaptMessageTurn(
+    return adaptLegacyTurn(
       {
         id: "user-0",
         role: "user",
@@ -261,7 +261,7 @@ describe("a page handed to a conversation, sent and read back", () => {
       },
       IMAGE
     )
-    return adaptMessageTurn(
+    return adaptLegacyTurn(
       {
         id: "optimistic-remote",
         role: "user",

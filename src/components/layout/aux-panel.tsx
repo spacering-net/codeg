@@ -2,6 +2,7 @@
 
 import {
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useState,
@@ -46,6 +47,7 @@ import { isDesktop } from "@/lib/platform"
 import { rightChromeReserve } from "@/lib/window-chrome"
 import { useExtensionWorkspaceActionsWidth } from "@/components/extensions/mounts/workspace-actions"
 import { cn } from "@/lib/utils"
+import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs"
 import {
   useExtensionAuxTabs,
@@ -58,8 +60,13 @@ import {
   useExtensionWindowPlace,
 } from "@/components/extensions/panel-context"
 import { AuxPanelTabRail } from "./aux-panel-tab-rail"
+import {
+  AskPanelContext,
+  AskPanelSlot,
+} from "@/components/conversations/ask-panel-slot"
 import { ChromeReserve } from "./chrome-reserve"
 import { Island } from "./island"
+import { IslandSeam } from "./island-seam"
 import { IslandTab, IslandTabStrip } from "./island-tab"
 import { SessionDetailsTab } from "./aux-panel-session-details-tab"
 import { FileTreeTab } from "./aux-panel-file-tree-tab"
@@ -223,6 +230,10 @@ export function AuxPanel({
     : activeFolderId
   const narrow = useIsMobile()
   const isMobile = phoneLayout || narrow
+  const panel = useContext(AskPanelContext)
+  // A narrow window shows the conversation below the source, even while
+  // the details drawer is animating out. Only one slot may own the editor.
+  const detail = !isMobile && activeTab === "session_details" ? panel : null
   const { isWindows, isLinux } = usePlatform()
   const { zoomLevel } = useZoomLevel()
   // Extension workspace buttons widen the right chrome (extensions plan §8.5).
@@ -395,9 +406,23 @@ export function AuxPanel({
       <TabsContent
         value="session_details"
         forceMount
-        className="mt-0 flex-1 min-h-0 overflow-hidden"
+        className="relative mt-0 flex-1 min-h-0 overflow-hidden"
       >
-        <SessionDetailsTab />
+        {/* The details stay as they were left, under the conversation read
+            over them: a question half typed, the open message, the scroll.
+            Laid out still, as a scroll area that isn't loses its place. */}
+        <div
+          className={cn(
+            "h-full min-h-0",
+            detail && "absolute inset-0 opacity-0"
+          )}
+          inert={detail !== null}
+        >
+          <OverlayHostHiddenProvider hidden={detail !== null}>
+            <SessionDetailsTab />
+          </OverlayHostHiddenProvider>
+        </div>
+        {detail && <AskPanelSlot />}
       </TabsContent>
       <TabsContent
         value="file_tree"
@@ -574,6 +599,7 @@ export function AuxPanel({
               </IslandTabStrip>
               <div data-tauri-drag-region className="h-full min-w-0 flex-1" />
               <ChromeReserve width={rightReserve} />
+              <IslandSeam />
             </div>
             {/* One island: the tabs, each opening on its own toolbar, and the
                 rail down its end edge — they show and hide together. */}
@@ -586,7 +612,7 @@ export function AuxPanel({
                 labelOf={tabLabel}
                 activeTab={effectiveTab}
                 disabledTabs={disabledTabs}
-                onReselect={closePanel}
+                onReselect={detail?.onBack ?? closePanel}
               />
             </Island>
           </>

@@ -645,7 +645,7 @@ export function HostOutcomes({
           {host.issues.length > 0 && (
             <InstallReasonList
               reasons={host.issues}
-              tone="blocking"
+              tone={host.status === "done" ? "warning" : "blocking"}
               wording={labels.reason}
             />
           )}

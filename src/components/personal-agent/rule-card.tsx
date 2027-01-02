@@ -40,6 +40,7 @@ import type { ProposalRule, TimelineRow } from "@/lib/types"
 import { PROPOSAL_RULES } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
+import { useMatterError } from "./matter-text"
 import type { MessageItem } from "./message-items"
 import { JumpRowContext, MessageRow } from "./message-row"
 import { BotDeleteDialog } from "./bot-delete-dialog"
@@ -146,6 +147,7 @@ function useRuleRow(row: TimelineRow) {
   const openSession = useSessionLinkOpener()
   const { openConversations } = useWorkbenchRoute()
   const { openNewConversationTab } = useTabActions()
+  const errorText = useMatterError()
   const data = (row.data ?? {}) as Record<string, unknown>
   const noticeId = Number(row.ref_id)
   const [busy, setBusy] = useState<NoticeAction | null>(null)
@@ -213,7 +215,7 @@ function useRuleRow(row: TimelineRow) {
     try {
       await personalAgentNoticeAct(noticeId, a, botId, words(a))
     } catch (e) {
-      setFailed(e instanceof Error ? e.message : String(e))
+      setFailed(errorText(e))
     } finally {
       setBusy(null)
     }
@@ -283,7 +285,7 @@ function useRuleRow(row: TimelineRow) {
   const onDeleted = () => {
     setBusy("delete")
     personalAgentNoticeAct(noticeId, "delete", botId)
-      .catch((e) => setFailed(e instanceof Error ? e.message : String(e)))
+      .catch((e) => setFailed(errorText(e)))
       .finally(() => setBusy(null))
   }
 

@@ -106,6 +106,30 @@ describe("decidePastedContent", () => {
     })
   })
 
+  it("keeps what was picked for two agents of one kind apart", () => {
+    const text =
+      "[@Codex · GPT-6.3 Astra](codeg://agent/codex?model=gpt-6.3-astra) and " +
+      "[@Codex · High](codeg://agent/codex?effort=high)"
+    const badges = decidePastedContent({ html: "", text })!.filter(
+      (node) => node.type === "reference"
+    )
+    expect(badges.map((node) => node.attrs)).toMatchObject([
+      {
+        id: "codex",
+        label: "Codex · GPT-6.3 Astra",
+        uri: "codeg://agent/codex?model=gpt-6.3-astra",
+      },
+      {
+        id: "codex",
+        label: "Codex · High",
+        uri: "codeg://agent/codex?effort=high",
+      },
+    ])
+    expect(
+      badges.map((node) => referenceToMarkdown(node.attrs as ReferenceAttrs))
+    ).toEqual(text.split(" and "))
+  })
+
   it("defers to ProseMirror for HTML copied from within the editor (data-pm-slice)", () => {
     // ProseMirror's serializeForClipboard tags native copies with data-pm-slice.
     // Forcing text/plain here would corrupt structure: two paragraphs come across

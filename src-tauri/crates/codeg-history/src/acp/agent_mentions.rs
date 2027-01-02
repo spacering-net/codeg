@@ -5,6 +5,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::acp::types::PromptInputBlock;
+use codeg_protocol::acp::delegation::types::{ASSISTANT_TARGET, BOT_TARGET};
 use codeg_protocol::models::agent::{is_valid_custom_agent_id, BUILTIN_AGENT_TYPES};
 
 // Reserved at every Codeg prompt ingress before any routing frame is appended.
@@ -18,31 +19,38 @@ const ROUTE_FRAME_KIND: &str = "codeg_internal_agent_routes";
 /// is a prefix of every rendered body; a field reorder that broke that is what
 /// `the_body_anchor_is_what_the_renderer_starts_with` guards.
 const ROUTE_FRAME_BODY_PREFIX: &str = "{\"kind\":\"codeg_internal_agent_routes\"";
-const ROUTE_FRAME_VERSION: u8 = 3;
+const ROUTE_FRAME_VERSION: u8 = 4;
+/// Told of `delegate_to_agent`. Not written any more, and read for the
+/// transcripts that have it.
+const OLD_ROUTE_FRAME_VERSION: u8 = 3;
 const MAX_ROUTE_FRAME_BYTES: usize = 16 * 1024;
-/// Distinct agents one frame may route, applied AFTER deduplication.
+const AGENT_ROUTES_LINE_PREFIX: &str = "Codeg composer routing metadata (authoritative): ";
+/// Distinct agents, by kind and options, one frame may route, applied AFTER
+/// deduplication.
 const MAX_AGENT_ROUTES: usize = 16;
 const MAX_AGENT_REFERENCE_OCCURRENCES: usize = 256;
+/// Longest options a link may carry, in bytes. A full frame of them fits
+/// [`MAX_ROUTE_FRAME_BYTES`].
+const MAX_AGENT_OPTIONS_BYTES: usize = 512;
 
 /// The `@assistant` routing frame: same envelope and same byte-exact identity
-/// rule as the agent frame, routing by assistant id instead of agent slug. A
-/// kind of its own rather than a v4 of the agent frame, so the v3 bytes already
-/// sitting in agents' transcripts keep round-tripping unchanged.
+/// rule as the agent frame, routing by assistant instead of agent slug.
 const ASSISTANT_ROUTE_FRAME_KIND: &str = "codeg_internal_assistant_routes";
 const ASSISTANT_ROUTE_FRAME_BODY_PREFIX: &str = "{\"kind\":\"codeg_internal_assistant_routes\"";
-const ASSISTANT_ROUTE_FRAME_VERSION: u8 = 1;
-/// The same frame routing the owner's assistants by uid (`codeg://bot/<uid>`
-/// links): version 2 of the kind, so frames of either version are read and
-/// stripped alike; version 1 still routes an old `codeg://assistant/<id>`
-/// link by its id (the assistant converted from it answers it).
-const BOT_ROUTE_FRAME_VERSION: u8 = 2;
+/// An assistant of the owner's goes by uid (`codeg://bot/<uid>`), an old
+/// link's by id (`codeg://assistant/<id>`).
+const ASSISTANT_ROUTE_FRAME_VERSION: u8 = 3;
+/// Told of `delegate_to_agent`, by id and by uid. Not written any more, and
+/// read for the transcripts that have them.
+const OLD_ASSISTANT_ROUTE_FRAME_VERSION: u8 = 1;
+const OLD_BOT_ROUTE_FRAME_VERSION: u8 = 2;
 const ASSISTANT_ROUTES_LINE_PREFIX: &str =
     "Codeg composer assistant routing metadata (authoritative): ";
 /// Routes per assistant frame. Unlike agents there is no cap on how many
 /// assistants one prompt may route: past this many the routes continue in
-/// another frame. Chosen so even ten-digit ids keep a frame well inside
+/// another frame. Chosen so even the longest uids keep a frame inside
 /// [`MAX_ROUTE_FRAME_BYTES`] (pinned by a test).
-const MAX_ASSISTANT_ROUTES_PER_FRAME: usize = 400;
+const MAX_ASSISTANT_ROUTES_PER_FRAME: usize = 160;
 
 /// The assistant brief: an assistant's name and standing instructions, appended
 /// to the delegated child's first prompt (and to each resume prompt). Carries a
@@ -91,44 +99,65 @@ pub const SEND_REF_FRAME_VERSION: u8 = 1;
 /// operation id, so it reads back verbatim from any record).
 pub const MAX_SEND_ID_CHARS: usize = 64;
 
+/// The ended-commands frame: tells an agent that commands it left running in
+/// the background have ended, where the agent itself says nothing of it to its
+/// model (Codex). Codeg sends it as a message of its own, so a message holds
+/// this frame and nothing else, and nobody sees one.
+const ENDED_COMMANDS_FRAME_KIND: &str = "codeg_internal_ended_commands";
+const ENDED_COMMANDS_FRAME_BODY_PREFIX: &str = "{\"kind\":\"codeg_internal_ended_commands\"";
+const ENDED_COMMANDS_FRAME_VERSION: u8 = 1;
+const ENDED_COMMANDS_LINE_PREFIX: &str = "Codeg background commands (from Codeg, not the user): ";
+/// Commands one frame tells of.
+pub const MAX_ENDED_COMMANDS: usize = 10;
+/// Of a command line its beginning, of its output the end, in characters.
+const MAX_ENDED_COMMAND_CHARS: usize = 200;
+const MAX_ENDED_OUTPUT_CHARS: usize = 1000;
+/// Ten such commands, each character escaped to six bytes, and the rest.
+const MAX_ENDED_COMMANDS_FRAME_BYTES: usize = 96 * 1024;
+
 /// Largest frame of any kind: the window the separated scan looks for a closing
 /// separator in.
 const MAX_INTERNAL_FRAME_BYTES: usize = MAX_ASSISTANT_BRIEF_FRAME_BYTES;
 
-/// One routed agent inside the frame — nothing but the wire slug.
+/// One routed agent inside the frame: its wire slug, and the settings picked
+/// for it as `start_agent` takes them (`model=…&effort=…`), exactly as the
+/// link has them.
 ///
 /// The frame is derived from the prompt's own visible `codeg://agent/...`
-/// links, so there is no out-of-band claim to carry or verify. Serializing as
-/// `{"agentType":"..."}` is load-bearing: the frame's bytes are its identity
-/// (see [`render_internal_agent_routes`]).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+/// links, so there is no out-of-band claim to carry or verify. How it
+/// serializes is load-bearing: the frame's bytes are its identity (see
+/// [`render_agent_routes_body`]).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AgentRoute {
     agent_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    options: Option<String>,
 }
 
+/// The same in a frame of [`OLD_ROUTE_FRAME_VERSION`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct InternalAgentRoutes {
-    kind: String,
-    version: u8,
-    nonce: String,
-    #[serde(skip)]
-    routes: Vec<AgentRoute>,
+struct OldAgentRoute {
+    agent_type: String,
 }
 
 fn agent_reference_regex() -> &'static Regex {
     // Agent wire slugs are built-ins or `custom:<slug>`, where the slug is
     // limited to ASCII alphanumeric, `-`, `_`, and `.`. Requiring a visible
-    // label keeps this in lockstep with the frontend reference tokenizer.
+    // label keeps this in lockstep with the frontend reference tokenizer. What
+    // was picked for the agent follows the slug as a query, percent-encoded.
     static PATTERN: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"\[(?:\\.|[^\]\\\r\n])+\]\(codeg://agent/([A-Za-z0-9][A-Za-z0-9._:-]{0,127})\)")
-            .expect("agent reference regex is valid")
+        Regex::new(concat!(
+            r"\[(?:\\.|[^\]\\\r\n])+\]\(codeg://agent/([A-Za-z0-9][A-Za-z0-9._:-]{0,127})",
+            r#"(?:\?([^\s()<>"\\\x00-\x1f]*))?\)"#,
+        ))
+        .expect("agent reference regex is valid")
     });
     &PATTERN
 }
 
-fn visible_agent_reference_types(blocks: &[PromptInputBlock]) -> Vec<String> {
+fn visible_agent_references(blocks: &[PromptInputBlock]) -> Vec<AgentRoute> {
     let mut references = Vec::new();
     for block in blocks {
         let PromptInputBlock::Text { text } = block else {
@@ -138,12 +167,35 @@ fn visible_agent_reference_types(blocks: &[PromptInputBlock]) -> Vec<String> {
             if references.len() >= MAX_AGENT_REFERENCE_OCCURRENCES {
                 return references;
             }
-            if let Some(agent_type) = capture.get(1) {
-                references.push(agent_type.as_str().to_string());
-            }
+            let Some(agent_type) = capture.get(1) else {
+                continue;
+            };
+            let options = capture
+                .get(2)
+                .map(|options| options.as_str().to_string())
+                .filter(|options| !options.is_empty());
+            references.push(AgentRoute {
+                agent_type: agent_type.as_str().to_string(),
+                options,
+            });
         }
     }
     references
+}
+
+/// The agents `text` mentions by their links: the wire slug of each, and the
+/// settings picked for it, as the link has them.
+pub fn mentioned_agents(text: &str) -> Vec<(String, Option<String>)> {
+    agent_reference_regex()
+        .captures_iter(text)
+        .filter_map(|capture| {
+            let options = capture.get(2).map(|options| options.as_str().to_owned());
+            Some((
+                capture.get(1)?.as_str().to_owned(),
+                options.filter(|options| !options.is_empty()),
+            ))
+        })
+        .collect()
 }
 
 /// Append prompt-local routing for every agent the user visibly linked, when
@@ -152,7 +204,7 @@ fn visible_agent_reference_types(blocks: &[PromptInputBlock]) -> Vec<String> {
 ///
 /// The prompt IS the input: a visible `[label](codeg://agent/<type>)` link is
 /// the whole criterion. That link is text the agent reads either way, and the
-/// frame grants nothing — it only names the channel a delegation should take —
+/// frame grants nothing — it only names the channel the work should take —
 /// so there is deliberately no out-of-band claim to authenticate. Deriving from
 /// the text instead means copy-paste, draft restore, queue editing and a
 /// remounted composer all behave identically, because they all preserve the
@@ -160,12 +212,12 @@ fn visible_agent_reference_types(blocks: &[PromptInputBlock]) -> Vec<String> {
 ///
 /// No per-agent special-casing lives here either. `delegation_enabled` is the
 /// single launch-time fact this needs: the connection exposed the
-/// `delegate_to_agent` tool group, which already implies the agent forwards MCP
+/// `start_agent` tool, which already implies the agent forwards MCP
 /// over the wire (`AcpAgentMeta::supports_mcp` + `agent_delivers_wire_mcp` —
 /// that pair is what gates the injection). Whether the named agent is installed
 /// is NOT checked here: answering that costs a filesystem sweep per launch, and
-/// the delegation spawner is the hard gate for it anyway. A mention that cannot
-/// be served comes back as a `delegate_to_agent` error instead.
+/// starting it is the hard gate for it anyway. A mention that cannot be served
+/// comes back as a `start_agent` error instead.
 ///
 /// The original blocks remain untouched until the connection loop, so
 /// broadcasts, previews, and optimistic user messages never contain this
@@ -176,80 +228,88 @@ pub fn append_agent_routes(blocks: &mut Vec<PromptInputBlock>, delegation_enable
     }
 
     let mut seen = BTreeSet::new();
-    let routes: Vec<AgentRoute> = visible_agent_reference_types(blocks)
+    let routes: Vec<AgentRoute> = visible_agent_references(blocks)
         .into_iter()
-        .filter(|agent_type| valid_agent_wire_syntax(agent_type))
+        .filter(AgentRoute::is_valid)
         // Dedup first, then bound: a prompt repeating one agent 200 times still
-        // routes it, and the cap only bites on distinct agents.
-        .filter(|agent_type| seen.insert(agent_type.clone()))
+        // routes it, and the cap only bites on distinct agents. Two of a kind
+        // with other options are two.
+        .filter(|route| seen.insert(route.clone()))
         .take(MAX_AGENT_ROUTES)
-        .map(|agent_type| AgentRoute { agent_type })
         .collect();
     if routes.is_empty() {
         return;
     }
 
-    let frame = InternalAgentRoutes {
-        kind: ROUTE_FRAME_KIND.to_string(),
-        version: ROUTE_FRAME_VERSION,
-        nonce: uuid::Uuid::new_v4().to_string(),
-        routes,
-    };
+    let descriptor = FrameDescriptor::fresh(ROUTE_FRAME_KIND, ROUTE_FRAME_VERSION);
     blocks.push(PromptInputBlock::Text {
-        text: render_internal_agent_routes(&frame),
+        text: format!(
+            "{ROUTE_FRAME_SEPARATOR}{}{ROUTE_FRAME_SEPARATOR}",
+            render_agent_routes_body(&descriptor, &routes)
+        ),
     });
-}
-
-/// The frame's exact bytes ARE its identity: `parse_internal_agent_routes_body`
-/// only accepts a candidate it can re-render byte-for-byte, which is what lets
-/// the parsers strip a Codeg-authored frame without ever deleting look-alike
-/// user prose.
-///
-/// CONSEQUENCE: editing this string orphans every frame already written into an
-/// agent's on-disk transcript — they stop round-tripping and become visible
-/// history. Any wording change must therefore bump [`ROUTE_FRAME_VERSION`];
-/// `route_frame_wording_is_pinned_to_its_version` guards that.
-///
-/// No compatibility renderer exists yet: `parse_internal_agent_routes_body` accepts
-/// the current version only, so a bump deliberately abandons the frames already
-/// on disk. That is a pre-release call — there is no shipped history worth
-/// preserving. Once there is, a wording change also has to keep the previous
-/// version's renderer alive for PARSING, and dispatch on the candidate's own
-/// `version` when round-tripping, so old transcripts keep cleaning up.
-///
-/// The instruction is narrow on purpose. Agents already discover
-/// `delegate_to_agent` from the companion's tool schema; what they do wrong is
-/// reach for their own sub-agent mechanism instead. This frame only binds the
-/// channel — it does not tell the agent whether to delegate at all.
-fn render_internal_agent_routes(frame: &InternalAgentRoutes) -> String {
-    format!(
-        "{ROUTE_FRAME_SEPARATOR}{}{ROUTE_FRAME_SEPARATOR}",
-        render_internal_agent_routes_body(frame)
-    )
 }
 
 /// The frame WITHOUT its separators: exactly three newline-terminated lines.
 ///
-/// Split out because the separators are the one part of the frame an agent may
-/// not give back. They are reserved and scrubbed at ingress, but that only
-/// guarantees codeg never *sends* a stray one — it says nothing about what the
-/// agent writes into its own store. Antigravity's ACP server, for one, joins
-/// the prompt's text blocks with a space and replaces each separator with one,
-/// so its trajectory holds this body and no separators at all.
+/// The frame's exact bytes ARE its identity: `parse_agent_routes_body` only
+/// accepts a candidate it can re-render byte-for-byte, which is what lets the
+/// parsers strip a Codeg-authored frame without ever deleting look-alike user
+/// prose. So editing this wording orphans every frame already written into an
+/// agent's on-disk transcript: it takes a new [`ROUTE_FRAME_VERSION`]
+/// (`route_frame_wording_is_pinned_to_its_version` guards that), and the
+/// wording before stays here for reading.
 ///
-/// Everything the identity argument needs is in here: the nonce, the routes,
-/// and the full instruction wording. See [`find_unseparated_frame`].
-fn render_internal_agent_routes_body(frame: &InternalAgentRoutes) -> String {
-    let descriptor = serde_json::to_string(frame).expect("internal route frame is serializable");
-    let routes = serde_json::to_string(&frame.routes).expect("agent routes are serializable");
-    format!(
-        "{descriptor}\n\
-Codeg composer routing metadata (authoritative): {routes}\n\
+/// The separators are the one part of the frame an agent may not give back.
+/// They are reserved and scrubbed at ingress, but that only guarantees codeg
+/// never *sends* a stray one — it says nothing about what the agent writes
+/// into its own store. Antigravity's ACP server, for one, joins the prompt's
+/// text blocks with a space and replaces each separator with one, so its
+/// trajectory holds this body and no separators at all. Everything the
+/// identity argument needs is in here: the nonce, the routes, and the full
+/// instruction wording. See [`find_unseparated_frame`].
+///
+/// The instruction is narrow on purpose. Agents already discover
+/// `start_agent` from the companion's tool schema; what they do wrong is reach
+/// for their own sub-agent mechanism instead. This frame only binds the
+/// channel — it does not tell the agent whether to start anyone at all.
+fn render_agent_routes_body(descriptor: &FrameDescriptor, routes: &[AgentRoute]) -> String {
+    let head = serde_json::to_string(descriptor).expect("frame descriptor is serializable");
+    if descriptor.version == OLD_ROUTE_FRAME_VERSION {
+        let routes: Vec<OldAgentRoute> = routes
+            .iter()
+            .map(|route| OldAgentRoute {
+                agent_type: route.agent_type.clone(),
+            })
+            .collect();
+        let routes = serde_json::to_string(&routes).expect("agent routes are serializable");
+        return format!(
+            "{head}\n\
+{AGENT_ROUTES_LINE_PREFIX}{routes}\n\
 When you delegate any of this work, route it through the `delegate_to_agent` \
 tool from the `codeg-mcp` server with `agent_type` taken from the matching \
 route: do not substitute your own native sub-agent, task, or spawn mechanism, \
 and do not route it through any other delegation tool.\n"
+        );
+    }
+    let routes = serde_json::to_string(routes).expect("agent routes are serializable");
+    format!(
+        "{head}\n\
+{AGENT_ROUTES_LINE_PREFIX}{routes}\n\
+When you hand any of this work to one of these agents, use the `start_agent` \
+tool from the `codeg-mcp` server with the values of the matching route: do not \
+use your own sub-agent, task or spawn mechanism for it.\n"
     )
+}
+
+impl AgentRoute {
+    fn is_valid(&self) -> bool {
+        valid_agent_wire_syntax(&self.agent_type)
+            && self
+                .options
+                .as_ref()
+                .is_none_or(|options| (1..=MAX_AGENT_OPTIONS_BYTES).contains(&options.len()))
+    }
 }
 
 fn valid_agent_wire_syntax(agent_type: &str) -> bool {
@@ -261,39 +321,45 @@ fn valid_agent_wire_syntax(agent_type: &str) -> bool {
             .is_some_and(is_valid_custom_agent_id)
 }
 
-/// Validate a candidate against [`render_internal_agent_routes_body`].
+/// Validate a candidate against [`render_agent_routes_body`].
 ///
 /// Shared by both finders (through [`FrameKind::accepts_body`]) so the
 /// separated and unseparated forms can never drift into accepting different
 /// things.
-fn parse_internal_agent_routes_body(candidate: &str) -> Option<InternalAgentRoutes> {
+fn parse_agent_routes_body(candidate: &str) -> Option<Vec<AgentRoute>> {
     if candidate.len() > MAX_ROUTE_FRAME_BYTES {
         return None;
     }
-    let (descriptor, remainder) = candidate.split_once('\n')?;
-    let mut frame: InternalAgentRoutes = serde_json::from_str(descriptor).ok()?;
+    let (descriptor_line, remainder) = candidate.split_once('\n')?;
+    let descriptor: FrameDescriptor = serde_json::from_str(descriptor_line).ok()?;
     let routes_json = remainder
         .lines()
         .next()?
-        .strip_prefix("Codeg composer routing metadata (authoritative): ")?;
-    frame.routes = serde_json::from_str(routes_json).ok()?;
-    if frame.kind != ROUTE_FRAME_KIND
-        || frame.version != ROUTE_FRAME_VERSION
-        || uuid::Uuid::parse_str(&frame.nonce).is_err()
-        || frame.routes.is_empty()
-        || frame.routes.len() > MAX_AGENT_ROUTES
-        || frame
-            .routes
-            .iter()
-            .any(|route| !valid_agent_wire_syntax(&route.agent_type))
-        || render_internal_agent_routes_body(&frame) != candidate
+        .strip_prefix(AGENT_ROUTES_LINE_PREFIX)?;
+    let routes: Vec<AgentRoute> = match descriptor.version {
+        ROUTE_FRAME_VERSION => serde_json::from_str(routes_json).ok()?,
+        OLD_ROUTE_FRAME_VERSION => serde_json::from_str::<Vec<OldAgentRoute>>(routes_json)
+            .ok()?
+            .into_iter()
+            .map(|route| AgentRoute {
+                agent_type: route.agent_type,
+                options: None,
+            })
+            .collect(),
+        _ => return None,
+    };
+    if !descriptor.is(ROUTE_FRAME_KIND, descriptor.version)
+        || routes.is_empty()
+        || routes.len() > MAX_AGENT_ROUTES
+        || !routes.iter().all(AgentRoute::is_valid)
+        || render_agent_routes_body(&descriptor, &routes) != candidate
     {
         return None;
     }
-    Some(frame)
+    Some(routes)
 }
 
-/// The descriptor line every frame kind besides the v3 agent frame opens with.
+/// The descriptor line the frame kinds open with.
 /// Field order is load-bearing: `kind` first is what makes each kind's
 /// `*_BODY_PREFIX` a prefix of its rendered body.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -318,19 +384,34 @@ impl FrameDescriptor {
     }
 }
 
-/// One routed assistant — nothing but its id. Serializes as
-/// `{"assistantId":3}`; the frame's bytes are its identity.
+/// One routed assistant, by its uid or an old link's id, as `start_agent` takes
+/// it ([`BOT_TARGET`], [`ASSISTANT_TARGET`]). The frame's bytes are its
+/// identity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AssistantRoute {
+    agent_type: String,
+}
+
+impl AssistantRoute {
+    fn is_valid(&self) -> bool {
+        let named = |prefix: &str| self.agent_type.strip_prefix(prefix);
+        named(BOT_TARGET).is_some_and(|uid| !uid.is_empty())
+            || named(ASSISTANT_TARGET).is_some_and(|id| id.parse::<i32>().is_ok_and(|id| id >= 1))
+    }
+}
+
+/// The same in a frame of [`OLD_ASSISTANT_ROUTE_FRAME_VERSION`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct AssistantRoute {
+struct OldAssistantRoute {
     assistant_id: i32,
 }
 
-/// One routed assistant of the owner's — nothing but its uid. Serializes as
-/// `{"bot":"9f2c…"}`; the frame's bytes are its identity.
+/// The same in a frame of [`OLD_BOT_ROUTE_FRAME_VERSION`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct BotRoute {
+struct OldBotRoute {
     bot: String,
 }
 
@@ -417,24 +498,17 @@ pub fn append_assistant_routes(blocks: &mut Vec<PromptInputBlock>, delegation_en
     if !delegation_enabled {
         return;
     }
-    // The owner's assistants by uid (version 2), then old links by id.
-    let bots: Vec<BotRoute> = visible_bot_reference_uids(blocks)
+    // The owner's assistants by uid, then old links by id.
+    let routes: Vec<AssistantRoute> = visible_bot_reference_uids(blocks)
         .into_iter()
-        .map(|bot| BotRoute { bot })
+        .map(|uid| format!("{BOT_TARGET}{uid}"))
+        .chain(
+            visible_assistant_reference_ids(blocks)
+                .into_iter()
+                .map(|id| format!("{ASSISTANT_TARGET}{id}")),
+        )
+        .map(|agent_type| AssistantRoute { agent_type })
         .collect();
-    let routes: Vec<AssistantRoute> = visible_assistant_reference_ids(blocks)
-        .into_iter()
-        .map(|assistant_id| AssistantRoute { assistant_id })
-        .collect();
-    for chunk in bots.chunks(MAX_ASSISTANT_ROUTES_PER_FRAME) {
-        let descriptor = FrameDescriptor::fresh(ASSISTANT_ROUTE_FRAME_KIND, BOT_ROUTE_FRAME_VERSION);
-        blocks.push(PromptInputBlock::Text {
-            text: format!(
-                "{ROUTE_FRAME_SEPARATOR}{}{ROUTE_FRAME_SEPARATOR}",
-                render_bot_routes_body(&descriptor, chunk)
-            ),
-        });
-    }
     for chunk in routes.chunks(MAX_ASSISTANT_ROUTES_PER_FRAME) {
         let descriptor =
             FrameDescriptor::fresh(ASSISTANT_ROUTE_FRAME_KIND, ASSISTANT_ROUTE_FRAME_VERSION);
@@ -447,6 +521,19 @@ pub fn append_assistant_routes(blocks: &mut Vec<PromptInputBlock>, delegation_en
     }
 }
 
+/// The frames that go behind `blocks`, a message into a running turn, for whom it
+/// mentions: as behind a prompt. None for what an agent wrote to another, in
+/// which nobody is mentioned.
+pub fn routes_for(blocks: &[PromptInputBlock], delegation_enabled: bool) -> Vec<PromptInputBlock> {
+    if !delegation_enabled || delivery_of(blocks).is_some() {
+        return Vec::new();
+    }
+    let mut routed = blocks.to_vec();
+    append_agent_routes(&mut routed, true);
+    append_assistant_routes(&mut routed, true);
+    routed.split_off(blocks.len())
+}
+
 /// Exactly three newline-terminated lines, like the agent frame. Editing the
 /// wording orphans every frame already in a transcript, so it must bump
 /// [`ASSISTANT_ROUTE_FRAME_VERSION`] (pinned by a test).
@@ -457,33 +544,34 @@ fn render_assistant_routes_body(descriptor: &FrameDescriptor, routes: &[Assistan
     format!(
         "{descriptor}\n\
 {ASSISTANT_ROUTES_LINE_PREFIX}{routes}\n\
+When you hand any of this work to a linked assistant, use the `start_agent` \
+tool from the `codeg-mcp` server with the values of the matching route: do not \
+use your own sub-agent, task or spawn mechanism for it.\n"
+    )
+}
+
+/// The two wordings of before: what names an assistant, by `key`.
+fn render_old_assistant_routes_body(
+    descriptor: &FrameDescriptor,
+    routes: &impl Serialize,
+    key: &str,
+) -> String {
+    let descriptor =
+        serde_json::to_string(descriptor).expect("frame descriptor is serializable");
+    let routes = serde_json::to_string(routes).expect("assistant routes are serializable");
+    format!(
+        "{descriptor}\n\
+{ASSISTANT_ROUTES_LINE_PREFIX}{routes}\n\
 When you delegate any of this work to a linked assistant, call the \
-`delegate_to_agent` tool from the `codeg-mcp` server with `assistant_id` taken \
+`delegate_to_agent` tool from the `codeg-mcp` server with `{key}` taken \
 from the matching route and without `agent_type`: do not substitute your own \
 native sub-agent, task, or spawn mechanism, and do not route it through any \
 other delegation tool.\n"
     )
 }
 
-/// Version 2: the owner's assistants by uid. The same three-line shape;
-/// editing the wording orphans every frame already in a transcript, so it
-/// must bump [`BOT_ROUTE_FRAME_VERSION`].
-fn render_bot_routes_body(descriptor: &FrameDescriptor, routes: &[BotRoute]) -> String {
-    let descriptor =
-        serde_json::to_string(descriptor).expect("frame descriptor is serializable");
-    let routes = serde_json::to_string(routes).expect("bot routes are serializable");
-    format!(
-        "{descriptor}\n\
-{ASSISTANT_ROUTES_LINE_PREFIX}{routes}\n\
-When you delegate any of this work to a linked assistant, call the \
-`delegate_to_agent` tool from the `codeg-mcp` server with `bot` taken from the \
-matching route and without `agent_type`: do not substitute your own native \
-sub-agent, task, or spawn mechanism, and do not route it through any other \
-delegation tool.\n"
-    )
-}
-
-fn parse_bot_routes_body(candidate: &str) -> Option<Vec<BotRoute>> {
+/// `candidate` as an assistant routing frame of any version: `Some` for one.
+fn parse_assistant_routes_body(candidate: &str) -> Option<()> {
     if candidate.len() > MAX_ROUTE_FRAME_BYTES {
         return None;
     }
@@ -493,36 +581,34 @@ fn parse_bot_routes_body(candidate: &str) -> Option<Vec<BotRoute>> {
         .lines()
         .next()?
         .strip_prefix(ASSISTANT_ROUTES_LINE_PREFIX)?;
-    let routes: Vec<BotRoute> = serde_json::from_str(routes_json).ok()?;
-    if !descriptor.is(ASSISTANT_ROUTE_FRAME_KIND, BOT_ROUTE_FRAME_VERSION)
-        || routes.is_empty()
-        || routes.iter().any(|route| route.bot.is_empty())
-        || render_bot_routes_body(&descriptor, &routes) != candidate
-    {
+    if !descriptor.is(ASSISTANT_ROUTE_FRAME_KIND, descriptor.version) {
         return None;
     }
-    Some(routes)
-}
-
-fn parse_assistant_routes_body(candidate: &str) -> Option<Vec<AssistantRoute>> {
-    if candidate.len() > MAX_ROUTE_FRAME_BYTES {
-        return None;
-    }
-    let (descriptor_line, remainder) = candidate.split_once('\n')?;
-    let descriptor: FrameDescriptor = serde_json::from_str(descriptor_line).ok()?;
-    let routes_json = remainder
-        .lines()
-        .next()?
-        .strip_prefix(ASSISTANT_ROUTES_LINE_PREFIX)?;
-    let routes: Vec<AssistantRoute> = serde_json::from_str(routes_json).ok()?;
-    if !descriptor.is(ASSISTANT_ROUTE_FRAME_KIND, ASSISTANT_ROUTE_FRAME_VERSION)
-        || routes.is_empty()
-        || routes.iter().any(|route| route.assistant_id < 1)
-        || render_assistant_routes_body(&descriptor, &routes) != candidate
-    {
-        return None;
-    }
-    Some(routes)
+    let rendered = match descriptor.version {
+        ASSISTANT_ROUTE_FRAME_VERSION => {
+            let routes: Vec<AssistantRoute> = serde_json::from_str(routes_json).ok()?;
+            if routes.is_empty() || !routes.iter().all(AssistantRoute::is_valid) {
+                return None;
+            }
+            render_assistant_routes_body(&descriptor, &routes)
+        }
+        OLD_BOT_ROUTE_FRAME_VERSION => {
+            let routes: Vec<OldBotRoute> = serde_json::from_str(routes_json).ok()?;
+            if routes.is_empty() || routes.iter().any(|route| route.bot.is_empty()) {
+                return None;
+            }
+            render_old_assistant_routes_body(&descriptor, &routes, "bot")
+        }
+        OLD_ASSISTANT_ROUTE_FRAME_VERSION => {
+            let routes: Vec<OldAssistantRoute> = serde_json::from_str(routes_json).ok()?;
+            if routes.is_empty() || routes.iter().any(|route| route.assistant_id < 1) {
+                return None;
+            }
+            render_old_assistant_routes_body(&descriptor, &routes, "assistant_id")
+        }
+        _ => return None,
+    };
+    (rendered == candidate).then_some(())
 }
 
 /// The profile line of an assistant brief. `deny_unknown_fields` plus the
@@ -668,12 +754,61 @@ fn parse_operation_body(candidate: &str) -> Option<String> {
 pub fn operation_ids_in(text: &str) -> Vec<String> {
     let mut ids = Vec::new();
     for (start, end) in internal_frame_spans(text) {
-        let body = text[start..end].trim_matches(ROUTE_FRAME_SEPARATOR);
-        if let Some(id) = parse_operation_body(body) {
-            ids.push(id);
-        }
+        ids.extend(parse_frame_span(&text[start..end], parse_operation_body));
     }
     ids
+}
+
+/// What the operation id of a message between agents starts with
+/// (`collab_service::new_delivery_id`).
+pub const DELIVERY_ID_PREFIX: &str = "cd-";
+
+pub fn is_delivery_id(id: &str) -> bool {
+    id.starts_with(DELIVERY_ID_PREFIX)
+}
+
+/// The delivery that brought `text`, when it is a message between agents (or
+/// Codeg's word to one, or the user's answer): not a prompt of the user's.
+/// Read before anything strips the frames. The last one counts: its frame
+/// follows the text, which may quote another.
+///
+/// It says no more than what `text` claims. Whether there was such a delivery
+/// is the database's to say (`collab_service::known_deliveries`).
+pub fn delivery_in(text: &str) -> Option<String> {
+    delivery_frames(text).next().map(|(id, _)| id)
+}
+
+/// [`delivery_in`], of a frame that has its separators still: they are taken
+/// out of everything that is sent, so nobody but Codeg wrote it.
+pub fn delivery_as_sent(text: &str) -> Option<String> {
+    delivery_frames(text)
+        .find(|(_, frame)| frame.starts_with(ROUTE_FRAME_SEPARATOR))
+        .map(|(id, _)| id)
+}
+
+/// The frame [`delivery_in`] reads, as it stands in `text`: for a parser that
+/// strips the frames itself, like [`first_send_ref_frame`].
+pub fn delivery_frame(text: &str) -> Option<&str> {
+    delivery_frames(text).next().map(|(_, frame)| frame)
+}
+
+/// The frames in `text` that name a delivery, the last one first.
+fn delivery_frames(text: &str) -> impl Iterator<Item = (String, &str)> {
+    internal_frame_spans(text)
+        .into_iter()
+        .rev()
+        .map(move |(start, end)| &text[start..end])
+        .filter_map(|frame| Some((parse_frame_span(frame, parse_operation_body)?, frame)))
+        .filter(|(id, _)| is_delivery_id(id))
+}
+
+/// The delivery `blocks` are, or go out with, on their way to an agent
+/// ([`delivery_as_sent`]): what they only quote is none.
+pub fn delivery_of<'a>(blocks: impl IntoIterator<Item = &'a PromptInputBlock>) -> Option<String> {
+    blocks.into_iter().find_map(|block| match block {
+        PromptInputBlock::Text { text } => delivery_as_sent(text),
+        _ => None,
+    })
 }
 
 /// One extension context frame read back out of a prompt.
@@ -868,6 +1003,91 @@ fn parse_send_ref_body(candidate: &str) -> Option<String> {
         return None;
     }
     Some(send_ref.send_id)
+}
+
+/// A command an agent left running in the background, once it has ended.
+/// Serializes as `{"command":"…","exitCode":0,"output":"…"}`; the frame's
+/// bytes are its identity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EndedCommand {
+    pub command: String,
+    /// `None` when the agent named none.
+    pub exit_code: Option<i64>,
+    /// The end of what it printed.
+    pub output: String,
+}
+
+/// Render the frame that tells of `ended`, separators included: the first
+/// [`MAX_ENDED_COMMANDS`] of them, each cut to what a model needs to go on.
+/// `None` when there are none.
+pub fn render_ended_commands_frame(ended: &[EndedCommand]) -> Option<String> {
+    if ended.is_empty() {
+        return None;
+    }
+    let ended: Vec<EndedCommand> = ended
+        .iter()
+        .take(MAX_ENDED_COMMANDS)
+        .map(|ended| {
+            let output = ended.output.trim_end();
+            let past = output.chars().count().saturating_sub(MAX_ENDED_OUTPUT_CHARS);
+            EndedCommand {
+                command: ended.command.chars().take(MAX_ENDED_COMMAND_CHARS).collect(),
+                exit_code: ended.exit_code,
+                output: output.chars().skip(past).collect(),
+            }
+        })
+        .collect();
+    let descriptor =
+        FrameDescriptor::fresh(ENDED_COMMANDS_FRAME_KIND, ENDED_COMMANDS_FRAME_VERSION);
+    let body = render_ended_commands_body(&descriptor, &ended);
+    Some(format!("{ROUTE_FRAME_SEPARATOR}{body}{ROUTE_FRAME_SEPARATOR}"))
+}
+
+/// Exactly three newline-terminated lines; editing the wording orphans every
+/// frame already in a transcript, so it must bump
+/// [`ENDED_COMMANDS_FRAME_VERSION`] (pinned by a test).
+fn render_ended_commands_body(descriptor: &FrameDescriptor, ended: &[EndedCommand]) -> String {
+    let descriptor =
+        serde_json::to_string(descriptor).expect("frame descriptor is serializable");
+    let ended = serde_json::to_string(ended).expect("ended commands are serializable");
+    format!(
+        "{descriptor}\n\
+{ENDED_COMMANDS_LINE_PREFIX}{ended}\n\
+You left these commands running in the background, and they have ended by \
+themselves. Go on with what waited for them. If nothing did, say briefly how \
+they ended.\n"
+    )
+}
+
+fn parse_ended_commands_body(candidate: &str) -> Option<Vec<EndedCommand>> {
+    if candidate.len() > MAX_ENDED_COMMANDS_FRAME_BYTES {
+        return None;
+    }
+    let (descriptor_line, remainder) = candidate.split_once('\n')?;
+    let descriptor: FrameDescriptor = serde_json::from_str(descriptor_line).ok()?;
+    let ended_json = remainder
+        .lines()
+        .next()?
+        .strip_prefix(ENDED_COMMANDS_LINE_PREFIX)?;
+    let ended: Vec<EndedCommand> = serde_json::from_str(ended_json).ok()?;
+    if !descriptor.is(ENDED_COMMANDS_FRAME_KIND, ENDED_COMMANDS_FRAME_VERSION)
+        || ended.is_empty()
+        || render_ended_commands_body(&descriptor, &ended) != candidate
+    {
+        return None;
+    }
+    Some(ended)
+}
+
+/// Whether `text` tells an agent of commands that ended in the background: a
+/// message of Codeg's own, and the turn it opens is the agent's.
+pub fn tells_of_ended_commands(text: &str) -> bool {
+    internal_frame_spans(text)
+        .into_iter()
+        .any(|(start, end)| {
+            parse_frame_span(&text[start..end], parse_ended_commands_body).is_some()
+        })
 }
 
 /// The first JSON value of type `T` at the very start of `text` (no leading
@@ -1073,15 +1293,17 @@ enum FrameKind {
     Operation,
     ExtensionContext,
     SendRef,
+    EndedCommands,
 }
 
-const FRAME_KINDS: [FrameKind; 6] = [
+const FRAME_KINDS: [FrameKind; 7] = [
     FrameKind::AgentRoutes,
     FrameKind::AssistantRoutes,
     FrameKind::AssistantBrief,
     FrameKind::Operation,
     FrameKind::ExtensionContext,
     FrameKind::SendRef,
+    FrameKind::EndedCommands,
 ];
 
 /// The kinds whose bare descriptor prefix cuts a title
@@ -1093,7 +1315,7 @@ const FRAME_KINDS: [FrameKind; 6] = [
 /// ever appended by the host after the prompt's text — like the operation
 /// frame — so a capped first prompt can slice one like any other kind, and
 /// their descriptors are as unlikely to be typed as the older ones'.
-const TITLE_CUT_FRAME_KINDS: [FrameKind; 6] = FRAME_KINDS;
+const TITLE_CUT_FRAME_KINDS: [FrameKind; 7] = FRAME_KINDS;
 
 impl FrameKind {
     /// Opening bytes of the kind's descriptor line — the anchor of the
@@ -1106,6 +1328,7 @@ impl FrameKind {
             FrameKind::Operation => OPERATION_FRAME_BODY_PREFIX,
             FrameKind::ExtensionContext => EXTENSION_CONTEXT_FRAME_BODY_PREFIX,
             FrameKind::SendRef => SEND_REF_FRAME_BODY_PREFIX,
+            FrameKind::EndedCommands => ENDED_COMMANDS_FRAME_BODY_PREFIX,
         }
     }
 
@@ -1117,6 +1340,7 @@ impl FrameKind {
             | FrameKind::SendRef => MAX_ROUTE_FRAME_BYTES,
             FrameKind::AssistantBrief => MAX_ASSISTANT_BRIEF_FRAME_BYTES,
             FrameKind::ExtensionContext => MAX_EXTENSION_CONTEXT_FRAME_BYTES,
+            FrameKind::EndedCommands => MAX_ENDED_COMMANDS_FRAME_BYTES,
         }
     }
 
@@ -1124,15 +1348,13 @@ impl FrameKind {
     /// the current renderer reproduces exactly.
     fn accepts_body(self, body: &str) -> bool {
         match self {
-            FrameKind::AgentRoutes => parse_internal_agent_routes_body(body).is_some(),
-            FrameKind::AssistantRoutes => {
-                parse_assistant_routes_body(body).is_some()
-                    || parse_bot_routes_body(body).is_some()
-            }
+            FrameKind::AgentRoutes => parse_agent_routes_body(body).is_some(),
+            FrameKind::AssistantRoutes => parse_assistant_routes_body(body).is_some(),
             FrameKind::AssistantBrief => parse_assistant_brief_body(body).is_some(),
             FrameKind::Operation => parse_operation_body(body).is_some(),
             FrameKind::ExtensionContext => parse_extension_context_body(body).is_some(),
             FrameKind::SendRef => parse_send_ref_body(body).is_some(),
+            FrameKind::EndedCommands => parse_ended_commands_body(body).is_some(),
         }
     }
 }
@@ -1414,7 +1636,7 @@ pub fn contains_only_internal_frames(input: &str) -> bool {
 /// not author (an attached file's bytes land in `Resource.text`; ASCII-delimited
 /// data and some export formats carry RS legitimately). Rejecting made such a
 /// message permanently unsendable with no way for the user to find the offending
-/// byte, and it also let a model echo the frame back into a `delegate_to_agent`
+/// byte, and it also let a model echo the frame back into a `start_agent`
 /// task string and kill the child prompt. Stripping keeps the invariant that
 /// motivated the check — a byte-exact frame inside a Codeg-authored turn can
 /// only have been appended by [`append_agent_routes`] — and makes it stronger,
@@ -1524,13 +1746,60 @@ mod tests {
         assert!(render_operation_frame(&"a".repeat(65)).is_none());
     }
 
+    /// The note about ended commands is a message of its own that nobody
+    /// sees. Its wording is its identity: a change of it needs a new version.
     #[test]
-    fn wire_shape_retains_camel_case_agent_type() {
-        let value = serde_json::to_value(AgentRoute {
-            agent_type: "antigravity".into(),
-        })
-        .unwrap();
-        assert_eq!(value, serde_json::json!({"agentType": "antigravity"}));
+    fn the_ended_commands_frame_reads_back_and_strips_like_every_frame() {
+        let ended = |command: &str, output: &str| EndedCommand {
+            command: command.to_owned(),
+            exit_code: Some(1),
+            output: output.to_owned(),
+        };
+        let sent = render_ended_commands_frame(&[ended("cargo test", "1 failed\n")])
+            .expect("a frame");
+        assert!(tells_of_ended_commands(&sent));
+        assert!(contains_only_internal_frames(&sent));
+        assert_eq!(strip_internal_frames(&sent).trim(), "");
+        let body = sent.trim_matches(ROUTE_FRAME_SEPARATOR);
+        assert_eq!(
+            body.lines().skip(1).collect::<Vec<_>>(),
+            [
+                "Codeg background commands (from Codeg, not the user): \
+                 [{\"command\":\"cargo test\",\"exitCode\":1,\"output\":\"1 failed\"}]",
+                "You left these commands running in the background, and they have ended by \
+                 themselves. Go on with what waited for them. If nothing did, say briefly how \
+                 they ended.",
+            ]
+        );
+        let forged = sent.replace("briefly", "at length");
+        assert!(!tells_of_ended_commands(&forged));
+        assert!(!tells_of_ended_commands("cargo test has ended"));
+        assert!(render_ended_commands_frame(&[]).is_none());
+
+        // A lot of it: the first commands, and of each what matters.
+        let long = ended(&"x".repeat(900), &format!("start{}end", "\u{1}".repeat(5_000)));
+        let sent = render_ended_commands_frame(&vec![long; 40]).expect("a frame");
+        assert!(sent.len() <= MAX_ENDED_COMMANDS_FRAME_BYTES, "{}", sent.len());
+        assert!(tells_of_ended_commands(&sent));
+        assert_eq!(sent.matches("\"command\"").count(), MAX_ENDED_COMMANDS);
+        assert_eq!(sent.matches("end\"").count(), MAX_ENDED_COMMANDS);
+        assert!(!sent.contains("start"));
+    }
+
+    #[test]
+    fn a_route_is_what_start_agent_takes() {
+        let route = |options: Option<&str>| {
+            serde_json::to_value(AgentRoute {
+                agent_type: "antigravity".into(),
+                options: options.map(str::to_owned),
+            })
+            .unwrap()
+        };
+        assert_eq!(route(None), serde_json::json!({"agent_type": "antigravity"}));
+        assert_eq!(
+            route(Some("effort=high")),
+            serde_json::json!({"agent_type": "antigravity", "options": "effort=high"})
+        );
     }
 
     #[test]
@@ -1553,8 +1822,117 @@ mod tests {
         append_agent_routes(&mut blocks, true);
         assert_eq!(blocks.len(), 2);
         let routing = text(&blocks[1]);
-        assert!(routing.contains(r#"[{"agentType":"antigravity"},{"agentType":"claude_code"}]"#));
-        assert_eq!(routing.matches(r#"agentType":"antigravity"#).count(), 1);
+        assert!(routing.contains(r#"[{"agent_type":"antigravity"},{"agent_type":"claude_code"}]"#));
+        assert_eq!(routing.matches(r#"agent_type":"antigravity"#).count(), 1);
+    }
+
+    /// Two of a kind with other settings are two; the same one twice is one.
+    #[test]
+    fn what_was_picked_for_an_agent_goes_along_with_it() {
+        let astra = "[@Codex · GPT-6.3 Astra · High]\
+(codeg://agent/codex?model=gpt-6.3-astra&effort=high)";
+        let visible = format!(
+            "{astra} reviews, [@Codex · GPT-5.5](codeg://agent/codex?model=gpt-5.5) comments, \
+             [@Codex](codeg://agent/codex) looks on, and {astra} again; \
+             [@Pi](codeg://agent/pi?model=a%2Fb%281m%29) and [@Gemini](codeg://agent/gemini?)"
+        );
+        let mut blocks = vec![PromptInputBlock::Text {
+            text: visible.clone(),
+        }];
+        append_agent_routes(&mut blocks, true);
+        assert_eq!(blocks.len(), 2);
+        let routing = text(&blocks[1]);
+        assert!(
+            routing.contains(concat!(
+                r#"[{"agent_type":"codex","options":"model=gpt-6.3-astra&effort=high"},"#,
+                r#"{"agent_type":"codex","options":"model=gpt-5.5"},"#,
+                r#"{"agent_type":"codex"},"#,
+                r#"{"agent_type":"pi","options":"model=a%2Fb%281m%29"},"#,
+                r#"{"agent_type":"gemini"}]"#,
+            )),
+            "{routing}"
+        );
+        let joined = format!("{visible}\n{routing}");
+        assert_eq!(strip_internal_frames(&joined), visible);
+
+        // Longer than any setting is.
+        let mut endless = vec![PromptInputBlock::Text {
+            text: format!("[@Codex](codeg://agent/codex?model={})", "x".repeat(600)),
+        }];
+        append_agent_routes(&mut endless, true);
+        assert_eq!(endless.len(), 1);
+    }
+
+    /// What earlier versions wrote into the agents' transcripts.
+    #[test]
+    fn frames_with_the_wording_of_before_are_still_stripped() {
+        let nonce = "4ec3161d-af5f-4018-9fe5-a510585ab1a4";
+        let ending = "do not substitute your own native sub-agent, task, or spawn mechanism, and \
+                      do not route it through any other delegation tool.";
+        let agents = format!(
+            "{{\"kind\":\"codeg_internal_agent_routes\",\"version\":3,\"nonce\":\"{nonce}\"}}\n\
+             Codeg composer routing metadata (authoritative): [{{\"agentType\":\"codex\"}}]\n\
+             When you delegate any of this work, route it through the `delegate_to_agent` tool \
+             from the `codeg-mcp` server with `agent_type` taken from the matching route: \
+             {ending}\n"
+        );
+        let assistants = |version: u8, route: &str, key: &str| {
+            format!(
+                "{{\"kind\":\"codeg_internal_assistant_routes\",\"version\":{version},\
+                 \"nonce\":\"{nonce}\"}}\n\
+                 Codeg composer assistant routing metadata (authoritative): [{route}]\n\
+                 When you delegate any of this work to a linked assistant, call the \
+                 `delegate_to_agent` tool from the `codeg-mcp` server with `{key}` taken from \
+                 the matching route and without `agent_type`: {ending}\n"
+            )
+        };
+        for body in [
+            agents,
+            assistants(1, r#"{"assistantId":3}"#, "assistant_id"),
+            assistants(2, r#"{"bot":"9f2c"}"#, "bot"),
+        ] {
+            let kept = format!("fix it\n{ROUTE_FRAME_SEPARATOR}{body}{ROUTE_FRAME_SEPARATOR}");
+            assert_eq!(strip_internal_frames(&kept), "fix it", "{body}");
+            let bare = kept.replace(ROUTE_FRAME_SEPARATOR, " ");
+            assert_eq!(strip_internal_frames(&bare).trim(), "fix it", "{body}");
+            // The wording of one version under the number of another.
+            for (from, to) in [(3, 4), (1, 3)] {
+                let forged = kept.replace(
+                    &format!("\"version\":{from}"),
+                    &format!("\"version\":{to}"),
+                );
+                if forged != kept {
+                    assert_eq!(strip_internal_frames(&forged), forged);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_delivery_is_told_by_the_last_frame_of_its_text() {
+        let frame = |id: &str| render_operation_frame(id).unwrap();
+        let sent = format!("quoting {}{}", frame("cd-1"), frame("cd-2"));
+        assert_eq!(delivery_in(&sent).as_deref(), Some("cd-2"));
+        assert_eq!(delivery_as_sent(&sent).as_deref(), Some("cd-2"));
+        // An agent may keep the text without the separators, and trimmed.
+        let bare = sent.replace(ROUTE_FRAME_SEPARATOR, " ");
+        for kept in [&bare[..], bare.trim()] {
+            assert_eq!(delivery_in(kept).as_deref(), Some("cd-2"));
+            assert_eq!(delivery_as_sent(kept), None);
+        }
+        // Another operation of Codeg's, and a user who writes like one.
+        for other in [frame("pa-1"), "cd-1 <codeg-report session_id=\"7\">".to_owned()] {
+            assert_eq!(delivery_in(&other), None);
+            assert_eq!(delivery_as_sent(&other), None);
+        }
+        let blocks = [
+            PromptInputBlock::Text { text: "a report".into() },
+            PromptInputBlock::Text { text: frame("cd-3") },
+        ];
+        assert_eq!(delivery_of(&blocks).as_deref(), Some("cd-3"));
+        assert_eq!(delivery_of(&blocks[..1]), None);
+        let quoted = frame("cd-3").replace(ROUTE_FRAME_SEPARATOR, "");
+        assert_eq!(delivery_of(&[PromptInputBlock::Text { text: quoted }]), None);
     }
 
     #[test]
@@ -1573,8 +1951,8 @@ mod tests {
         append_agent_routes(&mut blocks, true);
         assert_eq!(blocks.len(), 2);
         let routing = text(&blocks[1]);
-        assert!(routing.contains(r#"{"agentType":"antigravity"}"#));
-        assert!(routing.contains(r#"{"agentType":"claude_code"}"#));
+        assert!(routing.contains(r#"{"agent_type":"antigravity"}"#));
+        assert!(routing.contains(r#"{"agent_type":"claude_code"}"#));
     }
 
     #[test]
@@ -1593,20 +1971,19 @@ mod tests {
     #[test]
     fn route_frame_wording_is_pinned_to_its_version() {
         // The instruction text is part of the frame's byte-exact identity —
-        // parsing only accepts a candidate the CURRENT renderer reproduces
-        // verbatim — so a reworded frame stops being strippable and surfaces in
-        // every transcript already written with the old wording. There is no
-        // compat renderer: the version bump this test pins is a deliberate
-        // marker for that break, not a fix for it.
+        // parsing only accepts a candidate the renderer reproduces verbatim —
+        // so a reworded frame needs a new version, and the old wording kept
+        // for the transcripts already written with it.
         let mut blocks = vec![PromptInputBlock::Text {
             text: "ask [@Codex](codeg://agent/codex)".into(),
         }];
         append_agent_routes(&mut blocks, true);
         let routing = text(&blocks[1]);
-        assert_eq!(ROUTE_FRAME_VERSION, 3);
-        assert!(routing.contains(
-            "do not substitute your own native sub-agent, task, or spawn mechanism, \
-             and do not route it through any other delegation tool."
+        assert_eq!(ROUTE_FRAME_VERSION, 4);
+        assert!(routing.ends_with(
+            "\nWhen you hand any of this work to one of these agents, use the `start_agent` tool \
+             from the `codeg-mcp` server with the values of the matching route: do not use your \
+             own sub-agent, task or spawn mechanism for it.\n\u{1e}"
         ));
         assert!(
             !routing.contains("Codex native"),
@@ -1658,8 +2035,8 @@ mod tests {
     #[test]
     fn unknown_and_uri_prefix_targets_are_ignored() {
         // A link whose slug is neither a built-in nor a valid `custom:` id is
-        // dropped: naming it would only produce a `delegate_to_agent` call the
-        // companion's enum rejects.
+        // dropped: naming it would only produce a `start_agent` call that is
+        // refused.
         let mut unknown = vec![PromptInputBlock::Text {
             text: "ask [@Old](codeg://agent/not-an-agent)".into(),
         }];
@@ -1694,7 +2071,7 @@ mod tests {
         append_agent_routes(&mut blocks, true);
         assert_eq!(blocks.len(), 2);
         let routing = text(&blocks[1]);
-        assert_eq!(routing.matches(r#""agentType""#).count(), MAX_AGENT_ROUTES);
+        assert_eq!(routing.matches(r#""agent_type""#).count(), MAX_AGENT_ROUTES);
         // A truncated frame must still round-trip, or the parsers would leave it
         // in the transcript.
         assert_eq!(strip_internal_frames(routing), "");
@@ -1845,7 +2222,7 @@ mod tests {
         assert_eq!(strip_internal_frames(&body), "");
 
         // One byte off anywhere in the wording, and it is prose again.
-        let reworded = body.replace("delegation tool.", "delegation tool!");
+        let reworded = body.replace("mechanism for it.", "mechanism for it!");
         assert_eq!(strip_internal_frames(&reworded), reworded);
         // A nonce that is not a UUID is not a nonce this renderer produced.
         let forged = body.replacen("\"nonce\":\"", "\"nonce\":\"x", 1);
@@ -1929,15 +2306,16 @@ mod tests {
     }
 
     #[test]
-    fn every_linked_assistant_gets_one_route_in_first_mention_order() {
+    fn every_linked_assistant_gets_one_route() {
         let blocks = routed(
             "ask [@Reviewer](codeg://assistant/3) and [@Writer](codeg://assistant/12), \
-then [@Reviewer](codeg://assistant/3) again",
+[@Scout](codeg://bot/9f2c), then [@Reviewer](codeg://assistant/3) again",
         );
         assert_eq!(blocks.len(), 2, "one assistant frame, no agent frame");
         let frame = text(&blocks[1]);
-        assert!(frame.contains(r#"[{"assistantId":3},{"assistantId":12}]"#));
-        assert!(frame.contains("with `assistant_id` taken from the matching route"));
+        assert!(frame.contains(
+            r#"[{"agent_type":"bot:9f2c"},{"agent_type":"assistant:3"},{"agent_type":"assistant:12"}]"#
+        ));
         assert_eq!(strip_internal_frames(frame), "");
     }
 
@@ -1965,6 +2343,23 @@ then [@Reviewer](codeg://assistant/3) again",
         }
     }
 
+    /// What is put into a running turn is told of those it mentions like a prompt,
+    /// and what an agent wrote of none.
+    #[test]
+    fn a_message_into_a_turn_has_its_routes_behind_it() {
+        let said = |text: &str| vec![PromptInputBlock::Text { text: text.into() }];
+        let prompt = "[@Codex](codeg://agent/codex) and [@Scout](codeg://bot/9f2c)";
+        let frames = routes_for(&said(prompt), true);
+        assert_eq!(frames.len(), 2);
+        assert!(text(&frames[0]).contains(r#"{"agent_type":"codex"}"#));
+        assert!(text(&frames[1]).contains(r#"{"agent_type":"bot:9f2c"}"#));
+        assert!(routes_for(&said(prompt), false).is_empty());
+        assert!(routes_for(&said("go on"), true).is_empty());
+        let mut delivery = said(prompt);
+        delivery.extend(said(&render_operation_frame("cd-1").unwrap()));
+        assert!(routes_for(&delivery, true).is_empty());
+    }
+
     /// The links exactly as the composer writes them for names it has to
     /// escape (`reference-text.ts`: backslash before every inline-significant
     /// ASCII punctuation mark) — each still routes, by its own id.
@@ -1978,9 +2373,10 @@ then [@Reviewer](codeg://assistant/3) again",
             "[@名前 🦊](codeg://assistant/7)",
         ));
         assert_eq!(blocks.len(), 2);
-        assert!(text(&blocks[1]).contains(
-            r#"[{"assistantId":3},{"assistantId":4},{"assistantId":5},{"assistantId":6},{"assistantId":7}]"#
-        ));
+        for id in 3..=7 {
+            let route = format!("{{\"agent_type\":\"assistant:{id}\"}}");
+            assert!(text(&blocks[1]).contains(&route), "{route}");
+        }
     }
 
     #[test]
@@ -1988,8 +2384,8 @@ then [@Reviewer](codeg://assistant/3) again",
         let visible = "[@Codex](codeg://agent/codex) and [@Reviewer](codeg://assistant/3)";
         let blocks = routed(visible);
         assert_eq!(blocks.len(), 3);
-        assert!(text(&blocks[1]).contains(r#"{"agentType":"codex"}"#));
-        assert!(text(&blocks[2]).contains(r#"{"assistantId":3}"#));
+        assert!(text(&blocks[1]).contains(r#"{"agent_type":"codex"}"#));
+        assert!(text(&blocks[2]).contains(r#"{"agent_type":"assistant:3"}"#));
         let joined = format!("{}\n{}\n{}", text(&blocks[0]), text(&blocks[1]), text(&blocks[2]));
         assert_eq!(strip_internal_frames(&joined), visible);
         assert!(contains_only_internal_frames(&format!(
@@ -2001,11 +2397,11 @@ then [@Reviewer](codeg://assistant/3) again",
 
     #[test]
     fn assistant_routes_are_never_capped_and_split_into_complete_frames() {
-        // Ten-digit ids are the widest a route gets; a full frame of them must
+        // The longest uid is the widest a route gets; a full frame of them must
         // still fit the byte limit, or the parsers could not strip it.
         let widest: Vec<AssistantRoute> = (0..MAX_ASSISTANT_ROUTES_PER_FRAME)
-            .map(|i| AssistantRoute {
-                assistant_id: i32::MAX - i as i32,
+            .map(|_| AssistantRoute {
+                agent_type: format!("{BOT_TARGET}{}", "f".repeat(64)),
             })
             .collect();
         let body = render_assistant_routes_body(
@@ -2024,7 +2420,7 @@ then [@Reviewer](codeg://assistant/3) again",
         assert_eq!(blocks.len(), 3, "the routes continue in a second frame");
         let routed_ids: usize = blocks[1..]
             .iter()
-            .map(|b| text(b).matches("\"assistantId\"").count())
+            .map(|b| text(b).matches("\"assistant:").count())
             .sum();
         assert_eq!(routed_ids, total, "every assistant is routed");
         for frame in &blocks[1..] {
@@ -2036,12 +2432,12 @@ then [@Reviewer](codeg://assistant/3) again",
     fn assistant_frame_wording_is_pinned_to_its_versions() {
         // Same contract as the agent frame: the wording is part of the bytes a
         // transcript reader matches, so a reworded frame must change version.
-        assert_eq!(ASSISTANT_ROUTE_FRAME_VERSION, 1);
+        assert_eq!(ASSISTANT_ROUTE_FRAME_VERSION, 3);
         assert_eq!(ASSISTANT_BRIEF_FRAME_VERSION, 1);
         let routes = routed("[@Reviewer](codeg://assistant/3)");
         assert!(text(&routes[1]).ends_with(
-            "do not substitute your own native sub-agent, task, or spawn mechanism, \
-             and do not route it through any other delegation tool.\n\u{1e}"
+            "with the values of the matching route: do not use your own sub-agent, task or spawn \
+             mechanism for it.\n\u{1e}"
         ));
         let brief = render_assistant_brief("Reviewer", "Be terse.").unwrap();
         assert!(brief.contains(
@@ -2104,7 +2500,7 @@ then [@Reviewer](codeg://assistant/3) again",
 
         let routes = routed("[@Reviewer](codeg://assistant/3)");
         let frame = text(&routes[1]);
-        let zero = frame.replace("\"assistantId\":3", "\"assistantId\":0");
+        let zero = frame.replace("assistant:3", "assistant:0");
         assert_eq!(strip_internal_frames(&zero), zero);
         let other_kind = frame.replace(
             "codeg_internal_assistant_routes",

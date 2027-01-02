@@ -87,7 +87,7 @@ describe("what reopen-last-closed-tab is allowed to remember", () => {
   it("does not record the sidebar / manage-dialog delete path", () => {
     // `closeConversationTab` is only ever called right after
     // `deleteConversation`, so it opts out on every caller's behalf.
-    useTabStore.getState().closeConversationTab(1, 8, "claude_code")
+    useTabStore.getState().closeConversationTab(8)
     expect(useTabStore.getState().rawTabs).toHaveLength(1)
     expect(peekClosedTab()).toBeNull()
   })

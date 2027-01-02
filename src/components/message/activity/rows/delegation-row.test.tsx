@@ -3,51 +3,24 @@ import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
-import type { DelegationBinding } from "@/contexts/delegation-context"
 import type {
   AdaptedContentPart,
   AdaptedToolCallPart,
 } from "@/lib/adapters/ai-elements-adapter"
-import type { AssistantInfo } from "@/lib/types"
+import type { AssistantInfo, RosterEntry } from "@/lib/types"
 import {
   resetAssistantsStore,
   useAssistantsStore,
 } from "@/stores/assistants-store"
 import { usePersonalAgentRoster } from "@/stores/personal-agent-roster-store"
-import type { RosterEntry } from "@/lib/types"
 import { mockTruncateLayout } from "@/test-layout"
 
 /**
- * The delegation row: one `delegate_to_agent` call, start to finish — who it
- * went to, the task it was handed, how it stands, and the way into the
+ * The delegation row: one `delegate_to_agent` call of an older conversation —
+ * who it went to, the task it was handed, how it stands, and the way into the
  * sub-agent's own conversation. Drawn through the reply renderer, the way the
  * thread draws it.
  */
-
-vi.mock("@/hooks/use-delegated-sub-session", () => ({
-  useDelegatedSubSession: vi.fn(),
-}))
-
-// The row reads the live binding from the delegation hook (mocked above) and
-// whether the child is parked on a decision from the connections store.
-let mockChildConnection: unknown = undefined
-
-vi.mock("@/contexts/acp-connections-context", async () => {
-  const actual = await vi.importActual<
-    typeof import("@/contexts/acp-connections-context")
-  >("@/contexts/acp-connections-context")
-  return {
-    ...actual,
-    useConnectionStore: () => ({
-      subscribeKey: () => () => {},
-      getConnection: () => mockChildConnection,
-      getConnectPending: () => undefined,
-      getConnectError: () => undefined,
-      getActiveKey: () => null,
-      subscribeActiveKey: () => () => {},
-    }),
-  }
-})
 
 // The session drawer pulls in the whole transcript stack; a sentinel exposing
 // which conversation it opened is all this file needs.
@@ -67,52 +40,7 @@ vi.mock("@/components/message/sub-agent-session-dialog", () => ({
     ) : null,
 }))
 
-const { useDelegatedSubSession } =
-  await import("@/hooks/use-delegated-sub-session")
-const mockedHook = vi.mocked(useDelegatedSubSession)
 const { ContentPartsRenderer } = await import("../../content-parts-renderer")
-
-function bindingOf(overrides: Partial<DelegationBinding>): DelegationBinding {
-  return {
-    parentConnectionId: "p1",
-    parentToolUseId: "pt-1",
-    childConnectionId: "c1",
-    childConversationId: 99,
-    agentType: "codex",
-    status: "running",
-    task: null,
-    taskId: null,
-    assistantId: null,
-    assistantName: null,
-    botUid: null,
-    ...overrides,
-  }
-}
-
-function bind(binding: DelegationBinding | undefined) {
-  mockedHook.mockReturnValue({
-    binding,
-    detail: null,
-    loading: false,
-    error: null,
-  })
-}
-
-/** A child connection, optionally parked on a decision. */
-function childConnWith(pending: Record<string, unknown>) {
-  return {
-    connectionId: "c1",
-    contextKey: "c1",
-    agentType: "codex",
-    status: "connected",
-    liveMessage: null,
-    pendingPermission: null,
-    pendingAskQuestion: null,
-    pendingPlanApproval: null,
-    isDelegationChild: true,
-    ...pending,
-  }
-}
 
 function delegation(
   props: {
@@ -132,6 +60,39 @@ function delegation(
     output: props.output ?? null,
     meta: props.meta ?? null,
   }
+}
+
+/** The call as the history has it: with what was kept of the delegation. */
+function stored(
+  kept: {
+    status?: "running" | "ok" | "err"
+    agentType?: string
+    task?: string
+    taskId?: string
+    errorCode?: string
+    assistantId?: number
+    assistantName?: string
+    botUid?: string
+  },
+  props: Parameters<typeof delegation>[0] = {}
+): AdaptedContentPart {
+  return delegation({
+    state: "output-available",
+    ...props,
+    meta: {
+      "codeg.delegation": {
+        status: kept.status ?? "ok",
+        child_conversation_id: 99,
+        agent_type: kept.agentType ?? "codex",
+        task_preview: kept.task,
+        task_id: kept.taskId,
+        error_code: kept.errorCode,
+        assistant_id: kept.assistantId,
+        assistant_name: kept.assistantName,
+        bot_uid: kept.botUid,
+      },
+    },
+  })
 }
 
 function renderRow(part: AdaptedContentPart) {
@@ -166,8 +127,6 @@ function expectOpens(conversationId: number) {
 
 beforeEach(() => {
   resetAssistantsStore()
-  mockChildConnection = undefined
-  bind(undefined)
 })
 
 describe("delegation row: who and how it stands", () => {
@@ -180,8 +139,7 @@ describe("delegation row: who and how it stands", () => {
   })
 
   it("names the agent and says it is running while it works", () => {
-    bind(bindingOf({ status: "running" }))
-    renderRow(delegation())
+    renderRow(stored({ status: "running" }))
     expect(within(row()).getAllByText("Codex").length).toBeGreaterThan(0)
     expect(within(row()).getByText("running")).toBeInTheDocument()
   })
@@ -197,20 +155,6 @@ describe("delegation row: who and how it stands", () => {
     )
     expect(screen.getByText("summarize the failing tests")).toBeInTheDocument()
     expect(within(row()).getAllByText("Codex").length).toBeGreaterThan(0)
-  })
-
-  it("labels itself from the live binding when the input is empty (Cursor)", () => {
-    // Cursor announces the call with `{}` and never re-sends the arguments.
-    bind(
-      bindingOf({
-        agentType: "claude_code",
-        task: "执行 pnpm build",
-        taskId: "task-uuid-42",
-      })
-    )
-    renderRow(delegation({ input: "{}" }))
-    expect(screen.getByText("执行 pnpm build")).toBeInTheDocument()
-    expect(screen.getByText("#task-uui")).toBeInTheDocument()
   })
 
   it("renders from the broker's meta alone after a reload (Cursor)", () => {
@@ -232,7 +176,7 @@ describe("delegation row: who and how it stands", () => {
     expectOpens(321)
   })
 
-  it("says it is starting, with no way in yet, before the child binds", () => {
+  it("says it is starting, with no way in yet, before the child is there", () => {
     renderRow(
       delegation({
         input: JSON.stringify({ agent_type: "codex", task: "set things up" }),
@@ -247,8 +191,7 @@ describe("delegation row: who and how it stands", () => {
   })
 
   it("opens the child's conversation, not the parent's", () => {
-    bind(bindingOf({ status: "running" }))
-    renderRow(delegation())
+    renderRow(stored({ status: "running" }))
     expect(
       screen.queryByTestId("sub-agent-session-dialog")
     ).not.toBeInTheDocument()
@@ -307,23 +250,24 @@ describe("delegation row: who and how it stands", () => {
   })
 
   it("names the failure by its code", () => {
-    bind(bindingOf({ status: "err", errorCode: "timeout" }))
-    renderRow(delegation())
+    renderRow(stored({ status: "err", errorCode: "timeout" }))
     expect(within(row()).getByText("timeout")).toBeInTheDocument()
     expect(row()).toHaveAttribute("data-status", "failed")
   })
 
   it("says it is done once the child reports back", () => {
-    bind(bindingOf({ status: "ok" }))
     renderRow(
-      delegation({
-        output: JSON.stringify({
-          kind: "ok",
-          text: "All good, the build passed.",
-          child_conversation_id: 99,
-        }),
-        state: "output-available",
-      })
+      stored(
+        { status: "ok" },
+        {
+          output: JSON.stringify({
+            kind: "ok",
+            text: "All good, the build passed.",
+            child_conversation_id: 99,
+          }),
+          state: "output-available",
+        }
+      )
     )
     expect(within(row()).getByText("done")).toBeInTheDocument()
     expect(openConversation()).toBeInTheDocument()
@@ -350,12 +294,10 @@ describe("delegation row: who and how it stands", () => {
 describe("delegation row: while it works", () => {
   const skeleton = () => row().querySelector('[data-slot="skeleton"]')
 
-  it("holds the line under its title with a skeleton until it has something to show", () => {
-    bind(bindingOf({ status: "running", task: "Run the checks." }))
-    renderRow(delegation())
-    expect(skeleton()).not.toBeNull()
-    // Beside the way into its conversation, which it already has.
+  it("draws no skeleton once there is a way into its conversation", () => {
+    renderRow(stored({ status: "running", task: "Run the checks." }))
     expect(openConversation()).toBeInTheDocument()
+    expect(skeleton()).toBeNull()
   })
 
   it("holds the place while it starts, before there is a way in", () => {
@@ -369,83 +311,14 @@ describe("delegation row: while it works", () => {
   })
 
   it("draws no skeleton once it is done", () => {
-    bind(bindingOf({ status: "ok", task: "Run the checks." }))
-    renderRow(delegation({ state: "output-available" }))
+    renderRow(
+      stored(
+        { status: "ok", task: "Run the checks." },
+        { state: "output-available" }
+      )
+    )
     expect(skeleton()).toBeNull()
   })
-
-  it("draws no skeleton while the child waits on the user", () => {
-    // Nothing is loading: the sub-agent is stopped until the user answers.
-    bind(bindingOf({ status: "running", task: "Run the checks." }))
-    mockChildConnection = childConnWith({
-      pendingPermission: {
-        request_id: "r1",
-        tool_call: { title: "Run bash", kind: "execute" },
-        options: [{ id: "approve", label: "Approve", kind: "allow_once" }],
-      },
-    })
-    renderRow(delegation())
-    expect(within(row()).getByText("awaiting approval")).toBeInTheDocument()
-    expect(skeleton()).toBeNull()
-  })
-})
-
-describe("delegation row: a child waiting on the user", () => {
-  // Parked is parked, whatever the decision: the backend's `blocked_on` and
-  // the status checks count all three, so the row must too.
-  it.each([
-    {
-      kind: "permission",
-      pending: {
-        pendingPermission: {
-          request_id: "req-9",
-          tool_call: { title: "Run bash", kind: "execute" },
-          options: [{ id: "approve", label: "Approve", kind: "allow_once" }],
-        },
-      },
-    },
-    {
-      kind: "question",
-      pending: {
-        pendingAskQuestion: {
-          question_id: "q-1",
-          questions: [
-            {
-              id: "q",
-              question: "Which DB?",
-              header: "DB",
-              multi_select: false,
-              options: [],
-            },
-          ],
-          created_at: "2026-10-18T00:00:00Z",
-        },
-      },
-    },
-    {
-      kind: "plan approval",
-      pending: {
-        pendingPlanApproval: {
-          approval_id: "plan-1",
-          tool_call_id: "tc-1",
-          plan_markdown: "1. migrate",
-          created_at: "2026-10-18T00:00:00Z",
-        },
-      },
-    },
-  ])(
-    "says it is waiting when the child is parked on a $kind",
-    ({ pending }) => {
-      bind(bindingOf({ status: "running", task: "migrate" }))
-      mockChildConnection = childConnWith(pending)
-      renderRow(delegation())
-      expect(within(row()).getByText("awaiting approval")).toBeInTheDocument()
-      expect(screen.queryByText("running")).not.toBeInTheDocument()
-      expect(row()).toHaveAttribute("data-status", "awaiting")
-      // Still the way in, where the decision is answered.
-      expect(openConversation()).toBeInTheDocument()
-    }
-  )
 })
 
 describe("delegation row: reading the task out of wrapped input", () => {
@@ -578,7 +451,7 @@ describe("delegation row: the running acknowledgement", () => {
     expectOpens(909)
   })
 
-  it("reads how it ended off a later check when nothing live or stored says", () => {
+  it("reads how it ended off a later check when nothing stored says", () => {
     // Reopened with the child's record gone: no binding, no meta — only the
     // ack and the agent's own check on the task.
     const check = (report: Record<string, unknown>): AdaptedContentPart => ({
@@ -650,26 +523,25 @@ describe("delegation row: an assistant's delegation", () => {
 
   it("shows the assistant by its current name and avatar, then its agent", () => {
     useAssistantsStore.getState().merge([reviewer()])
-    bind(
-      bindingOf({
+    renderRow(
+      stored({
         assistantId: 3,
         assistantName: "Old name",
         agentType: "codex",
       })
     )
-    renderRow(delegation())
     expect(row()).toHaveTextContent("Reviewer · Codex")
     expect(row()).not.toHaveTextContent("Old name")
     expect(row()).toHaveTextContent("🦉")
   })
 
   it("falls back to the name the delegation carried, then to the id", () => {
-    bind(bindingOf({ assistantId: 3, assistantName: "Planner" }))
-    const { unmount } = renderRow(delegation())
+    const { unmount } = renderRow(
+      stored({ assistantId: 3, assistantName: "Planner" })
+    )
     expect(row()).toHaveTextContent("Planner · Codex")
     unmount()
 
-    bind(undefined)
     renderRow(
       delegation({
         input: "{}",
@@ -701,26 +573,25 @@ describe("delegation row: an assistant's delegation", () => {
       ],
     })
     try {
-      bind(
-        bindingOf({
+      const { unmount } = renderRow(
+        stored({
           assistantId: 12,
           botUid: "u-12",
           assistantName: "Dev then",
         })
       )
-      const { unmount } = renderRow(delegation())
       expect(row()).toHaveTextContent("Developer · Codex")
       unmount()
       // An old one's id is the one it was converted from — never a row id.
-      bind(bindingOf({ assistantId: 3, assistantName: "Reviewer" }))
-      const again = renderRow(delegation())
+      const again = renderRow(
+        stored({ assistantId: 3, assistantName: "Reviewer" })
+      )
       expect(row()).toHaveTextContent("Developer · Codex")
       again.unmount()
       // Gone from the roster since: the name it carried, marked so.
-      bind(
-        bindingOf({ assistantId: 13, botUid: "u-13", assistantName: "Tester" })
+      renderRow(
+        stored({ assistantId: 13, botUid: "u-13", assistantName: "Tester" })
       )
-      renderRow(delegation())
       expect(row()).toHaveTextContent("Tester (deleted) · Codex")
     } finally {
       usePersonalAgentRoster.setState({ entries: null })
@@ -731,8 +602,7 @@ describe("delegation row: an assistant's delegation", () => {
     useAssistantsStore
       .getState()
       .merge([reviewer({ deleted_at: "2026-10-16T01:00:00Z", revision: 2 })])
-    bind(bindingOf({ assistantId: 3, assistantName: "Reviewer" }))
-    renderRow(delegation())
+    renderRow(stored({ assistantId: 3, assistantName: "Reviewer" }))
     expect(row()).toHaveTextContent("Reviewer (deleted) · Codex")
   })
 
@@ -771,8 +641,7 @@ describe("delegation row: an assistant's delegation", () => {
   })
 
   it("shows an agent's delegation with no assistant in it", () => {
-    bind(bindingOf({ agentType: "codex" }))
-    renderRow(delegation())
+    renderRow(stored({ agentType: "codex" }))
     expect(row()).toHaveTextContent("Codex")
     expect(row()).not.toHaveTextContent("·")
     expect(row().querySelector('[data-slot="assistant-avatar"]')).toBeNull()
@@ -796,17 +665,14 @@ describe("delegation row: its checks", () => {
       output: JSON.stringify({ task_id: TASK, ...report }),
       state: "output-available",
     })
-    bind(
-      bindingOf({ status: "ok", task: "Run the four checks.", taskId: TASK })
-    )
     render(
       <NextIntlClientProvider locale="en" messages={enMessages}>
         <ContentPartsRenderer
           parts={[
-            delegation({
-              state: "output-available",
-              output: JSON.stringify({ task_id: TASK, status: "started" }),
-            }),
+            stored(
+              { status: "ok", task: "Run the four checks.", taskId: TASK },
+              { output: JSON.stringify({ task_id: TASK, status: "started" }) }
+            ),
             {
               type: "delegation-status-group",
               polls: [
@@ -911,8 +777,7 @@ describe("delegation row: the task it was handed", () => {
 
   it("keeps opening the task and opening the conversation apart", () => {
     clipTheTask()
-    bind(bindingOf({ status: "running", task: TASK }))
-    renderRow(delegation())
+    renderRow(stored({ status: "running", task: TASK }))
     const button = toggle()!
     // Siblings, never nested: each does one thing.
     expect(button).not.toContainElement(openConversation())
@@ -922,8 +787,7 @@ describe("delegation row: the task it was handed", () => {
   })
 
   it("has nothing to open when no task is known", () => {
-    bind(bindingOf({ status: "running", task: null }))
-    renderRow(delegation())
+    renderRow(stored({ status: "running" }))
     expect(toggle()).toBeNull()
     expect(screen.getAllByRole("button")).toEqual([openConversation()])
   })

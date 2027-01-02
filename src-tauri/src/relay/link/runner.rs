@@ -62,6 +62,8 @@ pub(super) struct Runner {
     pub origin: String,
     /// `ws(s)://host[:port]`.
     pub ws_base: String,
+    /// `LinkConfig::use_proxy`.
+    pub use_proxy: bool,
     pub identity: Arc<HostIdentity>,
     pub credential: LinkCredential,
     /// This link's continuation key (b64u of 32 random bytes), sent in every
@@ -245,10 +247,10 @@ impl Runner {
                 Ok((Credential::AccessKey { key: key.clone() }, None))
             }
             LinkCredential::Srn(source) => {
-                // Checked before SpaceRing is even asked: a token never goes
-                // to a relay outside SpaceRing's own domain.
+                // Checked before SpaceRing is even asked: a token never
+                // travels in the clear.
                 if !source.relay_allowed(&self.origin) {
-                    return Err(not_spacering());
+                    return Err(not_https());
                 }
                 let token = source.token().await?;
                 let credential = Credential::Srn {
@@ -282,6 +284,7 @@ impl Runner {
             login = control::login(
                 &url,
                 &self.origin,
+                self.use_proxy,
                 &self.identity,
                 credential,
                 Some(self.cont.clone()),
@@ -539,10 +542,10 @@ impl Runner {
     }
 }
 
-fn not_spacering() -> LinkError {
+fn not_https() -> LinkError {
     LinkError::new(
         error_code::OTHER,
-        "this relay is not under SpaceRing's domain; no token is sent to it",
+        "this SpaceRing relay is not reached over HTTPS; no token is sent to it",
     )
 }
 

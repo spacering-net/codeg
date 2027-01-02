@@ -28,13 +28,23 @@ import {
   acpFetchRegistryCatalog,
   acpListCustomAgents,
   acpSaveCustomAgent,
+  withClientCapabilities,
   type CustomAgentSpec,
   type CustomDistributionKind,
   type RegistryCatalogAgent,
 } from "@/lib/api"
 import { MaskedMonoIcon } from "@/components/agent-icon"
+import { toErrorMessage } from "@/lib/app-error"
 import { isMonochromeSvgDataUrl } from "@/lib/custom-agents"
-import { SettingCard, SettingRow } from "@/components/shared/setting-card"
+import {
+  ClientCapabilityRows,
+  type ClientCapabilityChoices,
+} from "@/components/settings/client-capability-rows"
+import {
+  SettingCard,
+  SettingGroup,
+  SettingRow,
+} from "@/components/shared/setting-card"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -254,6 +264,9 @@ export function AddCustomAgentDialog({
   // wire for this agent. On by default — the value almost every agent works
   // with, and the one a new definition should start from.
   const [manualSupportsMcp, setManualSupportsMcp] = useState(true)
+  // What codeg tells the agent it can do; one that is missing is automatic.
+  const [manualClientCapabilities, setManualClientCapabilities] =
+    useState<ClientCapabilityChoices>({})
   // Provenance of the definition being edited ("registry" | "manual"),
   // carried through the save so an edit never rewrites where the definition
   // came from. Null until the edit prefill lands (and always in add mode).
@@ -271,7 +284,7 @@ export function AddCustomAgentDialog({
     try {
       setCatalog(await acpFetchRegistryCatalog())
     } catch (err) {
-      setCatalogError(err instanceof Error ? err.message : String(err))
+      setCatalogError(toErrorMessage(err))
     } finally {
       setLoadingCatalog(false)
     }
@@ -313,11 +326,12 @@ export function AddCustomAgentDialog({
         setManualSkillsDir(found.skillsDir ?? "")
         setManualVersionProbe(found.versionProbe ?? "")
         setManualSupportsMcp(found.supportsMcp)
+        setManualClientCapabilities(found.clientCapabilities)
         setEditSource(found.source)
       })
       .catch((err) => {
         if (cancelled) return
-        toast.error(err instanceof Error ? err.message : String(err))
+        toast.error(toErrorMessage(err))
         onOpenChange(false)
       })
     return () => {
@@ -351,6 +365,7 @@ export function AddCustomAgentDialog({
     setManualSkillsDir("")
     setManualVersionProbe("")
     setManualSupportsMcp(true)
+    setManualClientCapabilities({})
     setEditSource(null)
   }, [open])
 
@@ -407,7 +422,7 @@ export function AddCustomAgentDialog({
         onAdded()
         onOpenChange(false)
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : String(err))
+        toast.error(toErrorMessage(err))
       } finally {
         setAddingId(null)
       }
@@ -463,6 +478,7 @@ export function AddCustomAgentDialog({
         source: editing ? (editSource ?? undefined) : "manual",
         versionProbe: manualVersionProbe.trim() || null,
         supportsMcp: manualSupportsMcp,
+        clientCapabilities: manualClientCapabilities,
       })
       toast.success(
         editing
@@ -472,7 +488,7 @@ export function AddCustomAgentDialog({
       onAdded()
       onOpenChange(false)
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err))
+      toast.error(toErrorMessage(err))
     } finally {
       setSavingManual(false)
     }
@@ -487,6 +503,7 @@ export function AddCustomAgentDialog({
     manualSkillsDir,
     manualVersionProbe,
     manualSupportsMcp,
+    manualClientCapabilities,
     editing,
     editSource,
     onAdded,
@@ -841,8 +858,8 @@ export function AddCustomAgentDialog({
               </SettingCard>
 
               {/* What codeg is allowed to hand this agent, and where it reads its
-                skills from — the same three declarations the agent's own panel
-                in Settings shows, in the same order. */}
+                skills from — the same declarations the agent's own panel in
+                Settings shows, in the same order. */}
               <SettingCard>
                 <SettingRow
                   icon={Plug}
@@ -899,6 +916,24 @@ export function AddCustomAgentDialog({
                   />
                 </SettingRow>
               </SettingCard>
+
+              {/* What automatic does goes by the command, which can still
+                  change here: the agent's own panel says it once saved. */}
+              <SettingGroup
+                title={t("clientCapabilitiesTitle")}
+                description={t("clientCapabilitiesHint")}
+              >
+                <SettingCard>
+                  <ClientCapabilityRows
+                    value={manualClientCapabilities}
+                    onChange={(key, on) =>
+                      setManualClientCapabilities((chosen) =>
+                        withClientCapabilities(chosen, { [key]: on })
+                      )
+                    }
+                  />
+                </SettingCard>
+              </SettingGroup>
             </div>
           </TabsContent>
         </Tabs>

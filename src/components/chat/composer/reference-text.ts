@@ -94,7 +94,8 @@ function escapeLinkDestination(uri: string): string {
  * References with a URI render as a Markdown link `[label](uri)` — matching how
  * the backend's `user_blocks_from_prompt` already folds ResourceLinks into
  * `[name](uri)`. Agents render as `[@label](codeg://agent/…)` when they carry a
- * routing uri, or as plain `@label` otherwise; assistants the same way, as
+ * routing uri, whose query and label also say what was picked for that agent,
+ * or as plain `@label` otherwise; assistants the same way, as
  * `[@label](codeg://assistant/<id>)`. Skills render as the `/id`
  * invocation token (the stable id, never the possibly-localized display label).
  * Every interpolated label/uri is escaped — and free-standing URL/email-like

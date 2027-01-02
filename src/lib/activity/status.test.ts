@@ -69,6 +69,37 @@ describe("toolCallStatus", () => {
     }
   })
 
+  it("takes the transcript item's own status first", () => {
+    expect(toolCallStatus(call({ itemStatus: "cancelled" }))).toBe("cancelled")
+    expect(
+      toolCallStatus(
+        call({
+          state: "output-error",
+          itemStatus: "failed",
+          errorText: "denied",
+          approval: {
+            request_id: "r1",
+            intent: { action: "reject", scope: "once" },
+          },
+        })
+      )
+    ).toBe("rejected")
+    // A failure the user had allowed is a plain failure.
+    expect(
+      toolCallStatus(
+        call({
+          state: "output-error",
+          itemStatus: "failed",
+          errorText: "boom",
+          approval: {
+            request_id: "r1",
+            intent: { action: "allow", scope: "once" },
+          },
+        })
+      )
+    ).toBe("failed")
+  })
+
   it("lets a pending permission win", () => {
     expect(toolCallStatus(call({}), { awaiting: true })).toBe("awaiting")
   })

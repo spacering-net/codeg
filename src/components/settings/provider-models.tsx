@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useMemo, useState } from "react"
+import { useCallback, useMemo, useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import {
   AlertCircle,
@@ -775,7 +775,7 @@ export function ModelIdListField({
   /** The provider's models; `null` where they cannot be fetched. */
   state: ProviderModelsState | null
   readOnly?: boolean
-  title: string
+  title: ReactNode
   hint?: string
 }) {
   const t = useTranslations("ProviderModels.list")

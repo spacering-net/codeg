@@ -91,6 +91,7 @@ const READ_LOG_MAX_BYTES = 16 * 1024 * 1024
 // overrides (free text is still allowed). Module paths under `codeg_lib`.
 const CURATED_TARGETS = [
   "codeg_lib::acp",
+  "codeg_lib::acp::collab",
   "codeg_lib::acp::delegation",
   "codeg_lib::web",
   "codeg_lib::chat_channel",

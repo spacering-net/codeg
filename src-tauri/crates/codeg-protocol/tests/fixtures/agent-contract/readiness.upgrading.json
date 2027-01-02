@@ -1,0 +1,7 @@
+{
+  "instance": "gemini",
+  "launch": { "type": "ready" },
+  "auth": "unknown",
+  "install": { "type": "installing", "upgrading": true },
+  "version": "0.40.0"
+}

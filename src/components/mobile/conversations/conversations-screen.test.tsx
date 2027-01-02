@@ -6,22 +6,61 @@ const h = vi.hoisted(() => ({
   markConversationRead: vi.fn(),
   deleteConversation: vi.fn(),
   getInboxSummary: vi.fn(),
+  listAllConversations: vi.fn(),
   updateConversationPinned: vi.fn(),
   updateConversationStatus: vi.fn(),
   toastError: vi.fn(),
+  offerGuide: false,
+  stops: [] as ConversationStop[],
 }))
 vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
   markConversationRead: h.markConversationRead,
   deleteConversation: h.deleteConversation,
   getInboxSummary: h.getInboxSummary,
+  listAllConversations: h.listAllConversations,
   updateConversationPinned: h.updateConversationPinned,
   updateConversationStatus: h.updateConversationStatus,
 }))
 vi.mock("sonner", () => ({ toast: { error: h.toastError } }))
+vi.mock("@/lib/api/sources", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/sources")>()),
+  listSources: async () => [],
+}))
+vi.mock("@/lib/api/conversation-stop", () => ({
+  getConversationStop: async () => null,
+  listConversationStops: async () => h.stops,
+}))
+vi.mock("@/lib/api/onboarding", () => ({
+  shouldOfferAgentGuide: async () => h.offerGuide,
+}))
+vi.mock("@/hooks/use-acp-agents", () => ({
+  useAcpAgents: () => ({ agents: [], fresh: true }),
+}))
+vi.mock("@/lib/platform", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/platform")>()),
+  onTransportReconnect: () => null,
+}))
+vi.mock("@/lib/api/agent-readiness", () => ({
+  listAgentReadiness: async () => [
+    {
+      instance: "claude_code",
+      launch: { type: "blocked", reason: "needs_sign_in" },
+      auth: "signed_out",
+      install: { type: "idle" },
+      fix: "sign_in",
+    },
+  ],
+  refreshAgentReadiness: vi.fn(async () => []),
+  applyReadinessFix: vi.fn(),
+  subscribeAgentReadiness: () => () => {},
+}))
 
+import { MobileUiProvider } from "@/contexts/mobile-ui-context"
 import enMessages from "@/i18n/messages/en.json"
+import type { ConversationStop } from "@/lib/agent-contract"
 import type { DbConversationSummary, InboxItem } from "@/lib/types"
+import { resetConversationStopsForTest } from "@/stores/conversation-stops-store"
 import {
   resetAppWorkspaceStore,
   useAppWorkspaceStore,
@@ -33,6 +72,7 @@ import {
   useInboxStore,
 } from "@/stores/inbox-store"
 
+import { MobileLayoutProvider, type MobileLayout } from "../mobile-layout"
 import { MobileNavigatorProvider } from "../mobile-navigator"
 import { ConversationsFilterSheet } from "./conversations-filter-sheet"
 import { EMPTY_CONVERSATIONS_FILTER } from "./conversations-model"
@@ -40,6 +80,7 @@ import { ConversationsScreen } from "./conversations-screen"
 
 const M = enMessages.Mobile
 const I = M.conversations
+const STATUS = enMessages.Folder.statusLabels
 
 function item(id: number, patch: Partial<InboxItem> = {}): InboxItem {
   return {
@@ -90,12 +131,16 @@ function publish(items: InboxItem[]) {
   act(() => applyInboxSummary({ items, counts: inboxCountsOf(items) }))
 }
 
-function renderConversations() {
+function renderConversations(layout: MobileLayout = "compact") {
   return render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
-      <MobileNavigatorProvider>
-        <ConversationsScreen />
-      </MobileNavigatorProvider>
+      <MobileUiProvider>
+        <MobileLayoutProvider layout={layout}>
+          <MobileNavigatorProvider>
+            <ConversationsScreen />
+          </MobileNavigatorProvider>
+        </MobileLayoutProvider>
+      </MobileUiProvider>
     </NextIntlClientProvider>
   )
 }
@@ -125,9 +170,13 @@ beforeEach(() => {
   h.markConversationRead.mockReset()
   h.deleteConversation.mockReset()
   h.getInboxSummary.mockReset()
+  h.listAllConversations.mockReset()
   h.updateConversationPinned.mockReset()
   h.updateConversationStatus.mockReset()
   h.toastError.mockReset()
+  h.offerGuide = false
+  h.stops = []
+  resetConversationStopsForTest()
   window.history.replaceState(null, "", "/mobile")
 })
 
@@ -173,12 +222,43 @@ describe("ConversationsScreen", () => {
     expect(within(needs).getByText(M.row.needs.permission)).toBeTruthy()
     expect(within(needs).queryByText("rm -rf build")).toBeNull()
     expect(
-      within(region(I.groups.unread)).getByText(M.row.cancelled)
+      within(region(I.groups.unread)).getByText(STATUS.cancelled)
     ).toBeTruthy()
     // Its folder, and its branch when it is not the project's own.
     const recent = region(I.groups.recent)
     expect(within(recent).getByText("repo")).toBeTruthy()
     expect(within(recent).getByText(/feat\/x/)).toBeTruthy()
+  })
+
+  it("tells a turn that failed from one that was interrupted or stopped", () => {
+    const status = "cancelled"
+    act(() =>
+      useAppWorkspaceStore.setState({
+        conversations: [
+          conv(1, { status, turn_failed: true }),
+          conv(2, { status, cut_off_at: "2026-12-16T00:00:00Z" }),
+          conv(3, { status }),
+        ],
+      })
+    )
+    renderConversations()
+    publish([
+      item(1, { bucket: "cancelled" }),
+      item(2, { bucket: "cancelled" }),
+      item(3, { bucket: "cancelled" }),
+      // Not in the list here: an error is all there is to go by.
+      item(4, { bucket: "cancelled", last_error: "quota" }),
+      item(5, { bucket: "cancelled" }),
+    ])
+    const pill = (id: number, text: string) =>
+      within(
+        screen.getByRole("button", { name: new RegExp(`Conversation ${id}`) })
+      ).getByText(text)
+    expect(pill(1, STATUS.failed)).toHaveClass("text-destructive")
+    expect(pill(2, STATUS.interrupted)).toHaveClass("text-destructive")
+    expect(pill(3, STATUS.cancelled)).toHaveClass("text-muted-foreground")
+    expect(pill(4, STATUS.failed)).toHaveClass("text-destructive")
+    expect(pill(5, STATUS.cancelled)).toHaveClass("text-muted-foreground")
   })
 
   it("shows another page of the past while there is one, and goes back to the first", () => {
@@ -212,6 +292,35 @@ describe("ConversationsScreen", () => {
     expect(screen.getByText(I.empty)).toBeTruthy()
   })
 
+  it("shows how to get an agent while there is nothing and none is ready", async () => {
+    h.offerGuide = true
+    const G = enMessages.AgentReadiness.guide
+    renderConversations()
+    publish([])
+    const guide = await screen.findByRole("region", { name: G.title })
+    // Its row's name (its icon has the name for a title, too).
+    expect(
+      await within(guide).findByText("Claude Code", { selector: "div" })
+    ).toBeTruthy()
+    expect(screen.getByText(I.empty)).toBeTruthy()
+    // Only while there is nothing: a new conversation's screen has it too.
+    act(() => useAppWorkspaceStore.setState({ conversations: [conv(1)] }))
+    expect(screen.queryByRole("region", { name: G.title })).toBeNull()
+  })
+
+  it("leaves the agent guide to the screen beside it on a tablet", async () => {
+    h.offerGuide = true
+    renderConversations("split")
+    publish([])
+    expect(screen.getByText(I.empty)).toBeTruthy()
+    await act(async () => {})
+    expect(
+      screen.queryByRole("region", {
+        name: enMessages.AgentReadiness.guide.title,
+      })
+    ).toBeNull()
+  })
+
   it("waits for the conversations before saying there are none", () => {
     act(() => useAppWorkspaceStore.setState({ conversationsHydrated: false }))
     renderConversations()
@@ -221,11 +330,38 @@ describe("ConversationsScreen", () => {
     expect(screen.getByText(I.empty)).toBeTruthy()
   })
 
+  it("does not say there are none when they did not load", async () => {
+    h.listAllConversations.mockRejectedValueOnce(new Error("lost"))
+    renderConversations()
+    publish([])
+    await act(() => useAppWorkspaceStore.getState().refreshConversations())
+    expect(screen.queryByText(I.empty)).toBeNull()
+    expect(screen.getByText(I.loadFailed)).toBeTruthy()
+
+    h.listAllConversations.mockResolvedValueOnce([conv(1)])
+    fireEvent.click(screen.getByRole("button", { name: I.retry }))
+    expect(
+      await screen.findByRole("button", { name: /Conversation 1/ })
+    ).toBeTruthy()
+    expect(screen.queryByText(I.loadFailed)).toBeNull()
+  })
+
   it("opens a row's conversation as the pushed screen", () => {
     renderConversations()
     publish([item(4)])
     fireEvent.click(screen.getByRole("button", { name: /Conversation 4/ }))
     expect(window.location.search).toBe("?tab=conversations&v=conv&id=4")
+  })
+
+  it("opens the search from its header", () => {
+    renderConversations()
+    publish([])
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: enMessages.ConversationSearch.phone.title,
+      })
+    )
+    expect(window.location.search).toBe("?tab=conversations&search=1")
   })
 
   it("marks the unseen ends read, all at once", async () => {
@@ -238,6 +374,41 @@ describe("ConversationsScreen", () => {
     expect(h.markConversationRead).toHaveBeenCalledWith(4, 1004)
     expect(h.markConversationRead).toHaveBeenCalledWith(5, 1005)
     expect(useInboxStore.getState().summary?.items).toEqual([])
+  })
+
+  it("shows them read from the tap on, whatever is published meanwhile", async () => {
+    h.markConversationRead.mockReturnValue(new Promise(() => {}))
+    act(() =>
+      useAppWorkspaceStore.setState({
+        conversations: [
+          conv(4, { turn_ended_at: 1004 }),
+          conv(5, { turn_ended_at: 1005 }),
+          // Unseen too, past the end of the inbox's list.
+          conv(6, { turn_ended_at: 1006 }),
+        ],
+      })
+    )
+    renderConversations()
+    const needs = item(2, { bucket: "needs_you" })
+    publish([needs, item(4), item(5)])
+    const unreadMarks = () => screen.queryAllByText(I.unread).length
+    expect(unreadMarks()).toBeGreaterThan(0)
+    fireEvent.click(screen.getByRole("button", { name: I.markAllRead }))
+    const settled = () => {
+      expect(screen.queryByRole("region", { name: I.groups.unread })).toBeNull()
+      expect(region(I.groups.needs_you)).toBeTruthy()
+      expect(
+        within(region(I.groups.recent)).getAllByRole("listitem")
+      ).toHaveLength(3)
+      expect(within(region(I.groups.recent)).queryAllByText(I.unread)).toEqual(
+        []
+      )
+    }
+    settled()
+    expect(h.markConversationRead).toHaveBeenCalledWith(6, 1006)
+    // The backend is only part of the way through.
+    publish([needs, item(5), item(6)])
+    settled()
   })
 
   it("marks one read from a long press's menu", async () => {
@@ -367,6 +538,38 @@ describe("ConversationsScreen", () => {
       9,
       "in_progress"
     )
+  })
+
+  it("tells the stopped ones apart: which asks, which goes on by itself", async () => {
+    h.stops = [
+      {
+        conversation_id: 2,
+        attempt_id: "a1",
+        instance: "codex@work",
+        reason: "usage_limit",
+        phase: "waiting",
+        until: new Date(Date.now() + 2 * 3_600_000).toISOString(),
+      },
+    ]
+    act(() =>
+      useAppWorkspaceStore.setState({ conversations: [conv(1), conv(2)] })
+    )
+    renderConversations()
+    publish([
+      item(1, {
+        bucket: "needs_you",
+        blocking: {
+          kind: "source",
+          preview: "Work",
+          since: "2026-12-16T00:00:00Z",
+        },
+      }),
+      item(2, { bucket: "running", running_since: "2026-12-16T00:00:00Z" }),
+    ])
+    expect(await screen.findByText(M.row.waiting)).toBeTruthy()
+    expect(
+      within(region(I.groups.needs_you)).getByText(M.row.needs.source)
+    ).toBeTruthy()
   })
 
   it("fetches the list again when the backend refuses", async () => {

@@ -215,14 +215,34 @@ fn server_self_update_supported() -> bool {
     crate::update::install::asset_basename().is_some()
 }
 
+/// What stands behind "Roll back".
+struct ServerRollback {
+    available: bool,
+    /// A previous version is there, but this one changed the database, and
+    /// the previous one can't open it.
+    blocked: bool,
+}
+
 #[cfg(feature = "tauri-runtime")]
-fn server_rollback_available() -> bool {
-    false
+async fn server_rollback(_state: &AppState) -> ServerRollback {
+    ServerRollback {
+        available: false,
+        blocked: false,
+    }
 }
 
 #[cfg(not(feature = "tauri-runtime"))]
-fn server_rollback_available() -> bool {
-    crate::update::install::rollback_available()
+async fn server_rollback(state: &AppState) -> ServerRollback {
+    let kept = crate::update::install::rollback_available();
+    // Unknown counts as changed: the previous version might not start.
+    let changed = kept
+        && crate::update::database::changed_by_this_version(&state.db.conn)
+            .await
+            .unwrap_or(true);
+    ServerRollback {
+        available: kept && !changed,
+        blocked: changed,
+    }
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -240,7 +260,9 @@ fn server_self_update_blocker() -> Option<AppCommandError> {
     crate::update::install::self_update_blocker()
 }
 
-pub async fn check_app_update() -> Result<Json<AppUpdateCheckResult>, AppCommandError> {
+pub async fn check_app_update(
+    Extension(state): Extension<Arc<AppState>>,
+) -> Result<Json<AppUpdateCheckResult>, AppCommandError> {
     use crate::update::{runtime, version};
 
     let current_version = env!("CARGO_PKG_VERSION").to_string();
@@ -263,7 +285,7 @@ pub async fn check_app_update() -> Result<Json<AppUpdateCheckResult>, AppCommand
         capability: runtime::capability(),
         runtime: runtime::runtime_label().to_string(),
         restart_delay_ms: runtime::restart_delay_ms(),
-        rollback_available: server_rollback_available(),
+        rollback_available: server_rollback(&state).await.available,
         live_progress: true,
     }))
 }
@@ -286,6 +308,9 @@ pub struct ServerUpdateStatus {
     pub restart_delay_ms: u64,
     /// A previous version is staged in `.bak` and can be rolled back to.
     pub rollback_available: bool,
+    /// One is staged there, but it can't open the database since this
+    /// version changed it. The UI says so instead of offering it.
+    pub rollback_blocked: bool,
     /// This server speaks the detached `app_update_state` protocol. See
     /// [`AppUpdateCheckResult::live_progress`].
     pub live_progress: bool,
@@ -307,15 +332,19 @@ pub struct ServerUpdateStatus {
 /// unreachable (proxy, outage, air-gap), since `rollback_app` is an entirely
 /// local operation — gating it behind the network-dependent update check would
 /// hide it exactly when recovery is most needed.
-pub async fn app_update_status() -> Json<ServerUpdateStatus> {
+pub async fn app_update_status(
+    Extension(state): Extension<Arc<AppState>>,
+) -> Json<ServerUpdateStatus> {
     use crate::update::runtime;
+    let rollback = server_rollback(&state).await;
     Json(ServerUpdateStatus {
         current_version: env!("CARGO_PKG_VERSION").to_string(),
         self_update_supported: server_self_update_supported(),
         capability: runtime::capability(),
         runtime: runtime::runtime_label().to_string(),
         restart_delay_ms: runtime::restart_delay_ms(),
-        rollback_available: server_rollback_available(),
+        rollback_available: rollback.available,
+        rollback_blocked: rollback.blocked,
         live_progress: true,
         self_update_blocker: server_self_update_blocker(),
     })
@@ -347,11 +376,13 @@ mod tests {
             runtime: "standalone".to_string(),
             restart_delay_ms: 2000,
             rollback_available: false,
+            rollback_blocked: true,
             live_progress: true,
             self_update_blocker: Some(blocker),
         };
 
         let wire = serde_json::to_value(&status).unwrap();
+        assert_eq!(wire["rollbackBlocked"], true);
         let blocker = &wire["selfUpdateBlocker"];
         assert_eq!(blocker["code"], "permission_denied");
         assert_eq!(

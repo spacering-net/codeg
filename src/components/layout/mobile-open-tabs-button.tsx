@@ -242,6 +242,7 @@ function ConversationTabRow({
     >
       <ConversationStatusDot
         status={tab.status as ConversationStatus | undefined}
+        stopped={tab.stopped}
         attention={awaiting}
         title={awaiting ? tSidebar(`statusAwaiting.${awaiting}`) : undefined}
       />

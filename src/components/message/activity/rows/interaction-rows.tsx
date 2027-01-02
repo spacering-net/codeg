@@ -15,6 +15,7 @@ import { useDisclosure } from "../disclosure-store"
 import { RailIcon } from "../rail-icon"
 import { StatusFigure, useStatusText } from "../step-visuals"
 import type { ToolStep } from "./explore-rows"
+import { AgentMessageRow } from "./agent-message-row"
 
 /** The plan document's first heading or line, for the row's label. */
 function planTitle(markdown: string | null): string | null {
@@ -108,7 +109,8 @@ function formatTime(fmt: Intl.DateTimeFormat, iso: string | null) {
 /**
  * Notes the user sent while the agent worked, as the agent picked them up
  * (`check_user_feedback`): `2 notes from you · <first note>`, open by default —
- * the user's own words are worth seeing where the agent read them.
+ * the user's own words are worth seeing where the agent read them. What other
+ * agents sent meanwhile has rows of its own under it.
  */
 export const FeedbackRow = memo(function FeedbackRow({
   step,
@@ -132,9 +134,19 @@ export const FeedbackRow = memo(function FeedbackRow({
   const failed = tool.status === "failed"
   const [open, setOpen] = useDisclosure(step.key, { defaultOpen: true })
   const entries = outcome?.entries ?? []
-  if (!failed && entries.length === 0) return null
+  const agentsRows = (outcome?.fromAgents ?? []).map((message, index) => (
+    <AgentMessageRow
+      key={index}
+      step={{
+        type: "agent-message",
+        key: `${step.key}:agents:${index}`,
+        message,
+      }}
+    />
+  ))
+  if (!failed && entries.length === 0) return <>{agentsRows}</>
 
-  return (
+  const notes = (
     <ActivityRow
       stepKey={step.key}
       status={tool.status}
@@ -195,5 +207,11 @@ export const FeedbackRow = memo(function FeedbackRow({
         ) : null}
       </span>
     </ActivityRow>
+  )
+  return (
+    <>
+      {notes}
+      {agentsRows}
+    </>
   )
 })

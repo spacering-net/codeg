@@ -73,6 +73,13 @@ describe("what it is doing", () => {
     )
   })
 
+  it("says it waits for its background tasks, not that it writes a reply", () => {
+    expect(doingText(en, step({ kind: "background" }))).toBe(
+      "Waiting for background tasks"
+    )
+    expect(doingText(zh, step({ kind: "background" }))).toBe("正在等后台任务")
+  })
+
   it("says it needs the owner while it waits on them", () => {
     expect(
       doingText(zh, step({ kind: "execute", awaiting: true, target: "rm" }))

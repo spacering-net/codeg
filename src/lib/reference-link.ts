@@ -305,6 +305,40 @@ export function tokenizeReferenceLinks(text: string): ReferenceLinkToken[] {
   return tokens
 }
 
+/** What the destination of a reference begins with. */
+const REFERENCE_SCHEMES = ["codeg://", "file://", "http://", "https://"]
+
+/**
+ * `text`, which ends in the middle of a reference link, with the label in place
+ * of what is there of it. Some agents name a session after its first message
+ * and cut that wherever so many characters end: `… [@Pi · low](codeg://agent`.
+ * Mirrors `fold_cut_reference_link` in `codeg-history/src/parsers/mod.rs`.
+ */
+export function foldCutReferenceLink(text: string): string {
+  const open = text.lastIndexOf("[")
+  if (open < 0 || text[open - 1] === "\\") return text
+  const before = text.slice(0, open)
+  const rest = text.slice(open + 1)
+  const close = rest.indexOf("](")
+  if (close > 0) {
+    const destination = rest
+      .slice(close + 2)
+      .replace(/^</, "")
+      // Whoever cut it may say so.
+      .replace(/[.…]+$/, "")
+    const known = REFERENCE_SCHEMES.some(
+      (scheme) =>
+        destination.startsWith(scheme) || scheme.startsWith(destination)
+    )
+    if (!known || /[)>]/.test(destination)) return text
+    return before + unescapeReferenceLabel(rest.slice(0, close))
+  }
+  // Cut in its label, which begins like this for an agent and an assistant.
+  if (!rest.startsWith("@") || /\].|\)/.test(rest)) return text
+  const label = rest.replace(/\]$/, "")
+  return (label === "@" ? before : before + label).trimEnd()
+}
+
 /**
  * Replace every `[label](destination)` link in `text` with its unescaped
  * `label`, so inline references display as their text instead of raw Markdown.

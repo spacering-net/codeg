@@ -162,6 +162,16 @@ pub struct TurnCompletedEvent {
     /// `max_turn_requests`, `refusal`, `cancelled`, or Codeg's `rejected`
     /// for a prompt the agent never took.
     pub stop_reason: String,
+    /// What the turn failed on, when the agent said so: a turn that failed
+    /// may end `end_turn` all the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
+    /// The turn is over and the work isn't: agents it started still work, or
+    /// have something to tell it yet, or it waits for the user's answer to a
+    /// question. As a rule another turn follows, with an event of its own
+    /// (API 1.8).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agents_at_work: bool,
     /// The turn's token usage, when Codeg could get it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<TokenUsage>,
@@ -1057,6 +1067,8 @@ mod tests {
                 folder_id: None,
                 origin: TurnOrigin::Prompt,
                 stop_reason: "end_turn".to_owned(),
+                failure: Some("The API is overloaded.".to_owned()),
+                agents_at_work: true,
                 usage: None,
             }),
             ExtensionEvent::ToolCalled(ToolCalledEvent {

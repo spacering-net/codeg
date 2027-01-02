@@ -68,6 +68,9 @@ export function doingText(
       return t(`activity.think${pick(opts.turn, THINK_WORDINGS)}`)
     case "reply":
       return t("activity.reply")
+    // It has replied; work it left running keeps its turn open.
+    case "background":
+      return t("activity.background")
     case "read":
       return target ? t("activity.read", { target }) : t("activity.readSome")
     case "edit":

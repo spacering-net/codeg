@@ -1,0 +1,3 @@
+resume, no provider config err {"code": -32600, "data": {"type": "modelProviderNotConfigured", "modelProvider": "codeg"}, "message": "This chat uses model provider \u201ccodeg\u201d, which is no longer configured. Restore this provider\u2019s configuration to continue."}
+resume, config.model_providers.codeg re-sent ok codeg
+transcript files: ['sessions/2026/12/21/rollout-2026-12-21T19-42-05-01a29868-a59c-7560-9a7c-2510d1b9bc6a.jsonl']

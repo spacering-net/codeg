@@ -195,7 +195,7 @@ describe("opening on the view the window was left on", () => {
     expect(useTabStore.getState().rawTabs.some((t) => t.id === draft)).toBe(
       false
     )
-    expect(useTabStore.getState().activeTabId).toBe("conv-1-codex-1")
+    expect(useTabStore.getState().activeTabId).toBe("conv-1")
     expect(route()).toBe("personalAgent")
     expect(localStorage.getItem(LAST_VIEW)).toBe("personalAgent")
     // And the user's first activation after it still counts.

@@ -1,0 +1,3420 @@
+{
+  "format": 1,
+  "id": "codeg.theme-winter",
+  "version": "0.1.0",
+  "codeg": ">=0.61.0",
+  "api": 1,
+  "title": {
+    "en": "Winter Fairytale",
+    "zh-CN": "冰雪奇境"
+  },
+  "description": {
+    "en": "A fairytale winter: falling snow, an aurora and ice crystals behind the workspace, frost on its islands and snow on the message input, with ice on buttons, menus, switches and the rest. Light and dark, with a matching terminal color scheme.",
+    "zh-CN": "童话般的冬天：工作区背后有飘雪、极光和冰晶，岛屿边缘结霜，输入框上积雪，按钮、下拉框、开关等组件都覆着冰。浅色、深色都有，附带配套的终端配色。"
+  },
+  "icon": "snowflake",
+  "contributes": {
+    "themes": [
+      {
+        "id": "winter",
+        "title": {
+          "en": "Winter Fairytale",
+          "zh-CN": "冰雪奇境"
+        },
+        "light": {
+          "primary": "oklch(0.455 0.14 253)",
+          "primary-foreground": "oklch(0.99 0.005 240)",
+          "background": "oklch(0.985 0.009 245)",
+          "foreground": "oklch(0.27 0.05 258)",
+          "accent": "oklch(0.925 0.035 245)",
+          "border": "oklch(0.88 0.032 245)",
+          "sidebar": "oklch(0.965 0.016 245)",
+          "radius": "0.625rem",
+          "card": "oklch(0.99 0.007 240)",
+          "card-foreground": "oklch(0.27 0.05 258)",
+          "popover": "oklch(0.985 0.01 245)",
+          "popover-foreground": "oklch(0.27 0.05 258)",
+          "secondary": "oklch(0.935 0.028 250)",
+          "secondary-foreground": "oklch(0.33 0.07 256)",
+          "muted": "oklch(0.945 0.022 248)",
+          "muted-foreground": "oklch(0.48 0.05 254)",
+          "accent-foreground": "oklch(0.33 0.09 254)",
+          "destructive": "oklch(0.55 0.19 18)",
+          "input": "oklch(0.85 0.042 245)",
+          "ring": "oklch(0.58 0.14 245 / 85%)",
+          "chart-1": "oklch(0.58 0.14 248)",
+          "chart-2": "oklch(0.66 0.1 200)",
+          "chart-3": "oklch(0.6 0.14 295)",
+          "chart-4": "oklch(0.68 0.13 345)",
+          "chart-5": "oklch(0.7 0.11 170)",
+          "sidebar-foreground": "oklch(0.3 0.05 256)",
+          "sidebar-primary": "oklch(0.46 0.14 254)",
+          "sidebar-primary-foreground": "oklch(0.99 0.005 240)",
+          "sidebar-accent": "oklch(0.92 0.035 246)",
+          "sidebar-accent-foreground": "oklch(0.32 0.08 254)",
+          "sidebar-border": "oklch(0.88 0.032 245)",
+          "sidebar-ring": "oklch(0.58 0.14 245 / 85%)"
+        },
+        "dark": {
+          "primary": "oklch(0.82 0.09 236)",
+          "primary-foreground": "oklch(0.22 0.06 262)",
+          "background": "oklch(0.185 0.045 266)",
+          "foreground": "oklch(0.94 0.02 240)",
+          "accent": "oklch(0.34 0.06 256)",
+          "border": "oklch(0.8 0.07 240 / 16%)",
+          "sidebar": "oklch(0.2 0.045 264)",
+          "radius": "0.625rem",
+          "card": "oklch(0.235 0.05 264)",
+          "card-foreground": "oklch(0.94 0.02 240)",
+          "popover": "oklch(0.27 0.055 264)",
+          "popover-foreground": "oklch(0.94 0.02 240)",
+          "secondary": "oklch(0.32 0.055 260)",
+          "secondary-foreground": "oklch(0.93 0.025 240)",
+          "muted": "oklch(0.29 0.05 262)",
+          "muted-foreground": "oklch(0.77 0.045 246)",
+          "accent-foreground": "oklch(0.96 0.02 235)",
+          "destructive": "oklch(0.7 0.17 16)",
+          "input": "oklch(0.8 0.07 240 / 22%)",
+          "ring": "oklch(0.82 0.1 230 / 60%)",
+          "chart-1": "oklch(0.8 0.1 236)",
+          "chart-2": "oklch(0.83 0.11 190)",
+          "chart-3": "oklch(0.74 0.13 296)",
+          "chart-4": "oklch(0.78 0.12 345)",
+          "chart-5": "oklch(0.83 0.12 165)",
+          "sidebar-foreground": "oklch(0.92 0.022 242)",
+          "sidebar-primary": "oklch(0.82 0.09 236)",
+          "sidebar-primary-foreground": "oklch(0.22 0.06 262)",
+          "sidebar-accent": "oklch(0.32 0.055 258)",
+          "sidebar-accent-foreground": "oklch(0.95 0.02 236)",
+          "sidebar-border": "oklch(0.8 0.07 240 / 14%)",
+          "sidebar-ring": "oklch(0.82 0.1 230 / 60%)"
+        },
+        "decor": {
+          "art": {
+            "far-peaks-day": "drawings/far-peaks-day.json",
+            "peaks-day": "drawings/peaks-day.json",
+            "palace-day": "drawings/palace-day.json",
+            "mist-day": "drawings/mist-day.json",
+            "far-woods-day": "drawings/far-woods-day.json",
+            "cabin-day": "drawings/cabin-day.json",
+            "woods-day": "drawings/woods-day.json",
+            "ball-base-day": "drawings/ball-base-day.json",
+            "ball-body-day": "drawings/ball-body-day.json",
+            "ball-head-day": "drawings/ball-head-day.json",
+            "lumps-day": "drawings/lumps-day.json",
+            "shadow-day": "drawings/shadow-day.json",
+            "contact-day": "drawings/contact-day.json",
+            "eyes-day": "drawings/eyes-day.json",
+            "cheeks-day": "drawings/cheeks-day.json",
+            "smile-day": "drawings/smile-day.json",
+            "carrot-day": "drawings/carrot-day.json",
+            "gem-day": "drawings/gem-day.json",
+            "hat-day": "drawings/hat-day.json",
+            "hat-snow-day": "drawings/hat-snow-day.json",
+            "scarf-day": "drawings/scarf-day.json",
+            "arm-up-day": "drawings/arm-up-day.json",
+            "arm-out-day": "drawings/arm-out-day.json",
+            "lantern-day": "drawings/lantern-day.json",
+            "halo-day": "drawings/halo-day.json",
+            "bird-day": "drawings/bird-day.json",
+            "breath-day": "drawings/breath-day.json",
+            "far-peaks-night": "drawings/far-peaks-night.json",
+            "peaks-night": "drawings/peaks-night.json",
+            "palace-night": "drawings/palace-night.json",
+            "mist-night": "drawings/mist-night.json",
+            "far-woods-night": "drawings/far-woods-night.json",
+            "cabin-night": "drawings/cabin-night.json",
+            "woods-night": "drawings/woods-night.json",
+            "ball-base-night": "drawings/ball-base-night.json",
+            "ball-body-night": "drawings/ball-body-night.json",
+            "ball-head-night": "drawings/ball-head-night.json",
+            "lumps-night": "drawings/lumps-night.json",
+            "shadow-night": "drawings/shadow-night.json",
+            "contact-night": "drawings/contact-night.json",
+            "eyes-night": "drawings/eyes-night.json",
+            "cheeks-night": "drawings/cheeks-night.json",
+            "smile-night": "drawings/smile-night.json",
+            "carrot-night": "drawings/carrot-night.json",
+            "gem-night": "drawings/gem-night.json",
+            "hat-night": "drawings/hat-night.json",
+            "hat-snow-night": "drawings/hat-snow-night.json",
+            "scarf-night": "drawings/scarf-night.json",
+            "arm-up-night": "drawings/arm-up-night.json",
+            "arm-out-night": "drawings/arm-out-night.json",
+            "lantern-night": "drawings/lantern-night.json",
+            "halo-night": "drawings/halo-night.json",
+            "bird-night": "drawings/bird-night.json",
+            "breath-night": "drawings/breath-night.json",
+            "aurora": "drawings/aurora.json",
+            "sun": "drawings/sun.json",
+            "star": "drawings/star.json",
+            "fern": "drawings/fern.json",
+            "plate": "drawings/plate.json",
+            "powder": "drawings/powder.json",
+            "frost": "drawings/frost.json",
+            "drifts": "drawings/drifts.json",
+            "heaps": "drawings/heaps.json",
+            "drifted": "drawings/drifted.json",
+            "far-hills": "drawings/far-hills.json",
+            "near-hills": "drawings/near-hills.json",
+            "crystals": "drawings/crystals.json",
+            "stars": "drawings/stars.json",
+            "stars-few": "drawings/stars-few.json"
+          },
+          "light": {
+            "scene": {
+              "islandOpacity": 0.74,
+              "layers": [
+                {
+                  "paint": [
+                    {
+                      "type": "linear",
+                      "angle": 180,
+                      "stops": [
+                        {
+                          "color": "rgb(196 220 246)",
+                          "at": 0
+                        },
+                        {
+                          "color": "rgb(214 222 248)",
+                          "at": 38
+                        },
+                        {
+                          "color": "rgb(232 232 250)",
+                          "at": 68
+                        },
+                        {
+                          "color": "rgb(238 245 253)",
+                          "at": 100
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "paint": [
+                    {
+                      "type": "radial",
+                      "at": [22, 6],
+                      "size": [52, 34],
+                      "stops": [
+                        {
+                          "color": "rgb(120 214 214 / 48%)",
+                          "at": 0
+                        },
+                        {
+                          "color": "rgb(120 214 214 / 0%)",
+                          "at": 100
+                        }
+                      ]
+                    },
+                    {
+                      "type": "radial",
+                      "at": [78, 0],
+                      "size": [46, 40],
+                      "stops": [
+                        {
+                          "color": "rgb(168 150 236 / 46%)",
+                          "at": 0
+                        },
+                        {
+                          "color": "rgb(168 150 236 / 0%)",
+                          "at": 100
+                        }
+                      ]
+                    }
+                  ],
+                  "motion": "sway",
+                  "period": 38
+                },
+                {
+                  "paint": [
+                    {
+                      "type": "radial",
+                      "at": [54, 14],
+                      "size": [44, 26],
+                      "stops": [
+                        {
+                          "color": "rgb(96 165 226 / 36%)",
+                          "at": 0
+                        },
+                        {
+                          "color": "rgb(96 165 226 / 0%)",
+                          "at": 100
+                        }
+                      ]
+                    },
+                    {
+                      "type": "radial",
+                      "at": [96, 46],
+                      "size": [30, 34],
+                      "stops": [
+                        {
+                          "color": "rgb(246 190 226 / 40%)",
+                          "at": 0
+                        },
+                        {
+                          "color": "rgb(246 190 226 / 0%)",
+                          "at": 100
+                        }
+                      ]
+                    }
+                  ],
+                  "motion": "sway",
+                  "period": 26
+                },
+                {
+                  "paint": [
+                    {
+                      "type": "art",
+                      "art": "stars",
+                      "at": [0, 0],
+                      "size": [480, 480],
+                      "color": "rgb(255 255 255)",
+                      "repeat": "both"
+                    }
+                  ],
+                  "opacity": 0.9,
+                  "motion": "glow",
+                  "period": 7
+                },
+                {
+                  "paint": [
+                    {
+                      "type": "art",
+                      "art": "stars-few",
+                      "at": [40, 20],
+                      "size": [480, 480],
+                      "color": "rgb(255 255 255)",
+                      "repeat": "both"
+                    }
+                  ],
+                  "opacity": 0.9,
+                  "motion": "glow",
+                  "period": 11
+                },
+                {
+                  "paint": [
+                    {
+                      "type": "art",
+                      "art": "crystals",
+                      "at": [0, 100],
+                      "size": [520, 400],
+                      "color": "rgb(132 182 232)"
+                    },
+                    {
+                      "type": "art",
+                      "art": "crystals",
+                      "at": [100, 100],
+                      "size": [440, 340],
+                      "color": "rgb(132 182 232)",
+                      "flip": "x"
+                    }
+                  ],
+                  "opacity": 0.62
+                },
+                {
+                  "paint": [
+                    {
+                      "type": "art",
+                      "art": "far-hills",
+                      "at": [30, 100],
+                      "size": [1600, 180],
+                      "color": "rgb(222 235 251)",
+                      "repeat": "x"
+                    }
+                  ]
+                },
+                {
+                  "paint": [
+                    {
+                      "type": "art",
+                      "art": "near-hills",
+                      "at": [70, 100],
+                      "size": [1900, 130],
+                      "color": "rgb(248 251 255)",
+                      "repeat": "x"
+                    }
+                  ]
+                }
+              ],
+              "particles": [
+                {
+                  "art": ["powder"],
+                  "color": "rgb(255 255 255)",
+                  "count": 36,
+                  "size": [3, 9],
+                  "speed": [14, 44],
+                  "sway": 22,
+                  "opacity": [0.6, 1]
+                },
+                {
+                  "art": ["powder"],
+                  "color": "rgb(96 150 220)",
+                  "count": 46,
+                  "size": [3, 8],
+                  "speed": [12, 38],
+                  "sway": 20,
+                  "opacity": [0.6, 1]
+                },
+                {
+                  "art": ["star", "fern", "plate"],
+                  "color": "rgb(48 108 190)",
+                  "count": 38,
+                  "size": [10, 27],
+                  "speed": [16, 42],
+                  "sway": 34,
+                  "spin": 28,
+                  "opacity": [0.6, 1]
+                }
+              ]
+            },
+            "welcome": {
+              "sky": [
+                {
+                  "type": "art",
+                  "art": "sun",
+                  "at": [90, 12],
+                  "size": [300, 300]
+                },
+                {
+                  "type": "radial",
+                  "at": [86, 20],
+                  "size": [52, 62],
+                  "stops": [
+                    {
+                      "color": "rgb(255 232 196 / 60%)",
+                      "at": 0
+                    },
+                    {
+                      "color": "rgb(255 224 214 / 26%)",
+                      "at": 46
+                    },
+                    {
+                      "color": "rgb(255 224 224 / 0%)",
+                      "at": 100
+                    }
+                  ]
+                },
+                {
+                  "type": "linear",
+                  "angle": 180,
+                  "stops": [
+                    {
+                      "color": "rgb(196 220 250 / 30%)",
+                      "at": 0
+                    },
+                    {
+                      "color": "rgb(226 232 252 / 20%)",
+                      "at": 55
+                    },
+                    {
+                      "color": "rgb(255 238 230 / 46%)",
+                      "at": 82
+                    },
+                    {
+                      "color": "rgb(255 255 255 / 40%)",
+                      "at": 100
+                    }
+                  ]
+                }
+              ],
+              "backdrop": [
+                {
+                  "art": "far-peaks-day",
+                  "height": 230,
+                  "bottom": 70,
+                  "opacity": 0.8
+                },
+                {
+                  "art": "peaks-day",
+                  "height": 340,
+                  "bottom": 30,
+                  "opacity": 0.9
+                },
+                {
+                  "art": "palace-day",
+                  "height": 260,
+                  "bottom": 66,
+                  "opacity": 0.96
+                },
+                {
+                  "art": "mist-day",
+                  "height": 190,
+                  "bottom": 40
+                },
+                {
+                  "art": "far-woods-day",
+                  "height": 150,
+                  "bottom": 26
+                },
+                {
+                  "art": "cabin-day",
+                  "height": 120,
+                  "bottom": 52
+                },
+                {
+                  "art": "woods-day",
+                  "height": 300,
+                  "bottom": -4
+                }
+              ],
+              "pile": {
+                "color": "rgb(255 255 255)",
+                "shade": "rgb(178 204 240)",
+                "light": "rgb(255 255 255)",
+                "ground": [46, 84],
+                "ledge": 13,
+                "text": 5.5,
+                "seconds": 60
+              },
+              "particles": [
+                {
+                  "art": ["powder"],
+                  "color": "rgb(120 168 228)",
+                  "count": 46,
+                  "size": [3, 8],
+                  "speed": [26, 58],
+                  "sway": 18,
+                  "opacity": [0.5, 0.95]
+                },
+                {
+                  "art": ["star", "fern", "plate"],
+                  "color": "rgb(84 140 212)",
+                  "count": 26,
+                  "size": [9, 20],
+                  "speed": [30, 62],
+                  "sway": 26,
+                  "spin": 34,
+                  "opacity": [0.45, 0.85]
+                }
+              ],
+              "figure": {
+                "size": [236, 284],
+                "at": 86,
+                "parts": [
+                  {
+                    "art": "shadow-day",
+                    "box": [26, 262, 184, 26],
+                    "after": 0.8,
+                    "seconds": 3
+                  },
+                  {
+                    "art": "ball-base-day",
+                    "marks": "lumps-day",
+                    "box": [56, 178, 124, 106],
+                    "after": 0.6,
+                    "enter": "roll",
+                    "seconds": 3.2
+                  },
+                  {
+                    "art": "contact-day",
+                    "box": [72, 180, 92, 20],
+                    "after": 6.2,
+                    "seconds": 0.8
+                  },
+                  {
+                    "art": "arm-out-day",
+                    "box": [154, 121, 60, 34],
+                    "after": 14.6,
+                    "enter": "grow",
+                    "seconds": 0.7
+                  },
+                  {
+                    "art": "arm-up-day",
+                    "box": [20, 101, 62, 50],
+                    "after": 14.2,
+                    "enter": "grow",
+                    "seconds": 0.7
+                  },
+                  {
+                    "art": "ball-body-day",
+                    "marks": "lumps-day",
+                    "box": [71, 114, 94, 82],
+                    "after": 4.2,
+                    "enter": "roll",
+                    "seconds": 2.9
+                  },
+                  {
+                    "art": "gem-day",
+                    "box": [111, 163, 14, 14],
+                    "after": 12.8,
+                    "enter": "grow",
+                    "seconds": 0.45
+                  },
+                  {
+                    "art": "gem-day",
+                    "box": [111, 202, 14, 14],
+                    "after": 13.1,
+                    "enter": "grow",
+                    "seconds": 0.45
+                  },
+                  {
+                    "art": "gem-day",
+                    "box": [111, 228, 14, 14],
+                    "after": 13.4,
+                    "enter": "grow",
+                    "seconds": 0.45
+                  },
+                  {
+                    "art": "ball-head-day",
+                    "marks": "lumps-day",
+                    "box": [72, 42, 92, 84],
+                    "after": 7.6,
+                    "enter": "roll",
+                    "seconds": 2.8
+                  },
+                  {
+                    "art": "cheeks-day",
+                    "box": [84, 89, 66, 15],
+                    "after": 11.6,
+                    "seconds": 0.9
+                  },
+                  {
+                    "art": "smile-day",
+                    "box": [105, 105, 22, 10],
+                    "after": 11.9,
+                    "seconds": 0.5,
+                    "follow": 1
+                  },
+                  {
+                    "art": "eyes-day",
+                    "box": [94, 75, 46, 18],
+                    "after": 10.8,
+                    "enter": "grow",
+                    "seconds": 0.45,
+                    "idle": "blink",
+                    "follow": 2.4
+                  },
+                  {
+                    "art": "carrot-day",
+                    "box": [90, 89, 30, 16],
+                    "after": 11.2,
+                    "enter": "grow",
+                    "seconds": 0.6,
+                    "follow": 1.6
+                  },
+                  {
+                    "art": "scarf-day",
+                    "box": [70, 110, 96, 83],
+                    "after": 15.8,
+                    "enter": "grow",
+                    "seconds": 0.7
+                  },
+                  {
+                    "art": "hat-day",
+                    "box": [66, 4, 104, 67],
+                    "after": 17,
+                    "enter": "drop",
+                    "seconds": 0.9
+                  },
+                  {
+                    "art": "halo-day",
+                    "box": [154, 93, 120, 120],
+                    "after": 19.6,
+                    "seconds": 1.6
+                  },
+                  {
+                    "art": "lantern-day",
+                    "box": [196, 123, 30, 46],
+                    "after": 18.6,
+                    "enter": "grow",
+                    "seconds": 0.7,
+                    "idle": "swing"
+                  },
+                  {
+                    "art": "bird-day",
+                    "box": [30, 90, 32, 30],
+                    "after": 21.4,
+                    "enter": "drop",
+                    "seconds": 1.1,
+                    "idle": "hop"
+                  },
+                  {
+                    "art": "breath-day",
+                    "box": [62, 100, 36, 24],
+                    "after": 13.6,
+                    "seconds": 0.3,
+                    "idle": "puff"
+                  },
+                  {
+                    "art": "hat-snow-day",
+                    "box": [66, 3, 104, 35],
+                    "after": 30,
+                    "seconds": 9
+                  }
+                ]
+              }
+            },
+            "parts": {
+              "island": {
+                "paint": [
+                  {
+                    "type": "art",
+                    "art": "frost",
+                    "at": [0, 100],
+                    "size": [160, 160],
+                    "color": "rgb(120 178 232 / 38%)",
+                    "flip": "y"
+                  },
+                  {
+                    "type": "art",
+                    "art": "frost",
+                    "at": [100, 100],
+                    "size": [116, 116],
+                    "color": "rgb(120 178 232 / 30%)",
+                    "flip": "both"
+                  },
+                  {
+                    "type": "radial",
+                    "at": [0, 100],
+                    "size": [26, 24],
+                    "stops": [
+                      {
+                        "color": "rgb(255 255 255 / 70%)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(255 255 255 / 0%)",
+                        "at": 100
+                      }
+                    ]
+                  },
+                  {
+                    "type": "linear",
+                    "angle": 0,
+                    "stops": [
+                      {
+                        "color": "rgb(168 150 236 / 14%)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(168 150 236 / 0%)",
+                        "at": 22
+                      }
+                    ]
+                  }
+                ],
+                "shadow": [
+                  {
+                    "inset": true,
+                    "y": -12,
+                    "blur": 24,
+                    "spread": -10,
+                    "color": "rgb(96 165 226 / 28%)"
+                  }
+                ],
+                "edge": {
+                  "color": "rgb(158 196 236)",
+                  "width": 1,
+                  "gradient": {
+                    "type": "linear",
+                    "angle": 180,
+                    "stops": [
+                      {
+                        "color": "rgb(158 196 236)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(158 196 236)",
+                        "at": 6
+                      },
+                      {
+                        "color": "rgb(186 184 240)",
+                        "at": 46
+                      },
+                      {
+                        "color": "rgb(148 196 240)",
+                        "at": 78
+                      },
+                      {
+                        "color": "rgb(196 220 248)",
+                        "at": 100
+                      }
+                    ]
+                  }
+                },
+                "cap": {
+                  "art": "drifts",
+                  "color": "rgb(255 255 255)",
+                  "size": [340, 10],
+                  "overlap": 3,
+                  "behind": {
+                    "art": "heaps",
+                    "width": 230
+                  },
+                  "end": {
+                    "art": "drifted",
+                    "width": 64
+                  }
+                }
+              },
+              "tab": {
+                "paint": [
+                  {
+                    "type": "linear",
+                    "angle": 180,
+                    "stops": [
+                      {
+                        "color": "rgb(255 255 255 / 70%)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(255 255 255 / 0%)",
+                        "at": 70
+                      }
+                    ]
+                  }
+                ]
+              },
+              "composer": {
+                "paint": [
+                  {
+                    "type": "linear",
+                    "angle": 112,
+                    "stops": [
+                      {
+                        "color": "rgb(96 165 226 / 0%)",
+                        "at": 8
+                      },
+                      {
+                        "color": "rgb(96 165 226 / 14%)",
+                        "at": 28
+                      },
+                      {
+                        "color": "rgb(96 165 226 / 0%)",
+                        "at": 50
+                      },
+                      {
+                        "color": "rgb(168 150 236 / 0%)",
+                        "at": 52
+                      },
+                      {
+                        "color": "rgb(168 150 236 / 14%)",
+                        "at": 76
+                      },
+                      {
+                        "color": "rgb(168 150 236 / 0%)",
+                        "at": 98
+                      }
+                    ]
+                  },
+                  {
+                    "type": "linear",
+                    "angle": 180,
+                    "stops": [
+                      {
+                        "color": "rgb(255 255 255 / 96%)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(234 243 254 / 90%)",
+                        "at": 100
+                      }
+                    ]
+                  }
+                ],
+                "shadow": [
+                  {
+                    "inset": true,
+                    "spread": 1,
+                    "color": "rgb(255 255 255 / 90%)"
+                  },
+                  {
+                    "inset": true,
+                    "y": -8,
+                    "blur": 16,
+                    "spread": -6,
+                    "color": "rgb(96 165 226 / 36%)"
+                  },
+                  {
+                    "y": 1,
+                    "blur": 2,
+                    "color": "rgb(40 92 160 / 20%)"
+                  },
+                  {
+                    "y": 13,
+                    "blur": 24,
+                    "spread": -12,
+                    "color": "rgb(40 92 160 / 40%)"
+                  }
+                ],
+                "active": {
+                  "shadow": [
+                    {
+                      "inset": true,
+                      "spread": 1,
+                      "color": "rgb(255 255 255)"
+                    },
+                    {
+                      "inset": true,
+                      "y": -8,
+                      "blur": 16,
+                      "spread": -6,
+                      "color": "rgb(96 165 226 / 48%)"
+                    },
+                    {
+                      "spread": 1,
+                      "blur": 3,
+                      "color": "rgb(96 165 226 / 48%)"
+                    },
+                    {
+                      "y": 6,
+                      "blur": 28,
+                      "spread": -6,
+                      "color": "rgb(96 165 226 / 68%)"
+                    }
+                  ]
+                },
+                "edge": {
+                  "color": "rgb(164 200 240)",
+                  "width": 1,
+                  "gradient": {
+                    "type": "linear",
+                    "angle": 168,
+                    "stops": [
+                      {
+                        "color": "rgb(190 216 246)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(142 186 236)",
+                        "at": 52
+                      },
+                      {
+                        "color": "rgb(170 166 236)",
+                        "at": 78
+                      },
+                      {
+                        "color": "rgb(130 188 232)",
+                        "at": 100
+                      }
+                    ]
+                  }
+                },
+                "cap": {
+                  "art": "drifts",
+                  "color": "rgb(255 255 255)",
+                  "size": [340, 14],
+                  "overlap": 4,
+                  "behind": {
+                    "art": "heaps",
+                    "width": 230
+                  },
+                  "end": {
+                    "art": "drifted",
+                    "width": 64
+                  }
+                }
+              },
+              "notice": {
+                "paint": [
+                  {
+                    "type": "linear",
+                    "angle": 180,
+                    "stops": [
+                      {
+                        "color": "rgb(255 255 255 / 96%)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(234 243 254 / 90%)",
+                        "at": 100
+                      }
+                    ]
+                  }
+                ],
+                "shadow": [
+                  {
+                    "inset": true,
+                    "spread": 1,
+                    "color": "rgb(255 255 255 / 90%)"
+                  },
+                  {
+                    "y": 7,
+                    "blur": 16,
+                    "spread": -9,
+                    "color": "rgb(40 92 160 / 40%)"
+                  }
+                ]
+              },
+              "message": {
+                "paint": [
+                  {
+                    "type": "linear",
+                    "angle": 180,
+                    "stops": [
+                      {
+                        "color": "rgb(214 232 252)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(222 224 251)",
+                        "at": 100
+                      }
+                    ]
+                  }
+                ],
+                "shadow": [
+                  {
+                    "inset": true,
+                    "y": 1,
+                    "color": "rgb(255 255 255 / 90%)"
+                  },
+                  {
+                    "inset": true,
+                    "spread": 1,
+                    "color": "rgb(96 165 226 / 28%)"
+                  },
+                  {
+                    "y": 7,
+                    "blur": 16,
+                    "spread": -9,
+                    "color": "rgb(40 92 160 / 40%)"
+                  }
+                ]
+              },
+              "buttonPrimary": {
+                "paint": [
+                  {
+                    "type": "linear",
+                    "angle": 180,
+                    "stops": [
+                      {
+                        "color": "rgb(255 255 255 / 36%)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(255 255 255 / 6%)",
+                        "at": 18
+                      },
+                      {
+                        "color": "rgb(255 255 255 / 3%)",
+                        "at": 46
+                      },
+                      {
+                        "color": "rgb(255 255 255 / 0%)",
+                        "at": 47
+                      }
+                    ]
+                  },
+                  {
+                    "type": "linear",
+                    "angle": 180,
+                    "stops": [
+                      {
+                        "color": "rgb(46 112 192)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(36 94 178)",
+                        "at": 60
+                      },
+                      {
+                        "color": "rgb(60 86 180)",
+                        "at": 100
+                      }
+                    ]
+                  }
+                ],
+                "shadow": [
+                  {
+                    "inset": true,
+                    "y": 1,
+                    "color": "rgb(255 255 255 / 50%)"
+                  },
+                  {
+                    "inset": true,
+                    "spread": 1,
+                    "color": "rgb(255 255 255 / 20%)"
+                  },
+                  {
+                    "y": 4,
+                    "blur": 10,
+                    "spread": -5,
+                    "color": "rgb(40 92 160 / 40%)"
+                  },
+                  {
+                    "blur": 8,
+                    "spread": -1,
+                    "color": "rgb(96 165 226 / 36%)"
+                  }
+                ],
+                "hover": {
+                  "paint": [
+                    {
+                      "type": "linear",
+                      "angle": 180,
+                      "stops": [
+                        {
+                          "color": "rgb(255 255 255 / 50%)",
+                          "at": 0
+                        },
+                        {
+                          "color": "rgb(255 255 255 / 6%)",
+                          "at": 17
+                        },
+                        {
+                          "color": "rgb(255 255 255 / 3%)",
+                          "at": 46
+                        },
+                        {
+                          "color": "rgb(255 255 255 / 0%)",
+                          "at": 47
+                        }
+                      ]
+                    },
+                    {
+                      "type": "linear",
+                      "angle": 180,
+                      "stops": [
+                        {
+                          "color": "rgb(48 114 194)",
+                          "at": 0
+                        },
+                        {
+                          "color": "rgb(38 98 184)",
+                          "at": 60
+                        },
+                        {
+                          "color": "rgb(64 90 190)",
+                          "at": 100
+                        }
+                      ]
+                    }
+                  ],
+                  "shadow": [
+                    {
+                      "inset": true,
+                      "y": 1,
+                      "color": "rgb(255 255 255 / 50%)"
+                    },
+                    {
+                      "inset": true,
+                      "spread": 1,
+                      "color": "rgb(255 255 255 / 20%)"
+                    },
+                    {
+                      "y": 4,
+                      "blur": 10,
+                      "spread": -5,
+                      "color": "rgb(40 92 160 / 40%)"
+                    },
+                    {
+                      "y": 4,
+                      "blur": 14,
+                      "spread": -4,
+                      "color": "rgb(96 165 226 / 68%)"
+                    }
+                  ]
+                },
+                "active": {
+                  "shadow": [
+                    {
+                      "inset": true,
+                      "y": 2,
+                      "blur": 5,
+                      "color": "rgb(40 92 160 / 64%)"
+                    },
+                    {
+                      "spread": 1,
+                      "color": "rgb(96 165 226 / 36%)"
+                    }
+                  ]
+                }
+              },
+              "button": {
+                "paint": [
+                  {
+                    "type": "linear",
+                    "angle": 180,
+                    "stops": [
+                      {
+                        "color": "rgb(255 255 255)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(224 237 252)",
+                        "at": 100
+                      }
+                    ]
+                  }
+                ],
+                "shadow": [
+                  {
+                    "inset": true,
+                    "y": 1,
+                    "color": "rgb(255 255 255)"
+                  },
+                  {
+                    "inset": true,
+                    "spread": 1,
+                    "color": "rgb(96 165 226 / 36%)"
+                  },
+                  {
+                    "y": 4,
+                    "blur": 10,
+                    "spread": -5,
+                    "color": "rgb(40 92 160 / 40%)"
+                  }
+                ],
+                "hover": {
+                  "paint": [
+                    {
+                      "type": "linear",
+                      "angle": 180,
+                      "stops": [
+                        {
+                          "color": "rgb(244 250 255)",
+                          "at": 0
+                        },
+                        {
+                          "color": "rgb(208 228 251)",
+                          "at": 100
+                        }
+                      ]
+                    }
+                  ],
+                  "shadow": [
+                    {
+                      "inset": true,
+                      "y": 1,
+                      "color": "rgb(255 255 255)"
+                    },
+                    {
+                      "inset": true,
+                      "spread": 1,
+                      "color": "rgb(96 165 226 / 68%)"
+                    },
+                    {
+                      "y": 4,
+                      "blur": 14,
+                      "spread": -4,
+                      "color": "rgb(96 165 226 / 68%)"
+                    }
+                  ]
+                },
+                "active": {
+                  "shadow": [
+                    {
+                      "inset": true,
+                      "spread": 1,
+                      "color": "rgb(96 165 226 / 68%)"
+                    },
+                    {
+                      "inset": true,
+                      "y": 2,
+                      "blur": 5,
+                      "color": "rgb(40 92 160 / 20%)"
+                    }
+                  ]
+                }
+              },
+              "field": {
+                "paint": [
+                  {
+                    "type": "linear",
+                    "angle": 180,
+                    "stops": [
+                      {
+                        "color": "rgb(230 240 252 / 92%)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(250 253 255 / 92%)",
+                        "at": 60
+                      }
+                    ]
+                  }
+                ],
+                "shadow": [
+                  {
+                    "inset": true,
+                    "y": 1,
+                    "blur": 3,
+                    "color": "rgb(40 92 160 / 20%)"
+                  },
+                  {
+                    "y": 1,
+                    "color": "rgb(255 255 255 / 90%)"
+                  }
+                ],
+                "hover": {
+                  "shadow": [
+                    {
+                      "inset": true,
+                      "y": 1,
+                      "blur": 3,
+                      "color": "rgb(40 92 160 / 20%)"
+                    },
+                    {
+                      "blur": 8,
+                      "spread": -1,
+                      "color": "rgb(96 165 226 / 36%)"
+                    }
+                  ]
+                },
+                "active": {
+                  "shadow": [
+                    {
+                      "inset": true,
+                      "y": 1,
+                      "blur": 4,
+                      "color": "rgb(96 165 226 / 36%)"
+                    },
+                    {
+                      "blur": 15,
+                      "spread": -1,
+                      "color": "rgb(96 165 226 / 48%)"
+                    }
+                  ]
+                }
+              },
+              "menu": {
+                "paint": [
+                  {
+                    "type": "art",
+                    "art": "frost",
+                    "at": [100, 100],
+                    "size": [72, 72],
+                    "color": "rgb(120 178 232 / 38%)",
+                    "flip": "both"
+                  },
+                  {
+                    "type": "linear",
+                    "angle": 180,
+                    "stops": [
+                      {
+                        "color": "rgb(255 255 255)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(236 243 254)",
+                        "at": 100
+                      }
+                    ]
+                  }
+                ],
+                "shadow": [
+                  {
+                    "inset": true,
+                    "spread": 1,
+                    "color": "rgb(158 196 236)"
+                  },
+                  {
+                    "inset": true,
+                    "y": 2,
+                    "color": "rgb(255 255 255)"
+                  },
+                  {
+                    "y": 14,
+                    "blur": 34,
+                    "spread": -10,
+                    "color": "rgb(40 92 160 / 50%)"
+                  },
+                  {
+                    "blur": 12,
+                    "spread": -2,
+                    "color": "rgb(96 165 226 / 28%)"
+                  }
+                ]
+              },
+              "menuItem": {
+                "active": {
+                  "paint": [
+                    {
+                      "type": "linear",
+                      "angle": 180,
+                      "stops": [
+                        {
+                          "color": "rgb(222 236 253)",
+                          "at": 0
+                        },
+                        {
+                          "color": "rgb(206 226 250)",
+                          "at": 100
+                        }
+                      ]
+                    }
+                  ],
+                  "shadow": [
+                    {
+                      "inset": true,
+                      "y": 1,
+                      "color": "rgb(255 255 255 / 90%)"
+                    },
+                    {
+                      "inset": true,
+                      "spread": 1,
+                      "color": "rgb(96 165 226 / 36%)"
+                    }
+                  ]
+                }
+              },
+              "dialog": {
+                "paint": [
+                  {
+                    "type": "art",
+                    "art": "frost",
+                    "at": [0, 100],
+                    "size": [168, 168],
+                    "color": "rgb(120 178 232 / 38%)",
+                    "flip": "y"
+                  },
+                  {
+                    "type": "art",
+                    "art": "stars-few",
+                    "at": [60, 0],
+                    "size": [320, 320],
+                    "color": "rgb(96 165 226 / 28%)"
+                  },
+                  {
+                    "type": "radial",
+                    "at": [84, 0],
+                    "size": [70, 46],
+                    "stops": [
+                      {
+                        "color": "rgb(168 150 236 / 22%)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(168 150 236 / 0%)",
+                        "at": 100
+                      }
+                    ]
+                  },
+                  {
+                    "type": "radial",
+                    "at": [10, 0],
+                    "size": [66, 40],
+                    "stops": [
+                      {
+                        "color": "rgb(120 214 214 / 22%)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(120 214 214 / 0%)",
+                        "at": 100
+                      }
+                    ]
+                  },
+                  {
+                    "type": "linear",
+                    "angle": 180,
+                    "stops": [
+                      {
+                        "color": "rgb(255 255 255)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(236 243 254)",
+                        "at": 100
+                      }
+                    ]
+                  }
+                ],
+                "shadow": [
+                  {
+                    "inset": true,
+                    "spread": 1,
+                    "color": "rgb(158 196 236)"
+                  },
+                  {
+                    "inset": true,
+                    "y": 2,
+                    "color": "rgb(255 255 255)"
+                  },
+                  {
+                    "y": 24,
+                    "blur": 58,
+                    "spread": -14,
+                    "color": "rgb(40 92 160 / 64%)"
+                  },
+                  {
+                    "blur": 30,
+                    "spread": -4,
+                    "color": "rgb(96 165 226 / 36%)"
+                  }
+                ]
+              },
+              "toggle": {
+                "shadow": [
+                  {
+                    "inset": true,
+                    "y": 1,
+                    "blur": 3,
+                    "color": "rgb(40 92 160 / 20%)"
+                  },
+                  {
+                    "y": 1,
+                    "color": "rgb(255 255 255 / 90%)"
+                  }
+                ],
+                "hover": {
+                  "shadow": [
+                    {
+                      "inset": true,
+                      "y": 1,
+                      "blur": 3,
+                      "color": "rgb(40 92 160 / 20%)"
+                    },
+                    {
+                      "blur": 8,
+                      "spread": -1,
+                      "color": "rgb(96 165 226 / 36%)"
+                    }
+                  ]
+                },
+                "active": {
+                  "paint": [
+                    {
+                      "type": "art",
+                      "art": "star",
+                      "at": [14, 50],
+                      "size": [11, 11],
+                      "color": "rgb(255 255 255 / 80%)"
+                    },
+                    {
+                      "type": "linear",
+                      "angle": 180,
+                      "stops": [
+                        {
+                          "color": "rgb(70 140 216)",
+                          "at": 0
+                        },
+                        {
+                          "color": "rgb(66 122 204)",
+                          "at": 100
+                        }
+                      ]
+                    }
+                  ],
+                  "shadow": [
+                    {
+                      "inset": true,
+                      "y": 1,
+                      "color": "rgb(255 255 255 / 50%)"
+                    },
+                    {
+                      "y": 2,
+                      "blur": 8,
+                      "spread": -2,
+                      "color": "rgb(96 165 226 / 68%)"
+                    }
+                  ]
+                }
+              },
+              "tabs": {
+                "paint": [
+                  {
+                    "type": "linear",
+                    "angle": 180,
+                    "stops": [
+                      {
+                        "color": "rgb(210 226 245 / 80%)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(226 236 250 / 80%)",
+                        "at": 100
+                      }
+                    ]
+                  }
+                ],
+                "shadow": [
+                  {
+                    "inset": true,
+                    "y": 1,
+                    "blur": 3,
+                    "color": "rgb(40 92 160 / 20%)"
+                  },
+                  {
+                    "y": 1,
+                    "color": "rgb(255 255 255 / 90%)"
+                  }
+                ],
+                "active": {
+                  "paint": [
+                    {
+                      "type": "linear",
+                      "angle": 180,
+                      "stops": [
+                        {
+                          "color": "rgb(255 255 255)",
+                          "at": 0
+                        },
+                        {
+                          "color": "rgb(236 243 254)",
+                          "at": 100
+                        }
+                      ]
+                    }
+                  ],
+                  "shadow": [
+                    {
+                      "inset": true,
+                      "y": 1,
+                      "color": "rgb(255 255 255)"
+                    },
+                    {
+                      "inset": true,
+                      "spread": 1,
+                      "color": "rgb(96 165 226 / 36%)"
+                    },
+                    {
+                      "y": 4,
+                      "blur": 10,
+                      "spread": -5,
+                      "color": "rgb(40 92 160 / 40%)"
+                    }
+                  ]
+                }
+              },
+              "row": {
+                "paint": [
+                  {
+                    "type": "linear",
+                    "angle": 180,
+                    "stops": [
+                      {
+                        "color": "rgb(214 232 253 / 92%)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(200 221 249 / 92%)",
+                        "at": 100
+                      }
+                    ]
+                  }
+                ],
+                "shadow": [
+                  {
+                    "inset": true,
+                    "y": 1,
+                    "color": "rgb(255 255 255 / 90%)"
+                  },
+                  {
+                    "inset": true,
+                    "spread": 1,
+                    "color": "rgb(96 165 226 / 36%)"
+                  }
+                ]
+              },
+              "card": {
+                "paint": [
+                  {
+                    "type": "linear",
+                    "angle": 180,
+                    "stops": [
+                      {
+                        "color": "rgb(255 255 255 / 90%)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(238 245 254 / 80%)",
+                        "at": 100
+                      }
+                    ]
+                  }
+                ],
+                "shadow": [
+                  {
+                    "inset": true,
+                    "y": 1,
+                    "color": "rgb(255 255 255)"
+                  },
+                  {
+                    "y": 7,
+                    "blur": 16,
+                    "spread": -9,
+                    "color": "rgb(40 92 160 / 40%)"
+                  }
+                ]
+              },
+              "toast": {
+                "paint": [
+                  {
+                    "type": "linear",
+                    "angle": 180,
+                    "stops": [
+                      {
+                        "color": "rgb(255 255 255)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(236 243 254)",
+                        "at": 100
+                      }
+                    ]
+                  }
+                ],
+                "shadow": [
+                  {
+                    "inset": true,
+                    "spread": 1,
+                    "color": "rgb(158 196 236)"
+                  },
+                  {
+                    "inset": true,
+                    "y": 2,
+                    "color": "rgb(255 255 255)"
+                  },
+                  {
+                    "y": 14,
+                    "blur": 34,
+                    "spread": -10,
+                    "color": "rgb(40 92 160 / 50%)"
+                  }
+                ]
+              },
+              "tooltip": {
+                "paint": [
+                  {
+                    "type": "linear",
+                    "angle": 180,
+                    "stops": [
+                      {
+                        "color": "rgb(50 90 148)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(38 60 110)",
+                        "at": 100
+                      }
+                    ]
+                  }
+                ],
+                "shadow": [
+                  {
+                    "inset": true,
+                    "y": 1,
+                    "color": "rgb(255 255 255 / 50%)"
+                  },
+                  {
+                    "y": 7,
+                    "blur": 16,
+                    "spread": -9,
+                    "color": "rgb(40 92 160 / 40%)"
+                  }
+                ]
+              },
+              "scrollbar": {
+                "paint": [
+                  {
+                    "type": "linear",
+                    "angle": 180,
+                    "stops": [
+                      {
+                        "color": "rgb(150 194 238)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(178 172 232)",
+                        "at": 100
+                      }
+                    ]
+                  }
+                ],
+                "hover": {
+                  "paint": [
+                    {
+                      "type": "linear",
+                      "angle": 180,
+                      "stops": [
+                        {
+                          "color": "rgb(112 174 232)",
+                          "at": 0
+                        },
+                        {
+                          "color": "rgb(150 140 222)",
+                          "at": 100
+                        }
+                      ]
+                    }
+                  ]
+                }
+              },
+              "progress": {
+                "paint": [
+                  {
+                    "type": "linear",
+                    "angle": 180,
+                    "stops": [
+                      {
+                        "color": "rgb(255 255 255 / 36%)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(255 255 255 / 0%)",
+                        "at": 60
+                      }
+                    ]
+                  },
+                  {
+                    "type": "linear",
+                    "angle": 90,
+                    "stops": [
+                      {
+                        "color": "rgb(70 140 216)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(116 190 230)",
+                        "at": 100
+                      }
+                    ]
+                  }
+                ],
+                "shadow": [
+                  {
+                    "blur": 8,
+                    "spread": -1,
+                    "color": "rgb(96 165 226 / 36%)"
+                  }
+                ]
+              }
+            }
+          },
+          "dark": {
+            "scene": {
+              "islandOpacity": 0.78,
+              "layers": [
+                {
+                  "paint": [
+                    {
+                      "type": "linear",
+                      "angle": 180,
+                      "stops": [
+                        {
+                          "color": "rgb(10 18 46)",
+                          "at": 0
+                        },
+                        {
+                          "color": "rgb(16 30 70)",
+                          "at": 45
+                        },
+                        {
+                          "color": "rgb(30 50 98)",
+                          "at": 78
+                        },
+                        {
+                          "color": "rgb(48 74 126)",
+                          "at": 100
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "paint": [
+                    {
+                      "type": "radial",
+                      "at": [24, 2],
+                      "size": [54, 38],
+                      "stops": [
+                        {
+                          "color": "rgb(92 238 214 / 44%)",
+                          "at": 0
+                        },
+                        {
+                          "color": "rgb(92 238 214 / 12%)",
+                          "at": 55
+                        },
+                        {
+                          "color": "rgb(92 238 214 / 0%)",
+                          "at": 100
+                        }
+                      ]
+                    },
+                    {
+                      "type": "radial",
+                      "at": [80, 0],
+                      "size": [44, 44],
+                      "stops": [
+                        {
+                          "color": "rgb(172 146 255 / 48%)",
+                          "at": 0
+                        },
+                        {
+                          "color": "rgb(172 146 255 / 12%)",
+                          "at": 55
+                        },
+                        {
+                          "color": "rgb(172 146 255 / 0%)",
+                          "at": 100
+                        }
+                      ]
+                    }
+                  ],
+                  "motion": "sway",
+                  "period": 38
+                },
+                {
+                  "paint": [
+                    {
+                      "type": "radial",
+                      "at": [52, 10],
+                      "size": [48, 24],
+                      "stops": [
+                        {
+                          "color": "rgb(142 206 255 / 36%)",
+                          "at": 0
+                        },
+                        {
+                          "color": "rgb(142 206 255 / 0%)",
+                          "at": 100
+                        }
+                      ]
+                    },
+                    {
+                      "type": "radial",
+                      "at": [98, 40],
+                      "size": [26, 40],
+                      "stops": [
+                        {
+                          "color": "rgb(236 130 214 / 24%)",
+                          "at": 0
+                        },
+                        {
+                          "color": "rgb(236 130 214 / 0%)",
+                          "at": 100
+                        }
+                      ]
+                    }
+                  ],
+                  "motion": "sway",
+                  "period": 26
+                },
+                {
+                  "paint": [
+                    {
+                      "type": "art",
+                      "art": "stars",
+                      "at": [0, 0],
+                      "size": [480, 480],
+                      "color": "rgb(236 247 255)",
+                      "repeat": "both"
+                    }
+                  ],
+                  "opacity": 0.7,
+                  "motion": "glow",
+                  "period": 7
+                },
+                {
+                  "paint": [
+                    {
+                      "type": "art",
+                      "art": "stars-few",
+                      "at": [40, 20],
+                      "size": [480, 480],
+                      "color": "rgb(236 247 255)",
+                      "repeat": "both"
+                    }
+                  ],
+                  "opacity": 0.7,
+                  "motion": "glow",
+                  "period": 11
+                },
+                {
+                  "paint": [
+                    {
+                      "type": "art",
+                      "art": "crystals",
+                      "at": [0, 100],
+                      "size": [520, 400],
+                      "color": "rgb(128 190 246)"
+                    },
+                    {
+                      "type": "art",
+                      "art": "crystals",
+                      "at": [100, 100],
+                      "size": [440, 340],
+                      "color": "rgb(128 190 246)",
+                      "flip": "x"
+                    }
+                  ],
+                  "opacity": 0.55
+                },
+                {
+                  "paint": [
+                    {
+                      "type": "art",
+                      "art": "far-hills",
+                      "at": [30, 100],
+                      "size": [1600, 180],
+                      "color": "rgb(60 88 146)",
+                      "repeat": "x"
+                    }
+                  ]
+                },
+                {
+                  "paint": [
+                    {
+                      "type": "art",
+                      "art": "near-hills",
+                      "at": [70, 100],
+                      "size": [1900, 130],
+                      "color": "rgb(92 124 184)",
+                      "repeat": "x"
+                    }
+                  ]
+                }
+              ],
+              "particles": [
+                {
+                  "art": ["powder"],
+                  "color": "rgb(236 247 255)",
+                  "count": 36,
+                  "size": [3, 9],
+                  "speed": [14, 44],
+                  "sway": 22,
+                  "opacity": [0.45, 0.95]
+                },
+                {
+                  "art": ["powder"],
+                  "color": "rgb(166 206 252)",
+                  "count": 46,
+                  "size": [3, 8],
+                  "speed": [12, 38],
+                  "sway": 20,
+                  "opacity": [0.45, 0.95]
+                },
+                {
+                  "art": ["star", "fern", "plate"],
+                  "color": "rgb(204 232 255)",
+                  "count": 38,
+                  "size": [10, 27],
+                  "speed": [16, 42],
+                  "sway": 34,
+                  "spin": 28,
+                  "opacity": [0.35, 0.9]
+                }
+              ]
+            },
+            "welcome": {
+              "sky": [
+                {
+                  "type": "art",
+                  "art": "aurora",
+                  "at": [50, 0],
+                  "size": [1480, 340]
+                },
+                {
+                  "type": "art",
+                  "art": "stars-few",
+                  "at": [50, 0],
+                  "size": [420, 300],
+                  "color": "rgb(214 230 255 / 80%)",
+                  "repeat": "x"
+                },
+                {
+                  "type": "linear",
+                  "angle": 180,
+                  "stops": [
+                    {
+                      "color": "rgb(20 32 76 / 0%)",
+                      "at": 0
+                    },
+                    {
+                      "color": "rgb(44 66 132 / 34%)",
+                      "at": 62
+                    },
+                    {
+                      "color": "rgb(74 100 172 / 56%)",
+                      "at": 100
+                    }
+                  ]
+                }
+              ],
+              "backdrop": [
+                {
+                  "art": "far-peaks-night",
+                  "height": 230,
+                  "bottom": 70,
+                  "opacity": 0.8
+                },
+                {
+                  "art": "peaks-night",
+                  "height": 340,
+                  "bottom": 30,
+                  "opacity": 0.72
+                },
+                {
+                  "art": "palace-night",
+                  "height": 260,
+                  "bottom": 66,
+                  "opacity": 0.95
+                },
+                {
+                  "art": "mist-night",
+                  "height": 190,
+                  "bottom": 40
+                },
+                {
+                  "art": "far-woods-night",
+                  "height": 150,
+                  "bottom": 26
+                },
+                {
+                  "art": "cabin-night",
+                  "height": 120,
+                  "bottom": 52
+                },
+                {
+                  "art": "woods-night",
+                  "height": 300,
+                  "bottom": -4
+                }
+              ],
+              "pile": {
+                "color": "rgb(214 229 252)",
+                "shade": "rgb(84 112 176)",
+                "light": "rgb(246 251 255)",
+                "ground": [46, 84],
+                "ledge": 13,
+                "text": 5.5,
+                "seconds": 60
+              },
+              "particles": [
+                {
+                  "art": ["powder"],
+                  "color": "rgb(226 240 255)",
+                  "count": 46,
+                  "size": [3, 8],
+                  "speed": [26, 58],
+                  "sway": 18,
+                  "opacity": [0.45, 0.95]
+                },
+                {
+                  "art": ["star", "fern", "plate"],
+                  "color": "rgb(214 234 255)",
+                  "count": 26,
+                  "size": [9, 20],
+                  "speed": [30, 62],
+                  "sway": 26,
+                  "spin": 34,
+                  "opacity": [0.4, 0.9]
+                }
+              ],
+              "figure": {
+                "size": [236, 284],
+                "at": 86,
+                "parts": [
+                  {
+                    "art": "shadow-night",
+                    "box": [26, 262, 184, 26],
+                    "after": 0.8,
+                    "seconds": 3
+                  },
+                  {
+                    "art": "ball-base-night",
+                    "marks": "lumps-night",
+                    "box": [56, 178, 124, 106],
+                    "after": 0.6,
+                    "enter": "roll",
+                    "seconds": 3.2
+                  },
+                  {
+                    "art": "contact-night",
+                    "box": [72, 180, 92, 20],
+                    "after": 6.2,
+                    "seconds": 0.8
+                  },
+                  {
+                    "art": "arm-out-night",
+                    "box": [154, 121, 60, 34],
+                    "after": 14.6,
+                    "enter": "grow",
+                    "seconds": 0.7
+                  },
+                  {
+                    "art": "arm-up-night",
+                    "box": [20, 101, 62, 50],
+                    "after": 14.2,
+                    "enter": "grow",
+                    "seconds": 0.7
+                  },
+                  {
+                    "art": "ball-body-night",
+                    "marks": "lumps-night",
+                    "box": [71, 114, 94, 82],
+                    "after": 4.2,
+                    "enter": "roll",
+                    "seconds": 2.9
+                  },
+                  {
+                    "art": "gem-night",
+                    "box": [111, 163, 14, 14],
+                    "after": 12.8,
+                    "enter": "grow",
+                    "seconds": 0.45
+                  },
+                  {
+                    "art": "gem-night",
+                    "box": [111, 202, 14, 14],
+                    "after": 13.1,
+                    "enter": "grow",
+                    "seconds": 0.45
+                  },
+                  {
+                    "art": "gem-night",
+                    "box": [111, 228, 14, 14],
+                    "after": 13.4,
+                    "enter": "grow",
+                    "seconds": 0.45
+                  },
+                  {
+                    "art": "ball-head-night",
+                    "marks": "lumps-night",
+                    "box": [72, 42, 92, 84],
+                    "after": 7.6,
+                    "enter": "roll",
+                    "seconds": 2.8
+                  },
+                  {
+                    "art": "cheeks-night",
+                    "box": [84, 89, 66, 15],
+                    "after": 11.6,
+                    "seconds": 0.9
+                  },
+                  {
+                    "art": "smile-night",
+                    "box": [105, 105, 22, 10],
+                    "after": 11.9,
+                    "seconds": 0.5,
+                    "follow": 1
+                  },
+                  {
+                    "art": "eyes-night",
+                    "box": [94, 75, 46, 18],
+                    "after": 10.8,
+                    "enter": "grow",
+                    "seconds": 0.45,
+                    "idle": "blink",
+                    "follow": 2.4
+                  },
+                  {
+                    "art": "carrot-night",
+                    "box": [90, 89, 30, 16],
+                    "after": 11.2,
+                    "enter": "grow",
+                    "seconds": 0.6,
+                    "follow": 1.6
+                  },
+                  {
+                    "art": "scarf-night",
+                    "box": [70, 110, 96, 83],
+                    "after": 15.8,
+                    "enter": "grow",
+                    "seconds": 0.7
+                  },
+                  {
+                    "art": "hat-night",
+                    "box": [66, 4, 104, 67],
+                    "after": 17,
+                    "enter": "drop",
+                    "seconds": 0.9
+                  },
+                  {
+                    "art": "halo-night",
+                    "box": [154, 93, 120, 120],
+                    "after": 19.6,
+                    "seconds": 1.6
+                  },
+                  {
+                    "art": "lantern-night",
+                    "box": [196, 123, 30, 46],
+                    "after": 18.6,
+                    "enter": "grow",
+                    "seconds": 0.7,
+                    "idle": "swing"
+                  },
+                  {
+                    "art": "bird-night",
+                    "box": [30, 90, 32, 30],
+                    "after": 21.4,
+                    "enter": "drop",
+                    "seconds": 1.1,
+                    "idle": "hop"
+                  },
+                  {
+                    "art": "breath-night",
+                    "box": [62, 100, 36, 24],
+                    "after": 13.6,
+                    "seconds": 0.3,
+                    "idle": "puff"
+                  },
+                  {
+                    "art": "hat-snow-night",
+                    "box": [66, 3, 104, 35],
+                    "after": 30,
+                    "seconds": 9
+                  }
+                ]
+              }
+            },
+            "parts": {
+              "island": {
+                "paint": [
+                  {
+                    "type": "art",
+                    "art": "frost",
+                    "at": [0, 100],
+                    "size": [160, 160],
+                    "color": "rgb(176 220 255 / 23%)",
+                    "flip": "y"
+                  },
+                  {
+                    "type": "art",
+                    "art": "frost",
+                    "at": [100, 100],
+                    "size": [116, 116],
+                    "color": "rgb(176 220 255 / 17%)",
+                    "flip": "both"
+                  },
+                  {
+                    "type": "radial",
+                    "at": [0, 100],
+                    "size": [26, 24],
+                    "stops": [
+                      {
+                        "color": "rgb(142 206 255 / 12%)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(142 206 255 / 0%)",
+                        "at": 100
+                      }
+                    ]
+                  },
+                  {
+                    "type": "linear",
+                    "angle": 0,
+                    "stops": [
+                      {
+                        "color": "rgb(172 146 255 / 12%)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(172 146 255 / 0%)",
+                        "at": 22
+                      }
+                    ]
+                  }
+                ],
+                "shadow": [
+                  {
+                    "inset": true,
+                    "y": -12,
+                    "blur": 24,
+                    "spread": -10,
+                    "color": "rgb(142 206 255 / 20%)"
+                  }
+                ],
+                "edge": {
+                  "color": "rgb(88 128 182)",
+                  "width": 1,
+                  "gradient": {
+                    "type": "linear",
+                    "angle": 180,
+                    "stops": [
+                      {
+                        "color": "rgb(88 128 182)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(88 128 182)",
+                        "at": 6
+                      },
+                      {
+                        "color": "rgb(108 100 178)",
+                        "at": 46
+                      },
+                      {
+                        "color": "rgb(78 132 188)",
+                        "at": 78
+                      },
+                      {
+                        "color": "rgb(150 196 238)",
+                        "at": 100
+                      }
+                    ]
+                  }
+                },
+                "cap": {
+                  "art": "drifts",
+                  "color": "rgb(228 240 255)",
+                  "size": [340, 10],
+                  "overlap": 3,
+                  "behind": {
+                    "art": "heaps",
+                    "width": 230
+                  },
+                  "end": {
+                    "art": "drifted",
+                    "width": 64
+                  }
+                }
+              },
+              "tab": {
+                "paint": [
+                  {
+                    "type": "linear",
+                    "angle": 180,
+                    "stops": [
+                      {
+                        "color": "rgb(142 206 255 / 20%)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(142 206 255 / 0%)",
+                        "at": 74
+                      }
+                    ]
+                  }
+                ]
+              },
+              "composer": {
+                "paint": [
+                  {
+                    "type": "linear",
+                    "angle": 112,
+                    "stops": [
+                      {
+                        "color": "rgb(142 206 255 / 0%)",
+                        "at": 8
+                      },
+                      {
+                        "color": "rgb(142 206 255 / 12%)",
+                        "at": 28
+                      },
+                      {
+                        "color": "rgb(142 206 255 / 0%)",
+                        "at": 50
+                      },
+                      {
+                        "color": "rgb(172 146 255 / 0%)",
+                        "at": 52
+                      },
+                      {
+                        "color": "rgb(172 146 255 / 12%)",
+                        "at": 76
+                      },
+                      {
+                        "color": "rgb(172 146 255 / 0%)",
+                        "at": 98
+                      }
+                    ]
+                  },
+                  {
+                    "type": "linear",
+                    "angle": 180,
+                    "stops": [
+                      {
+                        "color": "rgb(46 72 124 / 84%)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(28 43 88 / 88%)",
+                        "at": 100
+                      }
+                    ]
+                  }
+                ],
+                "shadow": [
+                  {
+                    "inset": true,
+                    "spread": 1,
+                    "color": "rgb(236 247 255 / 10%)"
+                  },
+                  {
+                    "inset": true,
+                    "y": -8,
+                    "blur": 16,
+                    "spread": -6,
+                    "color": "rgb(142 206 255 / 30%)"
+                  },
+                  {
+                    "y": 13,
+                    "blur": 24,
+                    "spread": -12,
+                    "color": "rgb(4 10 28 / 80%)"
+                  }
+                ],
+                "active": {
+                  "shadow": [
+                    {
+                      "inset": true,
+                      "spread": 1,
+                      "color": "rgb(236 247 255 / 17%)"
+                    },
+                    {
+                      "inset": true,
+                      "y": -8,
+                      "blur": 16,
+                      "spread": -6,
+                      "color": "rgb(142 206 255 / 42%)"
+                    },
+                    {
+                      "spread": 1,
+                      "blur": 3,
+                      "color": "rgb(142 206 255 / 30%)"
+                    },
+                    {
+                      "y": 4,
+                      "blur": 28,
+                      "spread": -5,
+                      "color": "rgb(142 206 255 / 42%)"
+                    }
+                  ]
+                },
+                "edge": {
+                  "color": "rgb(100 146 204)",
+                  "width": 1,
+                  "gradient": {
+                    "type": "linear",
+                    "angle": 168,
+                    "stops": [
+                      {
+                        "color": "rgb(126 170 220)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(90 138 200)",
+                        "at": 52
+                      },
+                      {
+                        "color": "rgb(134 122 214)",
+                        "at": 78
+                      },
+                      {
+                        "color": "rgb(112 184 226)",
+                        "at": 100
+                      }
+                    ]
+                  }
+                },
+                "cap": {
+                  "art": "drifts",
+                  "color": "rgb(228 240 255)",
+                  "size": [340, 14],
+                  "overlap": 4,
+                  "behind": {
+                    "art": "heaps",
+                    "width": 230
+                  },
+                  "end": {
+                    "art": "drifted",
+                    "width": 64
+                  }
+                }
+              },
+              "notice": {
+                "paint": [
+                  {
+                    "type": "linear",
+                    "angle": 180,
+                    "stops": [
+                      {
+                        "color": "rgb(42 64 112 / 90%)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(28 43 88 / 88%)",
+                        "at": 100
+                      }
+                    ]
+                  }
+                ],
+                "shadow": [
+                  {
+                    "inset": true,
+                    "y": 1,
+                    "color": "rgb(236 247 255 / 10%)"
+                  },
+                  {
+                    "y": 7,
+                    "blur": 16,
+                    "spread": -9,
+                    "color": "rgb(4 10 28 / 80%)"
+                  }
+                ]
+              },
+              "message": {
+                "paint": [
+                  {
+                    "type": "linear",
+                    "angle": 180,
+                    "stops": [
+                      {
+                        "color": "rgb(48 80 138)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(52 62 126)",
+                        "at": 100
+                      }
+                    ]
+                  }
+                ],
+                "shadow": [
+                  {
+                    "inset": true,
+                    "y": 1,
+                    "color": "rgb(236 247 255 / 26%)"
+                  },
+                  {
+                    "inset": true,
+                    "spread": 1,
+                    "color": "rgb(142 206 255 / 20%)"
+                  },
+                  {
+                    "y": 7,
+                    "blur": 16,
+                    "spread": -9,
+                    "color": "rgb(4 10 28 / 80%)"
+                  }
+                ]
+              },
+              "buttonPrimary": {
+                "paint": [
+                  {
+                    "type": "linear",
+                    "angle": 180,
+                    "stops": [
+                      {
+                        "color": "rgb(255 255 255 / 50%)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(255 255 255 / 14%)",
+                        "at": 46
+                      },
+                      {
+                        "color": "rgb(255 255 255 / 0%)",
+                        "at": 47
+                      }
+                    ]
+                  },
+                  {
+                    "type": "linear",
+                    "angle": 180,
+                    "stops": [
+                      {
+                        "color": "rgb(178 222 255)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(134 196 248)",
+                        "at": 60
+                      },
+                      {
+                        "color": "rgb(156 176 250)",
+                        "at": 100
+                      }
+                    ]
+                  }
+                ],
+                "shadow": [
+                  {
+                    "inset": true,
+                    "y": 1,
+                    "color": "rgb(255 255 255 / 80%)"
+                  },
+                  {
+                    "inset": true,
+                    "spread": 1,
+                    "color": "rgb(255 255 255 / 26%)"
+                  },
+                  {
+                    "y": 4,
+                    "blur": 14,
+                    "spread": -4,
+                    "color": "rgb(142 206 255 / 58%)"
+                  }
+                ],
+                "hover": {
+                  "paint": [
+                    {
+                      "type": "linear",
+                      "angle": 180,
+                      "stops": [
+                        {
+                          "color": "rgb(255 255 255 / 60%)",
+                          "at": 0
+                        },
+                        {
+                          "color": "rgb(255 255 255 / 20%)",
+                          "at": 46
+                        },
+                        {
+                          "color": "rgb(255 255 255 / 0%)",
+                          "at": 47
+                        }
+                      ]
+                    },
+                    {
+                      "type": "linear",
+                      "angle": 180,
+                      "stops": [
+                        {
+                          "color": "rgb(198 232 255)",
+                          "at": 0
+                        },
+                        {
+                          "color": "rgb(152 208 252)",
+                          "at": 60
+                        },
+                        {
+                          "color": "rgb(176 188 255)",
+                          "at": 100
+                        }
+                      ]
+                    }
+                  ],
+                  "shadow": [
+                    {
+                      "inset": true,
+                      "y": 1,
+                      "color": "rgb(255 255 255 / 80%)"
+                    },
+                    {
+                      "inset": true,
+                      "spread": 1,
+                      "color": "rgb(255 255 255 / 26%)"
+                    },
+                    {
+                      "y": 4,
+                      "blur": 22,
+                      "spread": -4,
+                      "color": "rgb(142 206 255 / 58%)"
+                    }
+                  ]
+                },
+                "active": {
+                  "shadow": [
+                    {
+                      "inset": true,
+                      "y": 2,
+                      "blur": 5,
+                      "color": "rgb(20 60 120 / 50%)"
+                    },
+                    {
+                      "spread": 1,
+                      "color": "rgb(142 206 255 / 42%)"
+                    }
+                  ]
+                }
+              },
+              "button": {
+                "paint": [
+                  {
+                    "type": "linear",
+                    "angle": 180,
+                    "stops": [
+                      {
+                        "color": "rgb(66 98 156 / 84%)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(42 64 116 / 84%)",
+                        "at": 100
+                      }
+                    ]
+                  }
+                ],
+                "shadow": [
+                  {
+                    "inset": true,
+                    "y": 1,
+                    "color": "rgb(236 247 255 / 26%)"
+                  },
+                  {
+                    "inset": true,
+                    "spread": 1,
+                    "color": "rgb(142 206 255 / 20%)"
+                  },
+                  {
+                    "y": 4,
+                    "blur": 10,
+                    "spread": -5,
+                    "color": "rgb(4 10 28 / 80%)"
+                  }
+                ],
+                "hover": {
+                  "paint": [
+                    {
+                      "type": "linear",
+                      "angle": 180,
+                      "stops": [
+                        {
+                          "color": "rgb(80 118 182 / 90%)",
+                          "at": 0
+                        },
+                        {
+                          "color": "rgb(52 78 138 / 90%)",
+                          "at": 100
+                        }
+                      ]
+                    }
+                  ],
+                  "shadow": [
+                    {
+                      "inset": true,
+                      "y": 1,
+                      "color": "rgb(236 247 255 / 36%)"
+                    },
+                    {
+                      "inset": true,
+                      "spread": 1,
+                      "color": "rgb(142 206 255 / 42%)"
+                    },
+                    {
+                      "y": 4,
+                      "blur": 14,
+                      "spread": -4,
+                      "color": "rgb(142 206 255 / 42%)"
+                    }
+                  ]
+                },
+                "active": {
+                  "shadow": [
+                    {
+                      "inset": true,
+                      "spread": 1,
+                      "color": "rgb(142 206 255 / 42%)"
+                    },
+                    {
+                      "inset": true,
+                      "y": 2,
+                      "blur": 5,
+                      "color": "rgb(4 10 28 / 64%)"
+                    }
+                  ]
+                }
+              },
+              "field": {
+                "paint": [
+                  {
+                    "type": "linear",
+                    "angle": 180,
+                    "stops": [
+                      {
+                        "color": "rgb(16 27 60 / 72%)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(30 47 92 / 64%)",
+                        "at": 100
+                      }
+                    ]
+                  }
+                ],
+                "shadow": [
+                  {
+                    "inset": true,
+                    "y": 1,
+                    "blur": 3,
+                    "color": "rgb(4 10 28 / 64%)"
+                  },
+                  {
+                    "y": 1,
+                    "color": "rgb(236 247 255 / 10%)"
+                  }
+                ],
+                "hover": {
+                  "shadow": [
+                    {
+                      "inset": true,
+                      "y": 1,
+                      "blur": 3,
+                      "color": "rgb(4 10 28 / 64%)"
+                    },
+                    {
+                      "blur": 8,
+                      "spread": -1,
+                      "color": "rgb(142 206 255 / 30%)"
+                    }
+                  ]
+                },
+                "active": {
+                  "shadow": [
+                    {
+                      "inset": true,
+                      "y": 1,
+                      "blur": 4,
+                      "color": "rgb(142 206 255 / 20%)"
+                    },
+                    {
+                      "blur": 15,
+                      "spread": -1,
+                      "color": "rgb(142 206 255 / 42%)"
+                    }
+                  ]
+                }
+              },
+              "menu": {
+                "paint": [
+                  {
+                    "type": "art",
+                    "art": "frost",
+                    "at": [100, 100],
+                    "size": [72, 72],
+                    "color": "rgb(176 220 255 / 23%)",
+                    "flip": "both"
+                  },
+                  {
+                    "type": "linear",
+                    "angle": 180,
+                    "stops": [
+                      {
+                        "color": "rgb(44 66 118)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(30 45 90)",
+                        "at": 100
+                      }
+                    ]
+                  }
+                ],
+                "shadow": [
+                  {
+                    "inset": true,
+                    "spread": 1,
+                    "color": "rgb(142 206 255 / 24%)"
+                  },
+                  {
+                    "inset": true,
+                    "y": 2,
+                    "color": "rgb(236 247 255 / 17%)"
+                  },
+                  {
+                    "y": 14,
+                    "blur": 34,
+                    "spread": -10,
+                    "color": "rgb(4 10 28 / 92%)"
+                  },
+                  {
+                    "blur": 16,
+                    "spread": -4,
+                    "color": "rgb(142 206 255 / 20%)"
+                  }
+                ]
+              },
+              "menuItem": {
+                "active": {
+                  "paint": [
+                    {
+                      "type": "linear",
+                      "angle": 180,
+                      "stops": [
+                        {
+                          "color": "rgb(88 134 200 / 62%)",
+                          "at": 0
+                        },
+                        {
+                          "color": "rgb(70 108 176 / 62%)",
+                          "at": 100
+                        }
+                      ]
+                    }
+                  ],
+                  "shadow": [
+                    {
+                      "inset": true,
+                      "y": 1,
+                      "color": "rgb(236 247 255 / 17%)"
+                    },
+                    {
+                      "inset": true,
+                      "spread": 1,
+                      "color": "rgb(142 206 255 / 20%)"
+                    }
+                  ]
+                }
+              },
+              "dialog": {
+                "paint": [
+                  {
+                    "type": "art",
+                    "art": "frost",
+                    "at": [0, 100],
+                    "size": [168, 168],
+                    "color": "rgb(176 220 255 / 23%)",
+                    "flip": "y"
+                  },
+                  {
+                    "type": "art",
+                    "art": "stars-few",
+                    "at": [60, 0],
+                    "size": [320, 320],
+                    "color": "rgb(236 247 255 / 36%)"
+                  },
+                  {
+                    "type": "radial",
+                    "at": [84, 0],
+                    "size": [70, 46],
+                    "stops": [
+                      {
+                        "color": "rgb(172 146 255 / 22%)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(172 146 255 / 0%)",
+                        "at": 100
+                      }
+                    ]
+                  },
+                  {
+                    "type": "radial",
+                    "at": [10, 0],
+                    "size": [66, 40],
+                    "stops": [
+                      {
+                        "color": "rgb(92 238 214 / 12%)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(92 238 214 / 0%)",
+                        "at": 100
+                      }
+                    ]
+                  },
+                  {
+                    "type": "linear",
+                    "angle": 180,
+                    "stops": [
+                      {
+                        "color": "rgb(34 50 98)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(23 35 74)",
+                        "at": 100
+                      }
+                    ]
+                  }
+                ],
+                "shadow": [
+                  {
+                    "inset": true,
+                    "spread": 1,
+                    "color": "rgb(142 206 255 / 24%)"
+                  },
+                  {
+                    "inset": true,
+                    "y": 2,
+                    "color": "rgb(236 247 255 / 17%)"
+                  },
+                  {
+                    "y": 24,
+                    "blur": 58,
+                    "spread": -14,
+                    "color": "rgb(4 10 28)"
+                  },
+                  {
+                    "blur": 34,
+                    "spread": -4,
+                    "color": "rgb(142 206 255 / 20%)"
+                  }
+                ]
+              },
+              "toggle": {
+                "shadow": [
+                  {
+                    "inset": true,
+                    "y": 1,
+                    "blur": 3,
+                    "color": "rgb(4 10 28 / 64%)"
+                  },
+                  {
+                    "y": 1,
+                    "color": "rgb(236 247 255 / 10%)"
+                  }
+                ],
+                "hover": {
+                  "shadow": [
+                    {
+                      "inset": true,
+                      "y": 1,
+                      "blur": 3,
+                      "color": "rgb(4 10 28 / 64%)"
+                    },
+                    {
+                      "blur": 8,
+                      "spread": -1,
+                      "color": "rgb(142 206 255 / 30%)"
+                    }
+                  ]
+                },
+                "active": {
+                  "paint": [
+                    {
+                      "type": "art",
+                      "art": "star",
+                      "at": [14, 50],
+                      "size": [11, 11],
+                      "color": "rgb(20 44 92 / 80%)"
+                    },
+                    {
+                      "type": "linear",
+                      "angle": 180,
+                      "stops": [
+                        {
+                          "color": "rgb(156 212 255)",
+                          "at": 0
+                        },
+                        {
+                          "color": "rgb(126 190 246)",
+                          "at": 100
+                        }
+                      ]
+                    }
+                  ],
+                  "shadow": [
+                    {
+                      "inset": true,
+                      "y": 1,
+                      "color": "rgb(255 255 255 / 80%)"
+                    },
+                    {
+                      "y": 2,
+                      "blur": 10,
+                      "spread": -2,
+                      "color": "rgb(142 206 255 / 58%)"
+                    }
+                  ]
+                }
+              },
+              "tabs": {
+                "paint": [
+                  {
+                    "type": "linear",
+                    "angle": 180,
+                    "stops": [
+                      {
+                        "color": "rgb(14 23 52 / 70%)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(28 42 84 / 70%)",
+                        "at": 100
+                      }
+                    ]
+                  }
+                ],
+                "shadow": [
+                  {
+                    "inset": true,
+                    "y": 1,
+                    "blur": 3,
+                    "color": "rgb(4 10 28 / 64%)"
+                  },
+                  {
+                    "y": 1,
+                    "color": "rgb(236 247 255 / 10%)"
+                  }
+                ],
+                "active": {
+                  "paint": [
+                    {
+                      "type": "linear",
+                      "angle": 180,
+                      "stops": [
+                        {
+                          "color": "rgb(78 116 178)",
+                          "at": 0
+                        },
+                        {
+                          "color": "rgb(52 80 140)",
+                          "at": 100
+                        }
+                      ]
+                    }
+                  ],
+                  "shadow": [
+                    {
+                      "inset": true,
+                      "y": 1,
+                      "color": "rgb(236 247 255 / 36%)"
+                    },
+                    {
+                      "inset": true,
+                      "spread": 1,
+                      "color": "rgb(142 206 255 / 20%)"
+                    },
+                    {
+                      "y": 4,
+                      "blur": 10,
+                      "spread": -5,
+                      "color": "rgb(4 10 28 / 80%)"
+                    }
+                  ]
+                }
+              },
+              "row": {
+                "paint": [
+                  {
+                    "type": "linear",
+                    "angle": 180,
+                    "stops": [
+                      {
+                        "color": "rgb(46 74 118)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(40 65 105)",
+                        "at": 100
+                      }
+                    ]
+                  }
+                ],
+                "shadow": [
+                  {
+                    "inset": true,
+                    "y": 1,
+                    "color": "rgb(236 247 255 / 17%)"
+                  },
+                  {
+                    "inset": true,
+                    "spread": 1,
+                    "color": "rgb(142 206 255 / 20%)"
+                  }
+                ]
+              },
+              "card": {
+                "paint": [
+                  {
+                    "type": "linear",
+                    "angle": 180,
+                    "stops": [
+                      {
+                        "color": "rgb(40 61 110 / 72%)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(27 41 82 / 62%)",
+                        "at": 100
+                      }
+                    ]
+                  }
+                ],
+                "shadow": [
+                  {
+                    "inset": true,
+                    "y": 1,
+                    "color": "rgb(236 247 255 / 17%)"
+                  },
+                  {
+                    "y": 7,
+                    "blur": 16,
+                    "spread": -9,
+                    "color": "rgb(4 10 28 / 80%)"
+                  }
+                ]
+              },
+              "toast": {
+                "paint": [
+                  {
+                    "type": "linear",
+                    "angle": 180,
+                    "stops": [
+                      {
+                        "color": "rgb(44 66 118)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(30 45 90)",
+                        "at": 100
+                      }
+                    ]
+                  }
+                ],
+                "shadow": [
+                  {
+                    "inset": true,
+                    "spread": 1,
+                    "color": "rgb(142 206 255 / 24%)"
+                  },
+                  {
+                    "inset": true,
+                    "y": 2,
+                    "color": "rgb(236 247 255 / 17%)"
+                  },
+                  {
+                    "y": 14,
+                    "blur": 34,
+                    "spread": -10,
+                    "color": "rgb(4 10 28 / 92%)"
+                  }
+                ]
+              },
+              "tooltip": {
+                "paint": [
+                  {
+                    "type": "linear",
+                    "angle": 180,
+                    "stops": [
+                      {
+                        "color": "rgb(228 241 255)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(200 216 247)",
+                        "at": 100
+                      }
+                    ]
+                  }
+                ],
+                "shadow": [
+                  {
+                    "inset": true,
+                    "y": 1,
+                    "color": "rgb(255 255 255 / 80%)"
+                  },
+                  {
+                    "y": 7,
+                    "blur": 16,
+                    "spread": -9,
+                    "color": "rgb(4 10 28 / 80%)"
+                  }
+                ]
+              },
+              "scrollbar": {
+                "paint": [
+                  {
+                    "type": "linear",
+                    "angle": 180,
+                    "stops": [
+                      {
+                        "color": "rgb(96 148 206)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(112 104 184)",
+                        "at": 100
+                      }
+                    ]
+                  }
+                ],
+                "hover": {
+                  "paint": [
+                    {
+                      "type": "linear",
+                      "angle": 180,
+                      "stops": [
+                        {
+                          "color": "rgb(150 206 252)",
+                          "at": 0
+                        },
+                        {
+                          "color": "rgb(156 142 230)",
+                          "at": 100
+                        }
+                      ]
+                    }
+                  ]
+                }
+              },
+              "progress": {
+                "paint": [
+                  {
+                    "type": "linear",
+                    "angle": 180,
+                    "stops": [
+                      {
+                        "color": "rgb(255 255 255 / 40%)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(255 255 255 / 0%)",
+                        "at": 60
+                      }
+                    ]
+                  },
+                  {
+                    "type": "linear",
+                    "angle": 90,
+                    "stops": [
+                      {
+                        "color": "rgb(116 188 248)",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(144 226 238)",
+                        "at": 100
+                      }
+                    ]
+                  }
+                ],
+                "shadow": [
+                  {
+                    "blur": 8,
+                    "spread": -1,
+                    "color": "rgb(142 206 255 / 30%)"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    ],
+    "terminalThemes": [
+      {
+        "id": "winter",
+        "title": {
+          "en": "Winter Fairytale",
+          "zh-CN": "冰雪奇境"
+        },
+        "light": {
+          "foreground": "#22355a",
+          "background": "#f5f9ff",
+          "cursor": "#2f74c4",
+          "cursorAccent": "#f5f9ff",
+          "selectionBackground": "#5aa2e640",
+          "black": "#22355a",
+          "red": "#b8324f",
+          "green": "#1f7a63",
+          "yellow": "#8a6410",
+          "blue": "#2767b8",
+          "magenta": "#7c4fc0",
+          "cyan": "#12768f",
+          "white": "#c6d6ea",
+          "brightBlack": "#5b7194",
+          "brightRed": "#cf4663",
+          "brightGreen": "#2b8d73",
+          "brightYellow": "#9c7420",
+          "brightBlue": "#3b80d6",
+          "brightMagenta": "#9365d6",
+          "brightCyan": "#1e8aa6",
+          "brightWhite": "#e6eff9"
+        },
+        "dark": {
+          "foreground": "#e2efff",
+          "background": "#131d3b",
+          "cursor": "#a6dcff",
+          "cursorAccent": "#131d3b",
+          "selectionBackground": "#7ec4ff40",
+          "black": "#1d2a50",
+          "red": "#ff8fa6",
+          "green": "#8df0cf",
+          "yellow": "#ffe3a3",
+          "blue": "#8cc4ff",
+          "magenta": "#c6a9ff",
+          "cyan": "#86ecf4",
+          "white": "#cfe0f6",
+          "brightBlack": "#7288b4",
+          "brightRed": "#ffb0c0",
+          "brightGreen": "#b2f8e0",
+          "brightYellow": "#fff0c6",
+          "brightBlue": "#b4daff",
+          "brightMagenta": "#dcc9ff",
+          "brightCyan": "#b4f6fb",
+          "brightWhite": "#f5faff"
+        }
+      }
+    ]
+  }
+}

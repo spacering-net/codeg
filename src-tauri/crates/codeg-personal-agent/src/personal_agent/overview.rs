@@ -135,6 +135,7 @@ pub(super) fn step_phrase(step: &StepLine) -> String {
     match step.kind.as_str() {
         "think" => "thinking".into(),
         "reply" => "writing a reply".into(),
+        "background" => "waiting for its background tasks".into(),
         "plan" => "planning".into(),
         "compact" => "compacting its context".into(),
         "question" => "asking a question".into(),
@@ -1712,25 +1713,10 @@ impl super::host::EngineHost {
     /// One incremental pass of the usage dashboard's sync, quietly: a pass
     /// already running (the usage page's) is left to finish.
     pub(super) async fn sync_usage(&self) {
-        // The conversations it parses go to the time machine as well (8.2),
-        // only once an assistant is actually set up.
-        let index = match self.assistants_set_up().await
-            && self.primary().prefs().await.searches_sessions()
-        {
-            true => Some(super::history::IndexAsParsed {
-                db: &self.db,
-                index: &self.history,
-                makers: super::history::Makers::load(&self.db).await,
-            }),
-            false => None,
-        };
-        match crate::commands::token_usage::token_usage_sync_core_with(
+        match crate::commands::token_usage::token_usage_sync_core(
             &self.db.conn,
             &self.emitter,
             crate::commands::token_usage::TokenUsageSyncMode::Incremental,
-            index
-                .as_ref()
-                .map(|i| i as &dyn crate::commands::token_usage::ParsedConversation),
         )
         .await
         {

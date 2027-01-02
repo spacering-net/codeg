@@ -25,8 +25,7 @@ use tokio_util::sync::CancellationToken;
 use crate::acp::one_shot::OneShotError;
 use crate::app_error::{AppCommandError, AppErrorCode};
 use crate::db::service::{app_metadata_service, folder_service};
-use crate::models::agent::AgentType;
-use crate::models::AssistantAgentConfig;
+use crate::models::{AgentPick, AgentType, AssistantAgentConfig};
 
 /// i18n keys of the errors both generators word themselves, each in its own
 /// namespace (`CommitMessageGeneration`, `PrTextGeneration`).
@@ -153,12 +152,13 @@ pub fn lenient_agent_config<'de, D: Deserializer<'de>>(
     Ok(raw.and_then(|value| serde_json::from_value(value).ok()))
 }
 
-/// An agent named on the wire, leniently: an unknown one is `None`.
+/// An agent named on the wire in [`AgentPick`]'s text form, leniently: an
+/// unknown one is `None`.
 pub fn lenient_agent<'de, D: Deserializer<'de>>(
     deserializer: D,
-) -> Result<Option<AgentType>, D::Error> {
+) -> Result<Option<AgentPick>, D::Error> {
     let raw = Option::<String>::deserialize(deserializer)?;
-    Ok(raw.as_deref().and_then(AgentType::from_wire))
+    Ok(raw.as_deref().and_then(|raw| raw.parse().ok()))
 }
 
 /// The folder's default agent, or its repository's for a worktree folder.

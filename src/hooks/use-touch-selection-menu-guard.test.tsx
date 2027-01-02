@@ -8,7 +8,10 @@ import {
   ContextMenuItem,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu"
-import { useTouchSelectionMenuGuard } from "./use-touch-selection-menu-guard"
+import {
+  useTouchMenuGuard,
+  useTouchSelectionMenuGuard,
+} from "./use-touch-selection-menu-guard"
 
 /**
  * jsdom has no PointerEvent, so build MouseEvents and attach `pointerType`
@@ -30,9 +33,11 @@ function pointer(
   })
 }
 
-function contextMenu(target: Element) {
+/** Whether the page left the event to the system, whose bubble it brings up. */
+function contextMenu(target: Element): boolean {
+  let left = true
   act(() => {
-    target.dispatchEvent(
+    left = target.dispatchEvent(
       new MouseEvent("contextmenu", {
         bubbles: true,
         cancelable: true,
@@ -40,6 +45,7 @@ function contextMenu(target: Element) {
       })
     )
   })
+  return left
 }
 
 function selectText(node: Node) {
@@ -62,9 +68,7 @@ function Panel({ guarded }: { guarded: boolean }) {
         <div
           ref={containerRef}
           data-testid="panel"
-          onPointerDownCapture={
-            guarded ? guard.onPointerDownCapture : undefined
-          }
+          {...(guarded ? guard.triggerProps : null)}
         >
           <p data-testid="text">some transcript text</p>
           <div data-testid="blank" />
@@ -115,7 +119,7 @@ describe("useTouchSelectionMenuGuard", () => {
     const text = screen.getByTestId("text")
     pointer("pointerdown", text, "touch")
     selectText(text)
-    contextMenu(text)
+    expect(contextMenu(text)).toBe(true)
     expect(menuItem()).toBeNull()
   })
 
@@ -133,7 +137,7 @@ describe("useTouchSelectionMenuGuard", () => {
     const text = screen.getByTestId("text")
     selectText(text)
     pointer("pointerdown", text, "mouse")
-    contextMenu(text)
+    expect(contextMenu(text)).toBe(false)
     expect(menuItem()).not.toBeNull()
   })
 
@@ -152,5 +156,91 @@ describe("useTouchSelectionMenuGuard", () => {
     } finally {
       outside.remove()
     }
+  })
+})
+
+describe("useTouchMenuGuard", () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  const always = () => true
+
+  function Field({ onOpenChange }: { onOpenChange: (open: boolean) => void }) {
+    const guard = useTouchMenuGuard(always, onOpenChange)
+    return (
+      <ContextMenu open={guard.open} onOpenChange={guard.onOpenChange}>
+        <ContextMenuTrigger asChild>
+          <div data-testid="field" {...guard.triggerProps}>
+            <p data-testid="own">text</p>
+            <ContextMenu>
+              <ContextMenuTrigger asChild>
+                <span data-testid="nested">chip</span>
+              </ContextMenuTrigger>
+              <ContextMenuContent>
+                <ContextMenuItem>Of the chip</ContextMenuItem>
+              </ContextMenuContent>
+            </ContextMenu>
+          </div>
+        </ContextMenuTrigger>
+        <ContextMenuContent>
+          <ContextMenuItem>Of the field</ContextMenuItem>
+        </ContextMenuContent>
+      </ContextMenu>
+    )
+  }
+
+  it.each(["touch", "pen"] as const)("leaves a %s to the system", (kind) => {
+    const heard = vi.fn()
+    render(<Field onOpenChange={heard} />)
+    const own = screen.getByTestId("own")
+    pointer("pointerdown", own, kind)
+    expect(contextMenu(own)).toBe(true)
+    act(() => {
+      vi.advanceTimersByTime(700)
+    })
+    expect(screen.queryByText("Of the field")).toBeNull()
+    expect(heard).not.toHaveBeenCalled()
+  })
+
+  it("opens for the mouse, and says so", () => {
+    const heard = vi.fn()
+    render(<Field onOpenChange={heard} />)
+    const own = screen.getByTestId("own")
+    pointer("pointerdown", own, "mouse")
+    expect(contextMenu(own)).toBe(false)
+    expect(screen.queryByText("Of the field")).not.toBeNull()
+    expect(heard).toHaveBeenCalledWith(true)
+  })
+
+  it("opens for the keyboard after a touch", () => {
+    render(<Field onOpenChange={vi.fn()} />)
+    const own = screen.getByTestId("own")
+    pointer("pointerdown", own, "touch")
+    pointer("pointerup", own, "touch")
+    act(() => {
+      own.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "F10",
+          shiftKey: true,
+          bubbles: true,
+        })
+      )
+    })
+    expect(contextMenu(own)).toBe(false)
+    expect(screen.queryByText("Of the field")).not.toBeNull()
+  })
+
+  it("doesn't stop a menu within it", () => {
+    render(<Field onOpenChange={vi.fn()} />)
+    const nested = screen.getByTestId("nested")
+    pointer("pointerdown", nested, "touch")
+    contextMenu(nested)
+    expect(screen.queryByText("Of the chip")).not.toBeNull()
+    expect(screen.queryByText("Of the field")).toBeNull()
   })
 })

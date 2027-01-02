@@ -15,7 +15,13 @@
  * `count: 0` / `feedback: []` means "no new feedback". We key visibility off the
  * `feedback` array (the texts to show), not `count`, so a truncated transcript
  * that kept only the count still resolves to "nothing to render".
+ *
+ * What other agents wrote comes in a part of its own,
+ *   { "agent_messages": { "delivery_id": "cd-…", "text": "<codeg-report …" } }
+ * or, in the text, behind a line that says so. It is not the user's.
  */
+
+import { parseAgentMessages, type AgentMessage } from "@/lib/agent-messages"
 
 export interface FeedbackEntry {
   /** ISO 8601 send time, or null when only the human-readable text survived. */
@@ -26,6 +32,8 @@ export interface FeedbackEntry {
 export interface FeedbackCheckOutcome {
   /** The received notes. Empty means the check found no new feedback. */
   entries: FeedbackEntry[]
+  /** What other agents sent meanwhile, which comes with the same check. */
+  fromAgents?: AgentMessage[]
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -34,29 +42,21 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     : null
 }
 
-function tryParseObject(text: string): Record<string, unknown> | null {
+/** Codex's record of a call: a header, then what came back. */
+const EXEC_HEADER = /^Wall time:[\s\S]*?\nOutput:\n/
+
+/**
+ * The JSON a result is, when all of it is. A report inside a result in words
+ * may well hold JSON of its own, which says nothing of the check. Codex's
+ * record may end in a stray cursor character.
+ */
+function parseWhole(text: string): unknown {
+  if (!/^[{[]/.test(text)) return null
   try {
-    return asRecord(JSON.parse(text))
+    return JSON.parse(text.replace(/([}\]])[^}\]]?$/, "$1"))
   } catch {
     return null
   }
-}
-
-/**
- * Pull a JSON object out of `text`, tolerant of a leading non-JSON envelope
- * (Codex's "Wall time:/Output:" header). Tries a direct parse first, then falls
- * back to the first `{` … last `}` slice — the feedback payload is the only JSON
- * object the tool ever emits, so the outer braces bound it cleanly.
- */
-function extractJsonObject(text: string): Record<string, unknown> | null {
-  const direct = tryParseObject(text)
-  if (direct) return direct
-  const start = text.indexOf("{")
-  const end = text.lastIndexOf("}")
-  if (start >= 0 && end > start) {
-    return tryParseObject(text.slice(start, end + 1))
-  }
-  return null
 }
 
 function parseEntries(raw: unknown): FeedbackEntry[] {
@@ -79,6 +79,16 @@ function parseEntries(raw: unknown): FeedbackEntry[] {
   return out
 }
 
+/** What the companion puts ahead of the words of other agents: a paragraph of
+ *  its own, their tags right behind it. */
+const FROM_AGENTS =
+  /(?:^|\n\n)Messages from other agents, not from the user[^\n]*:\n\n(?=<)/
+
+function fromAgentsOf(text: string): AgentMessage[] | undefined {
+  const messages = parseAgentMessages(text)
+  return messages.length > 0 ? messages : undefined
+}
+
 const NUMBERED_LINE_RE = /^\s*\d+\.\s+(.+?)\s*$/gm
 
 /**
@@ -94,51 +104,65 @@ export function parseFeedbackCheckOutcome(
 ): FeedbackCheckOutcome | null {
   if (!output || !output.trim()) return null
 
+  const text = output.trim().replace(EXEC_HEADER, "").trim()
+
   // Primary: the structured `{ count, feedback }` envelope, possibly nested
-  // under `structuredContent` (full MCP result) and possibly preceded by the
-  // Codex exec wrapper.
-  const obj = extractJsonObject(output)
-  if (obj) {
-    const env =
-      Array.isArray(obj.feedback) || typeof obj.count === "number"
-        ? obj
-        : asRecord(obj.structuredContent)
-    if (env) {
-      if (Array.isArray(env.feedback)) {
-        return { entries: parseEntries(env.feedback) }
-      }
-      // Count present without the array (truncated payload): nothing to show.
-      if (typeof env.count === "number") return { entries: [] }
+  // under `structuredContent` (full MCP result).
+  const whole = parseWhole(text)
+  const obj = asRecord(whole)
+  const env =
+    obj && (Array.isArray(obj.feedback) || typeof obj.count === "number")
+      ? obj
+      : asRecord(obj?.structuredContent)
+  if (env) {
+    const agents = asRecord(env.agent_messages)
+    const fromAgents =
+      typeof agents?.text === "string" ? fromAgentsOf(agents.text) : undefined
+    if (Array.isArray(env.feedback)) {
+      return { entries: parseEntries(env.feedback), fromAgents }
     }
+    // Count present without the array (truncated payload): nothing to show.
+    if (typeof env.count === "number") return { entries: [], fromAgents }
   }
+  // An MCP result, or its content alone, that kept only the words.
+  const content = Array.isArray(whole) ? whole : obj?.content
+  const words = Array.isArray(content) ? asRecord(content[0])?.text : null
+  if (typeof words === "string") return parseFeedbackCheckOutcome(words)
 
   // Fallback: the companion's human-readable text, for any CLI that keeps
   // `content` instead of `structuredContent`.
   //   "No new feedback from the user. Continue with your current plan."
   //   "N message(s) arrived while you were working … \n1. <text>\n2. <text>\n"
   //   (older companions: "The user sent N message(s) … ")
-  if (/no new feedback/i.test(output)) return { entries: [] }
+  //   "Messages from other agents, not from the user (…):\n\n<codeg-report …"
+  const line = FROM_AGENTS.exec(text)
+  const own = line ? text.slice(0, line.index) : text
+  const fromAgents = line
+    ? fromAgentsOf(text.slice(line.index + line[0].length))
+    : undefined
   if (
-    /the user sent\b|message\(s\) arrived while you were working/i.test(output)
+    /the user sent\b|message\(s\) arrived while you were working/i.test(own)
   ) {
-    const entries = [...output.matchAll(NUMBERED_LINE_RE)].map((m) => ({
+    const entries = [...own.matchAll(NUMBERED_LINE_RE)].map((m) => ({
       createdAt: null,
       text: m[1],
     }))
-    if (entries.length > 0) return { entries }
+    if (entries.length > 0) return { entries, fromAgents }
   }
-
+  if (fromAgents || /no new feedback/i.test(own)) {
+    return { entries: [], fromAgents }
+  }
   return null
 }
 
 /**
  * Whether a `check_user_feedback` result should surface a capsule at all. True
- * only when the check actually received notes — the no-feedback / in-flight /
+ * only when the check actually received something — the no-feedback / in-flight /
  * unparseable cases stay hidden so routine polls don't clutter the transcript.
  */
 export function feedbackCheckHasContent(
   output: string | null | undefined
 ): boolean {
   const outcome = parseFeedbackCheckOutcome(output)
-  return !!outcome && outcome.entries.length > 0
+  return !!outcome && (outcome.entries.length > 0 || !!outcome.fromAgents)
 }

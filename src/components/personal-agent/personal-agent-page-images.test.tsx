@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   readFile: vi.fn(),
   readWorkspace: vi.fn(),
   markdown: "",
+  segment: null as Record<string, unknown> | null,
 }))
 
 // #1347: the assistant's reply on its own page, drawn by the real Markdown
@@ -55,10 +56,11 @@ vi.mock("@/contexts/personal-agent-context", () => ({
         agent_type: "claude_code",
         work: null,
         workdir: "/pa/nova",
+        folder_id: 7,
       },
       status: {
         engine: "here",
-        segment: null,
+        segment: mocks.segment,
         connection_id: null,
         live_reply: null,
       },
@@ -96,6 +98,11 @@ vi.mock("./settings/settings-view", () => ({ SettingsView: nothing }))
 vi.mock("./work-drawer", () => ({ PersonalAgentWorkDrawer: nothing }))
 vi.mock("./routine-editor", () => ({ RoutineEditor: nothing }))
 vi.mock("./status-line", () => ({ StatusLine: nothing }))
+vi.mock("@/components/chat/stop-card", () => ({
+  ConversationStopCard: (props: Record<string, unknown>) => (
+    <div data-testid="stop-card">{JSON.stringify(props)}</div>
+  ),
+}))
 vi.mock("./use-assistant-shortcuts", () => ({
   useAssistantShortcuts: () => {},
 }))
@@ -146,5 +153,20 @@ describe("local images in an assistant's conversation (#1347)", () => {
       "out/chart.png",
       expect.any(Number)
     )
+  })
+})
+
+describe("the ways on for an assistant's reply that can't go on", () => {
+  it("has its conversation's card over the box, once it has a session", () => {
+    const { rerender } = render(<PersonalAgentPage />)
+    expect(screen.queryByTestId("stop-card")).toBeNull()
+    mocks.segment = { seq: 1, agent_type: "codex", conversation_id: 42 }
+    rerender(<PersonalAgentPage />)
+    expect(JSON.parse(screen.getByTestId("stop-card").textContent!)).toEqual({
+      conversationId: 42,
+      agentType: "codex",
+      folderId: 7,
+    })
+    mocks.segment = null
   })
 })

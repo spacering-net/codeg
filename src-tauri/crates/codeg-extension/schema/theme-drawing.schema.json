@@ -1,0 +1,186 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Theme drawing",
+  "description": "A drawing.",
+  "type": "object",
+  "properties": {
+    "box": {
+      "type": "array",
+      "items": {
+        "type": "number",
+        "minimum": 1,
+        "maximum": 4096
+      },
+      "minItems": 2,
+      "maxItems": 2,
+      "description": "Width and height of the drawing's own coordinates."
+    },
+    "shapes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ThemeDecorShape"
+      },
+      "description": "Drawn in order. 1 to 48."
+    }
+  },
+  "required": [
+    "box",
+    "shapes"
+  ],
+  "$defs": {
+    "ThemeDecorColor": {
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^(?:#(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})|(?:rgb[(] *(?:(?:[0-9]+(?:[.][0-9]+)?|[.][0-9]+)(?: +(?:[0-9]+(?:[.][0-9]+)?|[.][0-9]+)){2}|(?:[0-9]+(?:[.][0-9]+)?|[.][0-9]+)%(?: +(?:[0-9]+(?:[.][0-9]+)?|[.][0-9]+)%){2})|hsl[(] *(?:[0-9]+(?:[.][0-9]+)?|[.][0-9]+)(?:deg)?(?: +(?:[0-9]+(?:[.][0-9]+)?|[.][0-9]+)%){2}|oklch[(] *(?:[0-9]+(?:[.][0-9]+)?|[.][0-9]+)%? +(?:[0-9]+(?:[.][0-9]+)?|[.][0-9]+)%? +(?:[0-9]+(?:[.][0-9]+)?|[.][0-9]+)(?:deg)?)(?: */ *(?:[0-9]+(?:[.][0-9]+)?|[.][0-9]+)%?)? *[)])$",
+      "description": "A color: #rgb, #rrggbb, #rrggbbaa, or a complete rgb(), hsl() or oklch() of numbers, like rgb(20 40 80 / 50%), hsl(210 40% 50%), oklch(0.6 0.1 240 / 0.5)."
+    },
+    "ThemeDecorInk": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "linear"
+              ]
+            },
+            "from": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "minimum": -4096,
+                "maximum": 8192
+              },
+              "minItems": 2,
+              "maxItems": 2,
+              "description": "Where the first stop is."
+            },
+            "to": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "minimum": -4096,
+                "maximum": 8192
+              },
+              "minItems": 2,
+              "maxItems": 2,
+              "description": "Where the last stop is."
+            },
+            "stops": {
+              "$ref": "#/$defs/ThemeDecorStops"
+            }
+          },
+          "required": [
+            "type",
+            "from",
+            "to",
+            "stops"
+          ],
+          "description": "Along a line."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "radial"
+              ]
+            },
+            "at": {
+              "type": "array",
+              "items": {
+                "type": "number",
+                "minimum": -4096,
+                "maximum": 8192
+              },
+              "minItems": 2,
+              "maxItems": 2,
+              "description": "The center."
+            },
+            "radius": {
+              "type": "number",
+              "minimum": 0.1,
+              "maximum": 8192
+            },
+            "stops": {
+              "$ref": "#/$defs/ThemeDecorStops"
+            }
+          },
+          "required": [
+            "type",
+            "at",
+            "radius",
+            "stops"
+          ],
+          "description": "Around a point."
+        }
+      ],
+      "description": "A fill that changes over the shape, in the units of the drawing's box."
+    },
+    "ThemeDecorShape": {
+      "type": "object",
+      "properties": {
+        "d": {
+          "type": "string",
+          "maxLength": 8192,
+          "pattern": "^[Mm][MmLlHhVvCcSsQqTtAaZz0-9., +-]*$",
+          "description": "SVG path data."
+        },
+        "fill": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/ThemeDecorColor"
+            },
+            {
+              "$ref": "#/$defs/ThemeDecorInk"
+            }
+          ],
+          "description": "A color or a gradient. Default: the ink it is used with."
+        },
+        "stroke": {
+          "$ref": "#/$defs/ThemeDecorColor",
+          "description": "Default: the ink. A stroked shape is filled only when `fill` is given."
+        },
+        "strokeWidth": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 64
+        },
+        "opacity": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      },
+      "required": [
+        "d"
+      ],
+      "description": "One shape of a drawing."
+    },
+    "ThemeDecorStops": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "color": {
+            "$ref": "#/$defs/ThemeDecorColor"
+          },
+          "at": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100,
+            "description": "Its place, in percent."
+          }
+        },
+        "required": [
+          "color",
+          "at"
+        ],
+        "description": "A color stop."
+      },
+      "description": "2 to 8."
+    }
+  }
+}

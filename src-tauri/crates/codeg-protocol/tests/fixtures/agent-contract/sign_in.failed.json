@@ -1,0 +1,11 @@
+{
+  "instance": "pi@alt",
+  "id": 1767139200123,
+  "phase": "failed",
+  "interaction": {
+    "type": "terminal",
+    "command": "pi auth login anthropic --no-browser"
+  },
+  "error": "pi exited with code 1",
+  "failure": "command_failed"
+}

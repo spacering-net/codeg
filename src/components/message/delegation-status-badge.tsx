@@ -5,7 +5,6 @@ import {
   CircleDashed,
   Clock,
   Loader2,
-  ShieldAlert,
   XCircleIcon,
 } from "lucide-react"
 import { useTranslations } from "next-intl"
@@ -15,13 +14,7 @@ import { useElapsedLabel } from "@/hooks/use-elapsed-label"
 import type { StepStatus } from "@/lib/activity/types"
 import type { DelegationCardStatus } from "@/lib/delegation-card"
 
-type DelegationStatusValue =
-  | "starting"
-  | "running"
-  | "waiting"
-  | "ok"
-  | "err"
-  | "checked"
+type DelegationStatusValue = "starting" | "running" | "ok" | "err" | "checked"
 
 function StatusIcon({ status }: { status: DelegationStatusValue }) {
   switch (status) {
@@ -34,8 +27,6 @@ function StatusIcon({ status }: { status: DelegationStatusValue }) {
           <CircleDashed className="size-full" />
         </span>
       )
-    case "waiting":
-      return <ShieldAlert className="text-tone-warning" />
     case "running":
       return (
         <span
@@ -94,8 +85,6 @@ export function delegationStepStatus(status: DelegationCardStatus): StepStatus {
     case "starting":
     case "running":
       return "running"
-    case "waiting":
-      return "awaiting"
     case "ok":
       return "succeeded"
     case "err":
@@ -105,21 +94,17 @@ export function delegationStepStatus(status: DelegationCardStatus): StepStatus {
 
 /**
  * A delegation's status in words, at the end of its line: quiet when it is
- * done or still at work, in the failure colour with what went wrong, amber
- * while it waits on the user. `durationMs` — how long it took — follows a
- * finished one; `clock` — how long it has been at it — a running one.
+ * done, in the failure colour with what went wrong. `durationMs` — how long it
+ * took — follows a finished one.
  */
 export function DelegationStatusWord({
   status,
   errorCode,
   durationMs = null,
-  clock = null,
 }: {
   status: DelegationCardStatus
   errorCode?: string
   durationMs?: number | null
-  /** How long it has been running here, once that is worth showing. */
-  clock?: string | null
 }) {
   const t = useTranslations("Folder.chat.delegation.status")
   const elapsedLabel = useElapsedLabel()
@@ -133,8 +118,6 @@ export function DelegationStatusWord({
           {duration}
         </span>
       )
-    case "waiting":
-      return <span className="text-tone-warning">{t("waiting")}</span>
     case "ok":
       return (
         <>
@@ -143,12 +126,7 @@ export function DelegationStatusWord({
         </>
       )
     default:
-      return (
-        <>
-          {t(status)}
-          {clock ? <span aria-hidden="true">{` ${clock}`}</span> : null}
-        </>
-      )
+      return <>{t(status)}</>
   }
 }
 

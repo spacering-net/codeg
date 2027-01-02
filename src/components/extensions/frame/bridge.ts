@@ -1,8 +1,8 @@
 /**
  * The host side of an iframe panel's port (plan §8.4 "桥接"), as plain
  * logic: the hello check, `frame/ready`, forwarding the frame's requests to
- * `extensions_frame_call`, `frame/context` pushes, `frame/resize`, and
- * revocation. The wire is `codeg_extension::frame` (Rust) and
+ * `extensions_frame_call`, `frame/context` pushes, `frame/resize`, file
+ * drags and revocation. The wire is `codeg_extension::frame` (Rust) and
  * `schema/samples/frame-*.json`; the other half is the SDK's
  * `@spacering-net/codeg-extension/frame`.
  *
@@ -25,6 +25,7 @@ import {
   type CallOutcome,
   type ExtError,
   type FrameContext,
+  type FrameFileDragParams,
   type FrameReadyParams,
   type FrameRevokeReason,
   type PanelContext,
@@ -49,6 +50,14 @@ export const FRAME_REVOKED = "frame/revoked"
 /** `codeg_extension::frame::FRAME_ACTION` (host → frame, API 1.3): a page
  *  header action without `command` was clicked. */
 export const FRAME_ACTION = "frame/action"
+
+/** `codeg_extension::frame::FRAME_FILE_DRAG` (host → frame, API 1.8): files
+ *  dragged from the system over the frame. */
+export const FRAME_FILE_DRAG = "frame/fileDrag"
+
+/** `codeg_extension::frame::FRAME_WATCH_FILE_DRAG` (frame → host,
+ *  notification, API 1.8): whether the frame wants them. */
+export const FRAME_WATCH_FILE_DRAG = "frame/watchFileDrag"
 
 /** `codeg_extension::frame::FRAME_REQUEST` (frame → host, request). */
 export const FRAME_REQUEST = "frame/request"
@@ -168,6 +177,8 @@ export interface FrameBridgeOptions {
   call: FrameCall
   /** The frame asked for a height (unclamped, a finite number). */
   onResize: (height: number) => void
+  /** The frame asked for file drags, or no longer wants them. */
+  onWatchFileDrag?: (watch: boolean) => void
   /**
    * Whether the frame's activation is still the current one, read when an
    * answer is about to be posted: an answer that comes back after the
@@ -231,6 +242,15 @@ export class FrameBridge {
     this.notify(FRAME_READY, this.options.ready)
   }
 
+  /** Whether the frame may still be sent things; one of an activation that
+   *  moved on is revoked here. */
+  stillCurrent(): boolean {
+    if (this.revokedFlag) return false
+    if (this.options.isCurrent()) return true
+    this.revoke("deactivated")
+    return false
+  }
+
   /**
    * Sends `frame/context` when `context` differs from what the frame has
    * (the one in `frame/ready` or the last push).
@@ -248,12 +268,17 @@ export class FrameBridge {
    * an activation that moved on is revoked instead.
    */
   sendAction(id: string): void {
-    if (this.revokedFlag) return
-    if (!this.options.isCurrent()) {
-      this.revoke("deactivated")
-      return
-    }
+    if (!this.stillCurrent()) return
     this.notify(FRAME_ACTION, { id })
+  }
+
+  /**
+   * Sends `frame/fileDrag`. A frame of an activation that moved on is
+   * revoked instead: it must not be given the files' paths.
+   */
+  sendFileDrag(params: FrameFileDragParams): void {
+    if (!this.stillCurrent()) return
+    this.notify(FRAME_FILE_DRAG, params)
   }
 
   /**
@@ -297,6 +322,9 @@ export class FrameBridge {
         if (typeof height === "number" && Number.isFinite(height)) {
           this.options.onResize(height)
         }
+      } else if (method === FRAME_WATCH_FILE_DRAG && isObject(data.params)) {
+        const watch = data.params.watch
+        if (typeof watch === "boolean") this.options.onWatchFileDrag?.(watch)
       }
       // Other notifications (`$/cancelRequest` included) need nothing.
       return

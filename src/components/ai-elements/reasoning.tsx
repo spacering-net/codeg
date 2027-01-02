@@ -8,6 +8,7 @@ import {
   defaultRemarkPlugins,
 } from "streamdown"
 
+import { markdownGfm } from "@/lib/markdown-gfm"
 import { markdownLinkComponents } from "./markdown-link"
 import { scrollportComponents } from "./markdown-scrollport"
 import { mermaidComponents } from "./mermaid-block"
@@ -35,7 +36,7 @@ const remarkReasoningBreaks = Object.defineProperty(
 )
 
 const remarkPlugins = [
-  ...Object.values(defaultRemarkPlugins),
+  ...Object.values({ ...defaultRemarkPlugins, gfm: markdownGfm }),
   // Before remarkRewriteFileUriLinks, which reshapes a drive path's url.
   remarkRestoreWindowsPaths,
   remarkRewriteFileUriLinks,

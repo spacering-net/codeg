@@ -51,6 +51,8 @@ describe("parsePushPayload", () => {
       conversationId: 12,
       title: "Fix the login page",
       agent: "Claude Code",
+      reason: null,
+      source: null,
     })
   })
 
@@ -214,6 +216,44 @@ describe("buildNotification", () => {
     expect(buildNotification(parsed(), ["zh-CN"]).options.body).toBe(
       "Claude Code 已完成响应"
     )
+  })
+
+  it("says why a conversation stopped and asks how to go on", () => {
+    const body = (overrides: Record<string, unknown>) =>
+      buildNotification(
+        parsed({ kind: "question_request", source: "Work", ...overrides }),
+        ["en"]
+      ).options.body
+    expect(body({ reason: "usage_limit" })).toBe(
+      "Work reached its usage limit. Choose how to go on"
+    )
+    expect(body({ reason: "no_balance" })).toBe(
+      "Work has no balance left. Choose how to go on"
+    )
+    expect(body({ reason: "signed_out" })).toBe(
+      "Work needs you to sign in again"
+    )
+    for (const reason of ["service_down", "key_refused", "something_new"]) {
+      expect(body({ reason })).toBe(
+        "Work can’t be used right now. Choose how to go on"
+      )
+    }
+    // Hidden content leaves the name out.
+    expect(
+      body({ reason: "usage_limit", source: undefined, agent: undefined })
+    ).toBe("A conversation stopped. Choose how to go on")
+    // A question of the agent's stays one.
+    expect(body({})).toBe("Claude Code is waiting for your answer")
+  })
+
+  it("names what stopped in every language that names it", () => {
+    for (const locale of LOCALES) {
+      const texts = PUSH_TEXTS[locale]
+      for (const [key, value] of Object.entries(texts)) {
+        const expected = key.startsWith("stop") && key !== "stopGeneric"
+        expect(value.includes("{source}"), `${locale}.${key}`).toBe(expected)
+      }
+    }
   })
 
   it("inserts an agent name as it is", () => {

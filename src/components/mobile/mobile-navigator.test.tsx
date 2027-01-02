@@ -106,6 +106,34 @@ describe("useMobileNavigator", () => {
     expect(window.history.length).toBe(length)
   })
 
+  it("goes up a Settings page's levels one at a time when opened cold", () => {
+    window.history.replaceState(
+      null,
+      "",
+      "/mobile?tab=settings&v=settings&s=agents&sub=codex%2Fcodex%40work"
+    )
+    const { result } = renderHook(useMobileNavigator, { wrapper })
+    act(() => result.current.back())
+    expect(address()).toBe("/mobile?tab=settings&v=settings&s=agents&sub=codex")
+    act(() => result.current.back())
+    expect(address()).toBe("/mobile?tab=settings&v=settings&s=agents")
+    act(() => result.current.back())
+    expect(address()).toBe("/mobile?tab=settings")
+  })
+
+  it("leaves a Settings page at once where its levels are side by side", () => {
+    window.history.replaceState(
+      null,
+      "",
+      "/mobile?tab=settings&v=settings&s=agents&sub=codex"
+    )
+    const { result } = renderHook(useMobileNavigator, {
+      wrapper: laidOut("wide"),
+    })
+    act(() => result.current.back())
+    expect(address()).toBe("/mobile?tab=settings")
+  })
+
   it("leaves nothing of a screen opened cold behind, its closed drawer's entry included", async () => {
     window.history.replaceState(null, "", "/mobile?tab=settings&v=conv&id=7")
     const { result } = renderHook(useMobileNavigator, { wrapper })
@@ -204,6 +232,111 @@ describe("the iOS app's swipe back", () => {
     expect(address()).toBe("/mobile?tab=settings")
     act(() => expect(swipe()).toBe(true))
     expect(address()).toBe("/mobile?tab=settings")
+  })
+})
+
+describe("the search in the place of the list", () => {
+  it("is opened from the list and goes back to it", async () => {
+    const { result } = renderHook(useMobileNavigator, { wrapper })
+    act(() => result.current.openSearch())
+    expect(address()).toBe("/mobile?tab=conversations&search=1")
+    // There already: no second entry.
+    const length = window.history.length
+    act(() => result.current.openSearch())
+    expect(window.history.length).toBe(length)
+    await back({ back: () => result.current.closeSearch() })
+    expect(address()).toBe("/mobile?tab=conversations")
+  })
+
+  it("is what a conversation opened from it goes back to", async () => {
+    const { result } = renderHook(useMobileNavigator, { wrapper })
+    act(() => result.current.openSearch())
+    act(() => result.current.push({ v: "conv", id: 7 }))
+    expect(address()).toBe("/mobile?tab=conversations&search=1&v=conv&id=7")
+    await back(result.current)
+    expect(address()).toBe("/mobile?tab=conversations&search=1")
+    await back(result.current)
+    expect(address()).toBe("/mobile?tab=conversations")
+  })
+
+  it("is one level of its own when the address is opened cold", () => {
+    window.history.replaceState(
+      null,
+      "",
+      "/mobile?tab=conversations&search=1&v=conv&id=7"
+    )
+    const { result } = renderHook(useMobileNavigator, { wrapper })
+    const length = window.history.length
+    act(() => result.current.back())
+    expect(address()).toBe("/mobile?tab=conversations&search=1")
+    // The iOS app's swipe back takes it too.
+    act(() => {
+      window.dispatchEvent(new Event("codeg:native-back", { cancelable: true }))
+    })
+    expect(address()).toBe("/mobile?tab=conversations")
+    expect(window.history.length).toBe(length)
+  })
+
+  it("goes with a tab chosen from it, its own included", () => {
+    const { result } = renderHook(useMobileNavigator, { wrapper })
+    act(() => result.current.openSearch())
+    act(() => result.current.switchTab("conversations"))
+    expect(address()).toBe("/mobile?tab=conversations")
+    act(() => result.current.openSearch())
+    act(() => result.current.switchTab("settings"))
+    expect(address()).toBe("/mobile?tab=settings")
+  })
+
+  it("leaves the conversation beside it, side by side", async () => {
+    const { result } = renderHook(useMobileNavigator, {
+      wrapper: laidOut("wide"),
+    })
+    act(() => result.current.push({ v: "conv", id: 7 }))
+    act(() => result.current.openSearch())
+    expect(address()).toBe("/mobile?tab=conversations&search=1&v=conv&id=7")
+    await back({ back: () => result.current.closeSearch() })
+    expect(address()).toBe("/mobile?tab=conversations&v=conv&id=7")
+    act(() => result.current.openSearch())
+    await back({ back: () => result.current.switchTab("conversations") })
+    expect(address()).toBe("/mobile?tab=conversations&v=conv&id=7")
+    // Opened and closed twice, it left no entry a back would show nothing for.
+    await back(result.current)
+    expect(address()).toBe("/mobile?tab=conversations")
+  })
+
+  it("does not come back empty once it was closed", async () => {
+    const { result } = renderHook(useMobileNavigator, {
+      wrapper: laidOut("wide"),
+    })
+    act(() => result.current.openSearch())
+    act(() => result.current.push({ v: "conv", id: 7 }))
+    act(() => result.current.closeSearch())
+    expect(address()).toBe("/mobile?tab=conversations&v=conv&id=7")
+    await back(result.current)
+    expect(address()).toBe("/mobile?tab=conversations")
+  })
+
+  it("opens beside a conversation another tab's address has", () => {
+    window.history.replaceState(null, "", "/mobile?tab=settings&v=conv&id=7")
+    const { result } = renderHook(useMobileNavigator, {
+      wrapper: laidOut("split"),
+    })
+    act(() => result.current.openSearch())
+    expect(address()).toBe("/mobile?tab=conversations&search=1&v=conv&id=7")
+  })
+
+  it("stays when the conversation beside it is deleted", async () => {
+    const { result } = renderHook(useMobileNavigator, {
+      wrapper: laidOut("wide"),
+    })
+    act(() => result.current.push({ v: "conv", id: 7 }))
+    act(() => result.current.openSearch())
+    act(() => useAppWorkspaceStore.getState().applyConversationRemove(7))
+    act(() => result.current.back())
+    expect(address()).toBe("/mobile?tab=conversations&search=1")
+    // Closed, it does not bring back the deleted one from the entry below.
+    await back({ back: () => result.current.closeSearch() })
+    expect(address()).toBe("/mobile?tab=conversations")
   })
 })
 

@@ -1,6 +1,5 @@
-// The microphone's own rate to 16 kHz. `Resampler` is orca's
-// `streaming-sinc-resampler.ts` (MIT, Copyright (c) 2026 Lovecast Inc.) with
-// `flush` added.
+// The microphone's own rate to 16 kHz. Adapted code (`Resampler`, with `flush`
+// added): see src-tauri/apps/codeg-speech/NOTICE.md.
 
 /** Zero crossings of the kernel on each side; with a Blackman window 16 keep
  *  what folds back below about -70 dB. */

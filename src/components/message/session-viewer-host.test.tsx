@@ -8,12 +8,33 @@
  * unmount the opener directly — the same thing virtualization does, without
  * having to drive a scroll container in jsdom.
  */
-import { act, render, screen } from "@testing-library/react"
+import { act, render as renderBare, screen } from "@testing-library/react"
+import { NextIntlClientProvider } from "next-intl"
 import { useState } from "react"
 import { describe, expect, it, vi } from "vitest"
 
 import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer"
+import enMessages from "@/i18n/messages/en.json"
+import type { CollabTree } from "@/lib/collab"
+import {
+  collabAgentFixture,
+  collabTreeFixture,
+} from "@/lib/collab-test-fixtures"
 import { SessionViewerHost, useSessionViewerHost } from "./session-viewer-host"
+
+const openTab = vi.hoisted(() => vi.fn())
+vi.mock("@/hooks/use-open-agent-tab", () => ({
+  useOpenAgentTab: () => openTab,
+}))
+
+const render = (ui: React.ReactElement) =>
+  renderBare(ui, {
+    wrapper: ({ children }) => (
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        {children}
+      </NextIntlClientProvider>
+    ),
+  })
 
 // Both viewers reach the runtime provider tree / the conversation API. Stub
 // them to sentinels that report what they were pointed at — this file is about
@@ -22,34 +43,47 @@ vi.mock("./sub-agent-session-dialog", () => ({
   SubAgentSessionDialog: ({
     open,
     childConversationId,
+    childConnectionId,
     identity,
+    title,
+    headerActions,
   }: {
     open: boolean
     childConversationId: number
+    childConnectionId: string | null
     identity: { assistantName: string | null }
+    title?: string
+    headerActions?: React.ReactNode
   }) =>
     open ? (
       <div
         data-testid="delegation-viewer"
         data-conversation-id={childConversationId}
+        data-connection-id={childConnectionId ?? ""}
         data-assistant-name={identity.assistantName ?? ""}
-      />
+        data-title={title ?? ""}
+      >
+        {headerActions}
+      </div>
     ) : null,
 }))
 vi.mock("./subagent-session-dialog", () => ({
   SubagentSessionDialog: ({
     open,
     sessionId,
+    instance,
     live,
   }: {
     open: boolean
     sessionId: string
+    instance?: string
     live: boolean
   }) =>
     open ? (
       <div
         data-testid="agent-session-viewer"
         data-session-id={sessionId}
+        data-instance={instance}
         data-live={String(live)}
       />
     ) : null,
@@ -98,9 +132,13 @@ vi.mock("@/hooks/use-delegation-card-model", () => ({
     // Derived from the source, so the assertion below proves the viewer is
     // still resolving from it after the opener is gone.
     childConversationId: Number(source.parentToolUseId.replace("tool-", "")),
-    childConnectionId: "child-1",
     hasModel: true,
   }),
+}))
+
+vi.mock("@/hooks/use-collab-tree", () => ({
+  useCollabSelect: (_id: number, select: (tree: CollabTree) => unknown) =>
+    select(collabTreeFixture([collabAgentFixture()])),
 }))
 
 /** A stand-in for a delegation card: opens the viewer, then can be unmounted
@@ -169,6 +207,10 @@ describe("SessionViewerHost", () => {
       "data-assistant-name",
       "Reviewer"
     )
+    // A record from before: there is nobody to write to.
+    expect(
+      screen.queryByRole("button", { name: "Open the conversation" })
+    ).toBeNull()
 
     // Virtualization, simulated: the row goes away.
     act(() => {
@@ -183,6 +225,38 @@ describe("SessionViewerHost", () => {
     )
   })
 
+  it("shows an agent's conversation where the tree has it open, by its title", () => {
+    function Opener() {
+      const host = useSessionViewerHost()
+      return (
+        <button
+          type="button"
+          onClick={() => host?.open({ kind: "collab", conversationId: 7 })}
+        >
+          open agent
+        </button>
+      )
+    }
+    render(
+      <Harness>
+        <Opener />
+      </Harness>
+    )
+    act(() => screen.getByText("open agent").click())
+    const viewer = screen.getByTestId("delegation-viewer")
+    expect(viewer).toHaveAttribute("data-conversation-id", "7")
+    expect(viewer).toHaveAttribute("data-connection-id", "conn-7")
+    expect(viewer).toHaveAttribute("data-title", "tests")
+
+    // Read here; written to in a tab, which the drawer makes way for.
+    act(() =>
+      screen.getByRole("button", { name: "Open the conversation" }).click()
+    )
+    expect(openTab).toHaveBeenCalledExactlyOnceWith(7, expect.any(Function))
+    act(() => openTab.mock.lastCall![1]())
+    expect(screen.queryByTestId("delegation-viewer")).toBeNull()
+  })
+
   it("hosts the standalone agent-session viewer too", () => {
     function GrokOpener() {
       const host = useSessionViewerHost()
@@ -194,6 +268,7 @@ describe("SessionViewerHost", () => {
               kind: "agentSession",
               sessionId: "sess-7",
               agentType: "grok",
+              instance: "grok@work",
               live: true,
             })
           }
@@ -217,6 +292,7 @@ describe("SessionViewerHost", () => {
 
     const viewer = screen.getByTestId("agent-session-viewer")
     expect(viewer).toHaveAttribute("data-session-id", "sess-7")
+    expect(viewer).toHaveAttribute("data-instance", "grok@work")
     expect(viewer).toHaveAttribute("data-live", "true")
   })
 

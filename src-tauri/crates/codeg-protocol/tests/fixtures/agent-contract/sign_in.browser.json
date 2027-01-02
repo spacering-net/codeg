@@ -1,0 +1,9 @@
+{
+  "instance": "codex",
+  "id": 1767139200123,
+  "phase": "verifying",
+  "interaction": {
+    "type": "browser",
+    "url": "http://localhost:1455/auth"
+  }
+}

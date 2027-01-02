@@ -6,16 +6,19 @@ mod claude_rewind;
 pub mod cline;
 pub mod codebuddy;
 pub mod codex;
+pub mod codex_agent_message_text;
 pub mod codex_code_mode;
 mod codex_desktop_attachments;
-mod codex_async_questions;
+pub mod codex_async_questions;
 mod codex_file_citations;
 mod codex_heartbeat;
+pub mod copilot;
 pub mod cursor;
 pub mod deepseek;
 pub mod gemini;
 pub mod grok;
 pub mod hermes;
+mod jsonl_file;
 pub mod kimi_code;
 pub mod kiro;
 pub mod openclaw;
@@ -25,6 +28,7 @@ pub mod pi;
 pub mod qoder;
 mod summary_cache;
 mod trae_usage;
+pub mod zcode;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -42,7 +46,8 @@ pub struct ExternalSource {
     /// Live source path (a directory, or a single file when `is_file`).
     pub root: PathBuf,
     pub is_file: bool,
-    /// This source's `.db` files are SQLite databases owned by the agent CLI.
+    /// This source's `.db` and `.sqlite` files are SQLite databases owned by the
+    /// agent CLI.
     ///
     /// Backup then snapshots each one with a read-only page copy — never
     /// `VACUUM` (it renumbers implicit rowids, and we cannot audit a
@@ -179,7 +184,7 @@ pub fn external_transcript_sources() -> Vec<ExternalSource> {
         ExternalSource {
             // The default file even when `$OPENCODE_DB` moves the database the
             // history is read from: the archive keys this entry by file name,
-            // and only a `.db` name is snapshotted as SQLite.
+            // and only a database's name is snapshotted as SQLite.
             agent: "opencode",
             root: opencode::resolve_opencode_base_dir().join(opencode::OPENCODE_DB_FILE),
             is_file: true,
@@ -371,11 +376,46 @@ pub fn external_transcript_sources() -> Vec<ExternalSource> {
             include_top: None,
             indexes: &[],
         },
+        ExternalSource {
+            // GitHub Copilot keeps a directory per session under
+            // `<COPILOT_HOME>/session-state/` (default `~/.copilot/...`), its
+            // `events.jsonl` and `workspace.yaml` among them. Never the home
+            // itself, whose `config.json` can hold a login.
+            agent: "copilot",
+            root: copilot::resolve_copilot_sessions_root(),
+            is_file: false,
+            sqlite: false,
+            include_top: None,
+            indexes: &[],
+        },
     ];
     if let Some(home) = dirs::home_dir() {
         sources.push(ExternalSource {
             agent: "openclaw",
             root: home.join(".openclaw").join("agents"),
+            is_file: false,
+            sqlite: false,
+            include_top: None,
+            indexes: &[],
+        });
+    }
+    // ZCode's conversations are in one database, and the texts too long for it in a
+    // folder. Never what is around them: its configuration can hold keys.
+    let var = |name: &str| std::env::var(name).ok();
+    if let Some(root) = zcode::database(var) {
+        sources.push(ExternalSource {
+            agent: "zcode",
+            root,
+            is_file: true,
+            sqlite: true,
+            include_top: None,
+            indexes: &[],
+        });
+    }
+    if let Some(root) = zcode::artifacts(var) {
+        sources.push(ExternalSource {
+            agent: "zcode-artifacts",
+            root,
             is_file: false,
             sqlite: false,
             include_top: None,
@@ -423,6 +463,40 @@ pub trait AgentParser {
     fn own_record_contains(&self, _conversation_id: &str, _needle: &str) -> Option<bool> {
         None
     }
+
+    /// [`Self::read_events`] for a reader that shows no pictures (the search):
+    /// the same items under the same ids. A picture that has data has some here
+    /// too, but a parser may leave it less than the whole, which is most of what
+    /// a long conversation with pictures takes; a tool's output that quotes it
+    /// then quotes that. Default: the whole.
+    fn read_events_without_images(
+        &self,
+        conversation_id: &str,
+        segment: &str,
+    ) -> Result<Vec<crate::history_events::AgentEvent>, ParseError> {
+        self.read_events(conversation_id, segment)
+    }
+
+    /// The conversation as normalized events. Default: `get_conversation`,
+    /// then every turn's blocks through `NativeIds` + `NoHooks` (positional
+    /// within the detail). Parsers override it to use their `UnifiedMessage`
+    /// list and scheme.
+    fn read_events(
+        &self,
+        conversation_id: &str,
+        segment: &str,
+    ) -> Result<Vec<crate::history_events::AgentEvent>, ParseError> {
+        let detail = self.get_conversation(conversation_id)?;
+        let kind = detail.summary.agent_type;
+        Ok(crate::history_events::events_from_turns(
+            kind,
+            segment,
+            conversation_id,
+            &detail.turns,
+            &crate::history_events::NativeIds { kind },
+            &crate::history_events::NoHooks,
+        ))
+    }
 }
 
 /// Whether the file at `path` holds `needle` on one of its lines, read line by
@@ -443,6 +517,25 @@ pub fn file_lines_contain(path: &Path, needle: &str) -> Option<bool> {
     Some(false)
 }
 
+/// The JSON document `file` is, from its first byte on, parsed as it is read:
+/// its text is never held next to what it becomes.
+pub(crate) fn read_json<T: serde::de::DeserializeOwned>(
+    mut file: &std::fs::File,
+) -> Result<T, ParseError> {
+    std::io::Seek::rewind(&mut file)?;
+    Ok(serde_json::from_reader(std::io::BufReader::new(file))?)
+}
+
+/// What a picture's `data` is kept as where no picture is shown
+/// ([`AgentParser::read_events_without_images`]): a name, the same one for the
+/// same picture, so what is recorded twice is still seen to be.
+pub(crate) fn picture_name(data: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    data.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
 /// The ONE place a history parser is constructed.
 ///
 /// Every caller goes through here so the internal `@agent` routing frame is
@@ -458,17 +551,9 @@ pub fn file_lines_contain(path: &Path, needle: &str) -> Option<bool> {
 /// so a parser handed [`AgentEnv::inherited`] instead reads the default
 /// directory while the agent writes elsewhere (#948).
 pub fn build_agent_parser(agent_type: AgentType, env: &AgentEnv) -> Box<dyn AgentParser> {
-    build_agent_parser_with_text(agent_type, env, codex::CodexText::Display)
-}
-
-pub fn build_agent_parser_with_text(
-    agent_type: AgentType,
-    env: &AgentEnv,
-    text: codex::CodexText,
-) -> Box<dyn AgentParser> {
     let inner: Box<dyn AgentParser> = match agent_type {
         AgentType::ClaudeCode => Box::new(claude::ClaudeParser::for_env(env)),
-        AgentType::Codex => Box::new(codex::CodexParser::for_env(env).with_text(text)),
+        AgentType::Codex => Box::new(codex::CodexParser::for_env(env)),
         AgentType::OpenCode => Box::new(opencode::OpenCodeParser::for_env(env)),
         AgentType::Gemini => Box::new(gemini::GeminiParser::for_env(env)),
         // This parser reads a fixed `~/.openclaw/agents` and follows no
@@ -486,13 +571,14 @@ pub fn build_agent_parser_with_text(
         AgentType::Qoder => Box::new(qoder::QoderParser::for_env(env)),
         AgentType::Antigravity => Box::new(antigravity::AntigravityParser::for_env(env)),
         AgentType::Kiro => Box::new(kiro::KiroParser::for_env(env)),
+        AgentType::Copilot => Box::new(copilot::CopilotParser::for_env(env)),
+        AgentType::ZCode => Box::new(zcode::recorded::ZCodeHistory::for_env(env)),
         // Custom ACP agents have no native store to reverse-engineer; their
         // history is codeg's own ACP transcript. TRAE CLI takes the same route
         // for message history, but AcpNativeParser enriches those turns from
         // the precise token_usage_record rows in TRAE's native rollouts.
         // Command Code's undocumented session tree remains ACP-only.
         AgentType::Custom(_)
-        | AgentType::ZCode
         | AgentType::Trae
         | AgentType::CommandCode
         | AgentType::MiniMaxCode => {
@@ -500,6 +586,29 @@ pub fn build_agent_parser_with_text(
         }
     };
     Box::new(RouteSanitized(inner))
+}
+
+/// [`build_agent_parser`] for the sessions a conversation has left: each is
+/// read from its own record, also when its agent went on from there in another
+/// one ([`carried_on_in`]).
+pub fn build_left_session_parser(agent_type: AgentType, env: &AgentEnv) -> Box<dyn AgentParser> {
+    match agent_type {
+        AgentType::ClaudeCode => {
+            let parser = claude::ClaudeParser::for_env(env).of_own_transcripts();
+            Box::new(RouteSanitized(Box::new(parser)))
+        }
+        _ => build_agent_parser(agent_type, env),
+    }
+}
+
+/// The session [`build_agent_parser`]'s parser reads for `session_id` when its
+/// agent carried that on in another one (a Claude `/clear`); `None` when it
+/// reads `session_id` itself.
+pub fn carried_on_in(agent_type: AgentType, env: &AgentEnv, session_id: &str) -> Option<String> {
+    match agent_type {
+        AgentType::ClaudeCode => claude::clear_rollover(env, session_id),
+        _ => None,
+    }
 }
 
 /// A parser wrapped the way [`build_agent_parser`] wraps every one, for tests
@@ -542,6 +651,58 @@ pub fn sanitized(inner: impl AgentParser + 'static) -> Box<dyn AgentParser> {
 /// fact); this pass is idempotent on top of that.
 struct RouteSanitized(Box<dyn AgentParser>);
 
+/// `detail` with the frames taken out of its user turns ([`RouteSanitized`]).
+fn without_frames(mut detail: ConversationDetail) -> ConversationDetail {
+    let before = detail.turns.len();
+    detail.turns.retain_mut(|turn| {
+        if !matches!(turn.role, TurnRole::User) {
+            return true;
+        }
+        // A prompt an extension rewrote carries its send id in a
+        // `send-ref v1` frame (plan §7.3): read it BEFORE the strip below
+        // removes the frame — one per turn, the first one counts. An
+        // extension context the agent did not keep byte for byte with its
+        // separators (separators eaten, newlines reflowed, wording
+        // dropped) is listed in `extension_appended`, in the order it
+        // appears, and taken out of the text; one kept whole is stripped
+        // silently.
+        let mut send_id = None;
+        let mut appended = Vec::new();
+        turn.blocks.retain_mut(|block| {
+            let ContentBlock::Text { text } = block else {
+                return true;
+            };
+            if send_id.is_none() {
+                send_id = crate::acp::agent_mentions::send_ref_ids_in(text)
+                    .into_iter()
+                    .next();
+            }
+            appended.extend(extension_contexts_not_kept(text));
+            let stripped = sanitize_text(text);
+            let degraded = take_degraded_frames(text, &mut send_id);
+            // Only a block that actually HELD a frame is eligible to go: an
+            // empty text block a parser produced for some other reason is
+            // left exactly as it was found.
+            !((stripped || degraded) && text.trim().is_empty())
+        });
+        if send_id.is_some() {
+            turn.send_id = send_id;
+        }
+        turn.extension_appended.extend(appended);
+        // A turn whose ONLY content was the frame carried no user message.
+        !turn.blocks.iter().all(|block| match block {
+            ContentBlock::Text { text } => text.trim().is_empty(),
+            _ => false,
+        })
+    });
+    // Keep the count the sidebar shows in step with the turns actually
+    // rendered; the summary rides along inside the detail.
+    let dropped = (before - detail.turns.len()) as u32;
+    detail.summary.message_count = detail.summary.message_count.saturating_sub(dropped);
+    sanitize_summary(&mut detail.summary);
+    detail
+}
+
 impl AgentParser for RouteSanitized {
     // Raw on purpose: the operation frame this is asked for is exactly what
     // the sanitizing below removes.
@@ -558,56 +719,225 @@ impl AgentParser for RouteSanitized {
     }
 
     fn get_conversation(&self, conversation_id: &str) -> Result<ConversationDetail, ParseError> {
-        let mut detail = self.0.get_conversation(conversation_id)?;
-        let before = detail.turns.len();
-        detail.turns.retain_mut(|turn| {
-            if !matches!(turn.role, TurnRole::User) {
-                return true;
-            }
-            // A prompt an extension rewrote carries its send id in a
-            // `send-ref v1` frame (plan §7.3): read it BEFORE the strip below
-            // removes the frame — one per turn, the first one counts. An
-            // extension context the agent did not keep byte for byte with its
-            // separators (separators eaten, newlines reflowed, wording
-            // dropped) is listed in `extension_appended`, in the order it
-            // appears, and taken out of the text; one kept whole is stripped
-            // silently.
-            let mut send_id = None;
-            let mut appended = Vec::new();
-            turn.blocks.retain_mut(|block| {
-                let ContentBlock::Text { text } = block else {
-                    return true;
-                };
-                if send_id.is_none() {
-                    send_id = crate::acp::agent_mentions::send_ref_ids_in(text)
-                        .into_iter()
-                        .next();
-                }
-                appended.extend(extension_contexts_not_kept(text));
-                let stripped = sanitize_text(text);
-                let degraded = take_degraded_frames(text, &mut send_id);
-                // Only a block that actually HELD a frame is eligible to go: an
-                // empty text block a parser produced for some other reason is
-                // left exactly as it was found.
-                !((stripped || degraded) && text.trim().is_empty())
-            });
-            if send_id.is_some() {
-                turn.send_id = send_id;
-            }
-            turn.extension_appended.extend(appended);
-            // A turn whose ONLY content was the frame carried no user message.
-            !turn.blocks.iter().all(|block| match block {
-                ContentBlock::Text { text } => text.trim().is_empty(),
-                _ => false,
-            })
-        });
-        // Keep the count the sidebar shows in step with the turns actually
-        // rendered; the summary rides along inside the detail.
-        let dropped = (before - detail.turns.len()) as u32;
-        detail.summary.message_count = detail.summary.message_count.saturating_sub(dropped);
-        sanitize_summary(&mut detail.summary);
-        Ok(detail)
+        self.0.get_conversation(conversation_id).map(without_frames)
     }
+
+    fn read_events(
+        &self,
+        conversation_id: &str,
+        segment: &str,
+    ) -> Result<Vec<crate::history_events::AgentEvent>, ParseError> {
+        self.0
+            .read_events(conversation_id, segment)
+            .map(Self::events_without_frames)
+    }
+
+    fn read_events_without_images(
+        &self,
+        conversation_id: &str,
+        segment: &str,
+    ) -> Result<Vec<crate::history_events::AgentEvent>, ParseError> {
+        self.0
+            .read_events_without_images(conversation_id, segment)
+            .map(Self::events_without_frames)
+    }
+}
+
+impl RouteSanitized {
+    /// The same strip as [`without_frames`], on the text of every
+    /// `user_message` item: a part that held only a frame goes, and a message
+    /// that held only frames goes too. A turn such a message opened is then
+    /// what the dropped user turn leaves in the detail: with nothing else in
+    /// it, it is gone (no empty `turn.started` / `turn.completed`, and the
+    /// turn before keeps its own completion); with items, and right after the
+    /// previous turn ended, it is part of that turn, its completion closing
+    /// both.
+    fn events_without_frames(
+        events: Vec<crate::history_events::AgentEvent>,
+    ) -> Vec<crate::history_events::AgentEvent> {
+        use crate::acp::agent_mentions::delivery_in;
+        use crate::history_events::AgentEvent;
+
+        /// A turn's events, `turn.started` first; whether the message that
+        /// opened it held only frames.
+        struct Turn {
+            events: Vec<AgentEvent>,
+            framed_opener: bool,
+        }
+        enum Piece {
+            Event(Box<AgentEvent>),
+            Turn(Turn),
+        }
+
+        // Strip, and cut the stream into turns.
+        let mut pieces: Vec<Piece> = Vec::new();
+        let mut open: Option<Turn> = None;
+        for mut event in events {
+            if matches!(event, AgentEvent::TurnStarted { .. }) {
+                if let Some(turn) = open.take() {
+                    pieces.push(Piece::Turn(turn));
+                }
+                open = Some(Turn {
+                    events: vec![event],
+                    framed_opener: false,
+                });
+                continue;
+            }
+            if let AgentEvent::ItemUpsert { item } = &mut event {
+                if strip_frames(&mut item.body, delivery_in) {
+                    if let Some(turn) = open.as_mut() {
+                        // Nothing but `turn.started` before it: it opened the turn.
+                        if turn.events.len() == 1 {
+                            turn.framed_opener = true;
+                        }
+                    }
+                    continue;
+                }
+            }
+            let closes = matches!(event, AgentEvent::TurnCompleted { .. });
+            match open.as_mut() {
+                Some(turn) => turn.events.push(event),
+                None => pieces.push(Piece::Event(Box::new(event))),
+            }
+            if closes {
+                if let Some(turn) = open.take() {
+                    pieces.push(Piece::Turn(turn));
+                }
+            }
+        }
+        if let Some(turn) = open.take() {
+            pieces.push(Piece::Turn(turn));
+        }
+
+        let mut kept: Vec<AgentEvent> = Vec::new();
+        for piece in pieces {
+            let turn = match piece {
+                Piece::Event(event) => {
+                    kept.push(*event);
+                    continue;
+                }
+                Piece::Turn(turn) if !turn.framed_opener => {
+                    kept.extend(turn.events);
+                    continue;
+                }
+                Piece::Turn(turn) => turn,
+            };
+            let is_bracket = |event: &AgentEvent| {
+                matches!(
+                    event,
+                    AgentEvent::TurnStarted { .. } | AgentEvent::TurnCompleted { .. }
+                )
+            };
+            // Nothing left in it: the turn goes, and the one before keeps its
+            // completion.
+            if !turn
+                .events
+                .iter()
+                .any(|event| matches!(event, AgentEvent::ItemUpsert { .. }))
+            {
+                kept.extend(turn.events.into_iter().filter(|event| !is_bracket(event)));
+                continue;
+            }
+            let from = match turn.events.first() {
+                Some(AgentEvent::TurnStarted { turn_id, .. }) => turn_id.clone(),
+                _ => {
+                    kept.extend(turn.events);
+                    continue;
+                }
+            };
+            let completes = matches!(
+                turn.events.last(),
+                Some(AgentEvent::TurnCompleted { .. })
+            );
+            let into = match kept.last() {
+                Some(AgentEvent::TurnCompleted {
+                    turn_id, origin, ..
+                }) if completes => Some((turn_id.clone(), *origin)),
+                _ => None,
+            };
+            let Some((into, into_origin)) = into else {
+                kept.extend(turn.events);
+                continue;
+            };
+            // Part of the turn before: its completion now closes both.
+            kept.pop();
+            for mut event in turn.events.into_iter().skip(1) {
+                match &mut event {
+                    AgentEvent::ItemUpsert { item } if item.turn_id.as_ref() == Some(&from) => {
+                        item.turn_id = Some(into.clone());
+                    }
+                    AgentEvent::TurnCompleted {
+                        turn_id, origin, ..
+                    } => {
+                        *turn_id = into.clone();
+                        *origin = into_origin;
+                    }
+                    _ => {}
+                }
+                kept.push(event);
+            }
+        }
+        kept
+    }
+}
+
+/// Takes Codeg's internal frames ([`RouteSanitized`]) out of a `user_message`
+/// item's text parts, a part that held only a frame with them; `true` when the
+/// message held frames and nothing else. Any other item is left alone. For the
+/// live transcript: an agent repeats a prompt as it was sent, frames included.
+///
+/// A message between agents is made one here ([`UserMessageSource::Collab`]):
+/// by the id it was sent under, or by a frame that nobody but Codeg can have
+/// written.
+///
+/// [`UserMessageSource::Collab`]: codeg_protocol::agent::UserMessageSource::Collab
+pub fn strip_message_frames(body: &mut codeg_protocol::agent::ItemBody) -> bool {
+    strip_frames(body, crate::acp::agent_mentions::delivery_as_sent)
+}
+
+/// [`strip_message_frames`], `delivery` reading which one a text names. In
+/// history that is `delivery_in`: an agent may have kept the frame in any form,
+/// and what it says is asked of the database (`commands::history_transcript`).
+fn strip_frames(
+    body: &mut codeg_protocol::agent::ItemBody,
+    delivery: fn(&str) -> Option<String>,
+) -> bool {
+    use crate::acp::agent_mentions::is_delivery_id;
+    use codeg_protocol::agent::{ItemBody, UserBlock, UserMessageSource};
+
+    let ItemBody::UserMessage {
+        source,
+        content,
+        op_id,
+    } = body
+    else {
+        return false;
+    };
+    let named = content.iter().rev().find_map(|block| match block {
+        UserBlock::Text { text } => delivery(text),
+        UserBlock::Image { .. } => None,
+    });
+    if named.is_some() || op_id.as_deref().is_some_and(is_delivery_id) {
+        *source = UserMessageSource::Collab;
+        // Sent again, it goes by another id, which its sender knows it by.
+        *op_id = op_id.take().or(named);
+    }
+    let mut held_frames = false;
+    content.retain_mut(|block| {
+        let UserBlock::Text { text } = block else {
+            return true;
+        };
+        let stripped = sanitize_text(text);
+        let degraded = take_degraded_frames(text, &mut None);
+        let held = stripped || degraded;
+        held_frames |= held;
+        !(held && text.trim().is_empty())
+    });
+    held_frames
+        && content.iter().all(|block| match block {
+            UserBlock::Text { text } => text.trim().is_empty(),
+            UserBlock::Image { .. } => false,
+        })
 }
 
 fn sanitize_summary(summary: &mut ConversationSummary) {
@@ -617,7 +947,8 @@ fn sanitize_summary(summary: &mut ConversationSummary) {
         // straddle the cut and survive `sanitize_text`, which only removes whole
         // frames. Anything from a leftover marker on is truncated frame.
         crate::acp::agent_mentions::cut_at_route_frame_marker(title);
-        if title.trim().is_empty() {
+        // Nor is a conversation named after what one agent told another.
+        if title.trim().is_empty() || crate::acp::agent_messages::begins_like_one(title) {
             summary.title = None;
         }
     }
@@ -838,6 +1169,45 @@ pub fn subagent_transcripts_in(subagents_dir: &Path) -> Vec<PathBuf> {
     walk(subagents_dir, 0, &mut out);
     out.sort();
     out
+}
+
+/// How many threads [`read_all`] reads with.
+const READ_THREADS: usize = 4;
+
+/// `read` of each of `items`, in their order, on a few threads: a session's
+/// sub-agent transcripts are often bigger than its own, and one opening reads
+/// them all.
+pub(crate) fn read_all<T: Sync, R: Send>(items: &[T], read: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |cores| cores.get())
+        .min(READ_THREADS)
+        .min(items.len());
+    if threads <= 1 {
+        return items.iter().map(read).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let work = || {
+        let mut done = Vec::new();
+        loop {
+            let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let Some(item) = items.get(at) else {
+                return done;
+            };
+            done.push((at, read(item)));
+        }
+    };
+    let mut done: Vec<(usize, R)> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| match worker.join() {
+                Ok(done) => done,
+                Err(panic) => std::panic::resume_unwind(panic),
+            })
+            .collect()
+    });
+    done.sort_by_key(|(at, _)| *at);
+    done.into_iter().map(|(_, result)| result).collect()
 }
 
 /// Add `extra` to the assistant turn that was speaking at `at` — the latest one
@@ -1129,6 +1499,48 @@ pub fn fold_reference_links(text: &str) -> String {
     out
 }
 
+/// What the destination of a reference begins with.
+const REFERENCE_SCHEMES: [&str; 4] = ["codeg://", "file://", "http://", "https://"];
+
+/// `text`, which ends in the middle of a reference link, with the label in
+/// place of what is there of it: `… [@Pi · low](codeg://agent`. Mirrors
+/// `foldCutReferenceLink` in `src/lib/reference-link.ts`.
+fn fold_cut_reference_link(text: &str) -> String {
+    let whole = || text.to_owned();
+    let Some((before, rest)) = text.rsplit_once('[').filter(|(before, _)| !before.ends_with('\\'))
+    else {
+        return whole();
+    };
+    if let Some((label, destination)) = rest.split_once("](").filter(|(label, _)| !label.is_empty())
+    {
+        let destination = destination.strip_prefix('<').unwrap_or(destination);
+        // Whoever cut it may say so.
+        let destination = destination.trim_end_matches(['.', '…']);
+        let known = REFERENCE_SCHEMES
+            .iter()
+            .any(|scheme| destination.starts_with(scheme) || scheme.starts_with(destination));
+        if !known || destination.contains([')', '>']) {
+            return whole();
+        }
+        let label: Vec<char> = label.chars().collect();
+        return format!("{before}{}", unescape_reference_label(&label));
+    }
+    // Cut in its label, which begins like this for an agent and an assistant.
+    let label = rest.strip_suffix(']').unwrap_or(rest);
+    if !label.starts_with('@') || label.contains([']', ')']) {
+        return whole();
+    }
+    let label = if label == "@" { "" } else { label };
+    format!("{before}{label}").trim_end().to_owned()
+}
+
+/// The title an agent gave a session, as it reads: some name one after its
+/// first message and cut that wherever so many characters end, in the middle
+/// of a reference link as well.
+pub fn title_in_words(title: &str) -> String {
+    fold_cut_reference_link(&fold_reference_links(title))
+}
+
 /// Derive a conversation title from a user's first message: fold inline
 /// reference links to their labels, then cap the length. Folding first ensures a
 /// `[name](file://<long path>)` mention becomes `name` instead of a raw — and,
@@ -1214,15 +1626,17 @@ pub fn truncated_reply_message(
     output_tokens: Option<u64>,
     timestamp: DateTime<Utc>,
 ) -> Option<crate::models::UnifiedMessage> {
+    turn_error_message(id, &truncated_reply_text(output_tokens), timestamp)
+}
+
+/// What that line says. A live driver says it too, so a cut-off reads the same
+/// before and after the conversation is reopened.
+pub fn truncated_reply_text(output_tokens: Option<u64>) -> String {
     let output = output_tokens
         .filter(|output| *output > 0)
         .map(|output| format!(" ({output} output tokens)"))
         .unwrap_or_default();
-    turn_error_message(
-        id,
-        &format!("Response was truncated: the model reached its output token limit{output}."),
-        timestamp,
-    )
+    format!("Response was truncated: the model reached its output token limit{output}.")
 }
 
 /// A failure line ([`turn_error_message`]) as a turn, for a parser that builds
@@ -1257,6 +1671,33 @@ pub(crate) fn turn_error_lines(turns: &[MessageTurn]) -> Vec<(usize, String)> {
             _ => None,
         })
         .collect()
+}
+
+/// The failure items of a `read_events` stream, in order: what each says, and how
+/// the turn holding it ended.
+#[cfg(test)]
+pub(crate) fn error_items(
+    events: &[codeg_protocol::agent::AgentEvent],
+) -> Vec<(String, codeg_protocol::agent::StopReason)> {
+    use codeg_protocol::agent::{AgentEvent, ItemBody};
+
+    let mut open = Vec::new();
+    let mut lines = Vec::new();
+    for event in events {
+        match event {
+            AgentEvent::ItemUpsert { item } => {
+                if let ItemBody::Error { failure } = &item.body {
+                    open.push(failure.message.clone());
+                }
+            }
+            AgentEvent::TurnCompleted { stop_reason, .. } => {
+                lines.extend(open.drain(..).map(|message| (message, *stop_reason)));
+            }
+            _ => {}
+        }
+    }
+    assert!(open.is_empty(), "a failure outside any turn: {open:?}");
+    lines
 }
 
 /// How many of `turns` are somebody's message: all but a failed turn's line
@@ -1979,6 +2420,9 @@ pub fn resolve_patch_text(patch: &str, cwd: Option<&str>) -> Option<String> {
     let mut output = String::with_capacity(patch.len() + 256);
     let mut current_file_path: Option<String> = None;
     let mut file_lines: Option<Vec<String>> = None;
+    // Lines the file's earlier hunks added (or, below zero, removed): what
+    // separates a hunk's old start from its new one.
+    let mut delta: isize = 0;
     let mut any_resolved = false;
 
     let lines: Vec<&str> = patch.lines().collect();
@@ -1997,6 +2441,19 @@ pub fn resolve_patch_text(patch: &str, cwd: Option<&str>) -> Option<String> {
             let path = line[marker_end..].trim();
             current_file_path = Some(path.to_string());
             file_lines = load_file_lines(path, cwd);
+            delta = 0;
+            output.push_str(line);
+            output.push('\n');
+            i += 1;
+            continue;
+        }
+
+        // A renamed file is only at its new path once the patch has been
+        // applied, so read it there when the old path is gone.
+        if let Some(path) = line.strip_prefix("*** Move to: ") {
+            if current_file_path.is_some() && file_lines.is_none() {
+                file_lines = load_file_lines(path.trim(), cwd);
+            }
             output.push_str(line);
             output.push('\n');
             i += 1;
@@ -2008,9 +2465,13 @@ pub fn resolve_patch_text(patch: &str, cwd: Option<&str>) -> Option<String> {
             if let (Some(ref fl), true) = (&file_lines, current_file_path.is_some()) {
                 // Collect context lines from this hunk to find match position
                 let hunk_lines = collect_hunk_lines(&lines, i + 1);
-                if let Some((old_start, old_count, new_count)) = find_hunk_position(fl, &hunk_lines)
-                {
-                    let new_start = old_start; // same start for context-based patches
+                let (old_count, new_count) = hunk_line_counts(&hunk_lines);
+                let position = find_hunk_position(fl, &hunk_lines);
+                if let Some((start, side)) = position {
+                    let (old_start, new_start) = match side {
+                        HunkSide::Old => (start, start.saturating_add_signed(delta)),
+                        HunkSide::New => (start.saturating_add_signed(-delta).max(1), start),
+                    };
                     output.push_str(&format!(
                         "@@ -{},{} +{},{} @@\n",
                         old_start, old_count, new_start, new_count
@@ -2027,6 +2488,13 @@ pub fn resolve_patch_text(patch: &str, cwd: Option<&str>) -> Option<String> {
             continue;
         }
 
+        // Counted line by line, so a hunk under a header that names its place
+        // (`@@ fn main() {`), or under none, moves the ones after it as well.
+        if line.starts_with('+') {
+            delta += 1;
+        } else if line.starts_with('-') {
+            delta -= 1;
+        }
         output.push_str(line);
         output.push('\n');
         i += 1;
@@ -2059,11 +2527,12 @@ pub fn load_file_lines(path: &str, cwd: Option<&str>) -> Option<Vec<String>> {
     None
 }
 
-/// Collect lines belonging to a hunk (until next `@@` or `*** ` marker or end).
+/// Collect lines belonging to a hunk (until the next hunk header, bare or not,
+/// or `*** ` marker or end).
 fn collect_hunk_lines<'a>(lines: &'a [&'a str], start: usize) -> Vec<&'a str> {
     let mut result = Vec::new();
     for &line in &lines[start..] {
-        if line == "@@" || line.starts_with("*** ") {
+        if line.starts_with("@@") || line.starts_with("*** ") {
             break;
         }
         result.push(line);
@@ -2071,15 +2540,8 @@ fn collect_hunk_lines<'a>(lines: &'a [&'a str], start: usize) -> Vec<&'a str> {
     result
 }
 
-/// Find where a hunk's context lines match in the file, returning (start_line, old_count, new_count).
-/// `start_line` is 1-based.
-///
-/// The file on disk may be in either pre-patch or post-patch state, and may
-/// have been further modified. We try three strategies in order:
-/// 1. Contiguous match of context+added lines (post-patch file, no further edits)
-/// 2. Contiguous match of context+deleted lines (pre-patch file)
-/// 3. Subsequence match of context-only lines (file has been further modified)
-fn find_hunk_position(file_lines: &[String], hunk_lines: &[&str]) -> Option<(usize, usize, usize)> {
+/// `(old_count, new_count)` of a hunk: the lines it spans before and after.
+fn hunk_line_counts(hunk_lines: &[&str]) -> (usize, usize) {
     let mut old_count = 0usize;
     let mut new_count = 0usize;
     for hl in hunk_lines {
@@ -2092,7 +2554,26 @@ fn find_hunk_position(file_lines: &[String], hunk_lines: &[&str]) -> Option<(usi
             new_count += 1;
         }
     }
+    (old_count, new_count)
+}
 
+/// Which version of the file a hunk's position was found in.
+enum HunkSide {
+    /// The file before the patch: the position is the hunk's old start.
+    Old,
+    /// The file after the patch: the position is the hunk's new start.
+    New,
+}
+
+/// Find where a hunk's context lines match in the file, returning the 1-based
+/// line and which side of the hunk that line numbers.
+///
+/// The file on disk may be in either pre-patch or post-patch state, and may
+/// have been further modified. We try three strategies in order:
+/// 1. Contiguous match of context+added lines (post-patch file, no further edits)
+/// 2. Contiguous match of context+deleted lines (pre-patch file)
+/// 3. Subsequence match of context-only lines (file has been further modified)
+fn find_hunk_position(file_lines: &[String], hunk_lines: &[&str]) -> Option<(usize, HunkSide)> {
     // Strategy 1: contiguous match of context+added (post-patch)
     let new_view: Vec<&str> = hunk_lines
         .iter()
@@ -2100,7 +2581,7 @@ fn find_hunk_position(file_lines: &[String], hunk_lines: &[&str]) -> Option<(usi
         .map(|l| &l[1..])
         .collect();
     if let Some(pos) = find_contiguous(file_lines, &new_view) {
-        return Some((pos + 1, old_count, new_count));
+        return Some((pos + 1, HunkSide::New));
     }
 
     // Strategy 2: contiguous match of context+deleted (pre-patch)
@@ -2110,7 +2591,7 @@ fn find_hunk_position(file_lines: &[String], hunk_lines: &[&str]) -> Option<(usi
         .map(|l| &l[1..])
         .collect();
     if let Some(pos) = find_contiguous(file_lines, &old_view) {
-        return Some((pos + 1, old_count, new_count));
+        return Some((pos + 1, HunkSide::Old));
     }
 
     // Strategy 3: subsequence match of context-only lines (file further modified)
@@ -2120,7 +2601,7 @@ fn find_hunk_position(file_lines: &[String], hunk_lines: &[&str]) -> Option<(usi
         .map(|l| &l[1..])
         .collect();
     if let Some(pos) = find_subsequence(file_lines, &ctx_only) {
-        return Some((pos + 1, old_count, new_count));
+        return Some((pos + 1, HunkSide::New));
     }
 
     None
@@ -2276,7 +2757,7 @@ mod route_sanitizer_tests {
             None
         );
         // codeg's own transcript of an agent without a store of its own.
-        let native = super::build_agent_parser(AgentType::ZCode, &AgentEnv::inherited());
+        let native = super::build_agent_parser(AgentType::Trae, &AgentEnv::inherited());
         assert_eq!(native.own_record_contains("s-1", "pa-abc123"), None);
     }
 
@@ -2716,6 +3197,59 @@ mod route_sanitizer_tests {
         assert_eq!(listed[0].title, None);
     }
 
+    /// History takes the frame in whatever form the agent kept it; live only
+    /// what Codeg can have written counts, not what a message quotes.
+    #[test]
+    fn a_frame_without_its_separators_counts_in_history_only() {
+        use crate::acp::agent_mentions::{delivery_in, render_operation_frame};
+        use codeg_protocol::agent::{ItemBody, UserBlock, UserMessageSource};
+
+        let frame = render_operation_frame("cd-1").expect("a frame");
+        let bare = frame.replace('\u{1e}', " ");
+        let said = |text: String| ItemBody::UserMessage {
+            source: UserMessageSource::Prompt,
+            content: vec![UserBlock::Text { text }],
+            op_id: None,
+        };
+        let shown = |source, op_id: Option<&str>| ItemBody::UserMessage {
+            source,
+            content: vec![UserBlock::Text {
+                text: "Done.".to_owned(),
+            }],
+            op_id: op_id.map(str::to_owned),
+        };
+        let collab = shown(UserMessageSource::Collab, Some("cd-1"));
+
+        let mut history = said(format!("Done.\n\n{bare}"));
+        super::strip_frames(&mut history, delivery_in);
+        assert_eq!(history, collab);
+        let mut live = said(format!("Done.\n\n{bare}"));
+        super::strip_message_frames(&mut live);
+        assert_eq!(live, shown(UserMessageSource::Prompt, None));
+        let mut live = said(format!("Done.\n\n{frame}"));
+        super::strip_message_frames(&mut live);
+        assert_eq!(live, collab);
+    }
+
+    /// An agent another one started keeps the title its task gave it, and a
+    /// session that begins with a report gets none of it.
+    #[test]
+    fn a_message_between_agents_is_no_title() {
+        let introduced = "You are session 10207. Session 10198 (A title long enough to be cut in \
+                          the middle) gave you the task below.";
+        let report = "<codeg-report session_id=\"10207\" title=\"UI\" status=\"completed\">\nDone.";
+        for first in [introduced, report] {
+            let title = super::title_from_user_text(&super::truncate_str(first, 80));
+            let fixture = || Fixture {
+                summary: summary(Some(&title), 1),
+                turns: vec![turn(TurnRole::User, first)],
+            };
+            assert_eq!(sanitized(fixture()).summary.title, None, "{title}");
+            let listed = RouteSanitized(Box::new(fixture())).list_conversations();
+            assert_eq!(listed.expect("fixture lists")[0].title, None, "{title}");
+        }
+    }
+
     /// The extension frames cut a capped title like every other kind, and the
     /// detail keeps the prose a frame was appended to.
     #[test]
@@ -2846,9 +3380,93 @@ mod tests {
     use super::{
         backfill_turn_durations, fold_reference_links, infer_context_window_max_tokens,
         is_safe_subagent_id, latest_turn_total_usage_tokens, merge_context_window_stats,
-        path_eq_for_matching, subagent_transcript_paths, title_from_user_text,
+        path_eq_for_matching, subagent_transcript_paths, title_from_user_text, title_in_words,
     };
     use crate::models::{MessageTurn, SessionStats, TurnRole, TurnUsage};
+
+    #[test]
+    fn bare_hunks_after_one_that_adds_lines_keep_old_and_new_starts_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        // The file as it is after the patch: the first hunk added two lines.
+        std::fs::write(
+            dir.path().join("notes.txt"),
+            "a\nb\nc\nnew 1\nnew 2\nd\ne\nf\ng\nh\ni\nj\nx 2\nk\n",
+        )
+        .unwrap();
+        let patch = "*** Begin Patch\n\
+                     *** Update File: notes.txt\n\
+                     @@\n b\n c\n+new 1\n+new 2\n d\n\
+                     @@\n i\n j\n-x\n+x 2\n k\n\
+                     *** End Patch\n";
+
+        let resolved = super::resolve_patch_text(patch, dir.path().to_str()).unwrap();
+
+        assert!(resolved.contains("@@ -2,3 +2,5 @@\n"), "{resolved}");
+        // Line 11 of the new file was line 9 before the two added lines.
+        assert!(resolved.contains("@@ -9,4 +11,4 @@\n"), "{resolved}");
+    }
+
+    #[test]
+    fn bare_hunks_found_in_the_file_before_the_patch_number_the_new_side_from_it() {
+        let dir = tempfile::tempdir().unwrap();
+        // The file as a permission request sees it: nothing applied yet.
+        std::fs::write(
+            dir.path().join("notes.txt"),
+            "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nx\nk\n",
+        )
+        .unwrap();
+        let patch = "*** Begin Patch\n\
+                     *** Update File: notes.txt\n\
+                     @@\n b\n-c\n-d\n e\n\
+                     @@\n i\n j\n-x\n+x 2\n k\n\
+                     *** End Patch\n";
+
+        let resolved = super::resolve_patch_text(patch, dir.path().to_str()).unwrap();
+
+        assert!(resolved.contains("@@ -2,4 +2,2 @@\n"), "{resolved}");
+        assert!(resolved.contains("@@ -9,4 +7,4 @@\n"), "{resolved}");
+    }
+
+    #[test]
+    fn hunks_under_a_named_header_or_none_still_move_the_bare_ones_after_them() {
+        let dir = tempfile::tempdir().unwrap();
+        // The file as it is after the patch, which added a line in each of its
+        // first three hunks.
+        std::fs::write(
+            dir.path().join("notes.txt"),
+            "a\nnew 1\nb\nc\nnew 2\nd\ne\nnew 3\nf\ng\nx 2\nh\n",
+        )
+        .unwrap();
+        let patch = "*** Begin Patch\n\
+                     *** Update File: notes.txt\n a\n+new 1\n b\n\
+                     @@\n c\n+new 2\n d\n\
+                     @@ d\n e\n+new 3\n f\n\
+                     @@\n g\n-x\n+x 2\n h\n\
+                     *** End Patch\n";
+
+        let resolved = super::resolve_patch_text(patch, dir.path().to_str()).unwrap();
+
+        // Counts only its own lines, not those under the named header after it.
+        assert!(resolved.contains("@@ -3,2 +4,3 @@\n"), "{resolved}");
+        assert!(resolved.contains("@@ d\n"), "{resolved}");
+        assert!(resolved.contains("@@ -7,3 +10,3 @@\n"), "{resolved}");
+    }
+
+    #[test]
+    fn everything_is_read_once_and_in_order() {
+        for count in [0, 1, 3, 100] {
+            let items: Vec<usize> = (0..count).collect();
+            let reads = std::sync::atomic::AtomicUsize::new(0);
+            let read = super::read_all(&items, |item| {
+                reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                // The first ones take longest.
+                std::thread::sleep(std::time::Duration::from_micros((count - item) as u64));
+                item * 2
+            });
+            assert_eq!(read, items.iter().map(|item| item * 2).collect::<Vec<_>>());
+            assert_eq!(reads.into_inner(), count);
+        }
+    }
 
     #[test]
     fn folded_spend_rides_the_turn_speaking_then_matched_by_time_not_order() {
@@ -3087,6 +3705,31 @@ mod tests {
             fold_reference_links("compare [a.ts](file:///a.ts) and [b.ts](file:///b.ts)"),
             "compare a.ts and b.ts"
         );
+    }
+
+    /// The same cases as `reference-link.test.ts`.
+    #[test]
+    fn a_title_cut_in_a_reference_reads_as_its_label() {
+        for (title, words) in [
+            (
+                "[@Codex CLI](codeg://agent/codex) [@Pi · low](codeg://agent",
+                "@Codex CLI @Pi · low",
+            ),
+            ("调用 [@Codex](codeg://agent/codex) [@Pi](", "调用 @Codex @Pi"),
+            ("see [@Codex CL", "see @Codex CL"),
+            ("see [@Codex CLI]", "see @Codex CLI"),
+            ("see [@", "see"),
+            ("what is [a (1).png](<file:///tmp/a (1", "what is a (1).png"),
+            ("look [a.png](file:///Users/x/new...", "look a.png"),
+            ("ask [@Pi](cod...", "ask @Pi"),
+            // Nothing of the kind.
+            ("fix [WIP] the page", "fix [WIP] the page"),
+            ("call f[0](x", "call f[0](x"),
+            ("a list [1, 2", "a list [1, 2"),
+            ("plain", "plain"),
+        ] {
+            assert_eq!(title_in_words(title), words, "{title}");
+        }
     }
 
     #[test]
@@ -3419,6 +4062,45 @@ mod tests {
         assert_eq!(merged_existing.total_tokens, Some(10));
         assert_eq!(merged_existing.context_window_used_tokens, Some(200));
         assert_eq!(merged_existing.context_window_max_tokens, Some(1000));
+    }
+
+    #[test]
+    fn bare_hunks_of_a_moved_file_are_numbered_from_where_it_moved() {
+        let dir = tempfile::tempdir().unwrap();
+        // After the patch only the new path exists.
+        std::fs::write(dir.path().join("new.txt"), "a\nb\nc 2\nd\n").unwrap();
+        let patch = "*** Begin Patch\n\
+                     *** Update File: old.txt\n\
+                     *** Move to: new.txt\n\
+                     @@\n b\n-c\n+c 2\n d\n\
+                     *** End Patch\n";
+
+        let resolved = super::resolve_patch_text(patch, dir.path().to_str()).unwrap();
+
+        assert!(
+            resolved.contains("*** Move to: new.txt\n@@ -2,3 +2,3 @@\n"),
+            "{resolved}"
+        );
+    }
+
+    #[test]
+    fn bare_hunks_of_a_file_not_moved_yet_are_numbered_from_the_old_path() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("old.txt"), "a\nb\nc\nd\n").unwrap();
+        // The move will overwrite this file, where the hunk would sit lower.
+        std::fs::write(dir.path().join("new.txt"), "x\ny\nz\nb\nc\nd\n").unwrap();
+        let patch = "*** Begin Patch\n\
+                     *** Update File: old.txt\n\
+                     *** Move to: new.txt\n\
+                     @@\n b\n-c\n+c 2\n d\n\
+                     *** End Patch\n";
+
+        let resolved = super::resolve_patch_text(patch, dir.path().to_str()).unwrap();
+
+        assert!(
+            resolved.contains("*** Move to: new.txt\n@@ -2,3 +2,3 @@\n"),
+            "{resolved}"
+        );
     }
 
     #[test]

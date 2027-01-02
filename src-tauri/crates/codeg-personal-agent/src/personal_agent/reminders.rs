@@ -364,6 +364,11 @@ impl PersonalAgentEngine {
     pub(super) async fn due_tick(self: &Arc<Self>) {
         let now = clock::now();
         self.fire_due_at(now).await;
+        // What waited for a connection to be back.
+        let back = self.state.lock().await.pump_at.take_if(|at| *at <= now);
+        if back.is_some() {
+            self.nudge();
+        }
         // The routines run on the same clock (6.9), off its loop.
         self.spawn_routine_tick(now);
     }

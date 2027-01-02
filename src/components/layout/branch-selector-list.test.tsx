@@ -56,6 +56,7 @@ import {
   localBranchItems,
   worktreeBranchNodes,
 } from "@/lib/branch-tree"
+import { decorPartOf } from "@/lib/theme-decor/test-parts"
 
 const LOCAL = ["main", "feature/login", "task/132", "loop/x"]
 const WORKTREES = ["task/132", "loop/x"]
@@ -159,6 +160,9 @@ describe("BranchSelectorList — worktree section", () => {
     // The first "task/132" row is the worktree section's copy.
     await user.click(screen.getAllByRole("option", { name: "task/132" })[0])
     const bubble = screen.getByRole("menu", { name: "task/132" })
+    expect(decorPartOf(bubble, "menu")).not.toBeNull()
+    const action = within(bubble).getByRole("menuitem", { name: /Switch/ })
+    expect(decorPartOf(action, "menuItem")).toBe(action)
     expect(
       within(bubble)
         .getAllByRole("menuitem")
@@ -173,7 +177,7 @@ describe("BranchSelectorList — worktree section", () => {
       "Delete worktree",
       "Delete worktree and branch",
     ])
-    await user.click(within(bubble).getByRole("menuitem", { name: /Switch/ }))
+    await user.click(action)
     expect(onLeafAction).toHaveBeenCalledWith("switch", "task/132", false)
   })
 

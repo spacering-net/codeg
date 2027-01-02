@@ -36,6 +36,7 @@ use std::sync::{OnceLock, RwLock};
 
 use serde::{Deserialize, Serialize};
 
+use crate::acp::client_capability::ClientCapability;
 use crate::acp::registry::{AcpAgentMeta, AgentDistribution, BinaryDirEntry, PlatformBinary};
 use crate::intern::{intern, leak, leak_slice};
 use crate::models::agent::{is_valid_custom_agent_id, AgentType};
@@ -242,6 +243,16 @@ pub struct CustomAgentDef {
     /// and their fingerprint.
     #[serde(default = "default_supports_mcp", skip_serializing_if = "is_default_supports_mcp")]
     pub supports_mcp: bool,
+    /// The ACP client capabilities the user turned on or off for the agent, by
+    /// [`ClientCapability::key`]. One that is not here is automatic: codeg
+    /// claims what it knows of the CLI the agent runs
+    /// (`client_claims::claimed_by_default` in `codeg-acp`).
+    ///
+    /// Which of them an agent needs cannot be probed or looked up: it is the
+    /// client's claim, no agent's `initialize` reply says whether it reads it,
+    /// and the ACP registry has no field for it. So the user's own answer wins.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub client_capabilities: BTreeMap<String, bool>,
 }
 
 /// See [`CustomAgentDef::supports_mcp`] — the wire default is "forward MCP",
@@ -709,6 +720,9 @@ struct Entry {
     source: CustomAgentSource,
     /// Optional version-probe command. See [`CustomAgentDef::version_probe`].
     version_probe: Option<&'static str>,
+    /// See [`CustomAgentDef::client_capabilities`]. Beside the meta because only
+    /// a custom agent has the choice: a built-in's answer is its dialect's.
+    client_capabilities: BTreeMap<String, bool>,
 }
 
 fn registry() -> &'static RwLock<HashMap<&'static str, Entry>> {
@@ -752,6 +766,7 @@ pub fn hydrate(defs: &[CustomAgentDef]) -> Vec<(String, CustomAgentError)> {
                     skills_dir: prev.skills_dir,
                     source: prev.source,
                     version_probe: prev.version_probe,
+                    client_capabilities: prev.client_capabilities.clone(),
                 },
             );
             continue;
@@ -783,6 +798,7 @@ pub fn hydrate(defs: &[CustomAgentDef]) -> Vec<(String, CustomAgentError)> {
                             .map(str::trim)
                             .filter(|s| !s.is_empty())
                             .map(intern),
+                        client_capabilities: def.client_capabilities.clone(),
                     },
                 );
             }
@@ -876,6 +892,20 @@ pub fn version_probe_of(registry_id: &str) -> Option<&'static str> {
         .and_then(|e| e.version_probe)
 }
 
+/// The user's own answer on whether codeg claims `capability` to a registered
+/// custom agent, `None` when it is left to codeg. See
+/// [`CustomAgentDef::client_capabilities`].
+pub fn declared_client_capability(
+    registry_id: &str,
+    capability: ClientCapability,
+) -> Option<bool> {
+    registry()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(registry_id)
+        .and_then(|e| e.client_capabilities.get(capability.key()).copied())
+}
+
 /// True when `registry_id` currently resolves to launch metadata: a
 /// registered definition, or an agent an active extension contributes
 /// ([`crate::acp::registry::extension_agent_meta`]).
@@ -967,6 +997,7 @@ mod tests {
             source: Default::default(),
             version_probe: None,
             supports_mcp: true,
+            client_capabilities: Default::default(),
         }
     }
 
@@ -1110,6 +1141,7 @@ mod tests {
             source: Default::default(),
             version_probe: None,
             supports_mcp: true,
+            client_capabilities: Default::default(),
         }
     }
 
@@ -1461,6 +1493,40 @@ mod tests {
     }
 
     #[test]
+    fn the_client_capability_declarations_are_published_and_left_out_when_automatic() {
+        const FORM: ClientCapability = ClientCapability::FormQuestions;
+        let _guard = hydrate_guard();
+        let mut def = npx_def("claims-agent");
+        // Automatic keeps the stored shape (and so the fingerprint) of a
+        // definition from before the field.
+        let json = serde_json::to_string(&def).expect("serializes");
+        assert!(!json.contains("client_capabilities"), "{json}");
+        let back: CustomAgentDef = serde_json::from_str(&json).expect("parses");
+        assert!(back.client_capabilities.is_empty());
+
+        for declared in [None, Some(true), Some(false), None] {
+            def.client_capabilities = declared
+                .map(|on| (FORM.key().to_string(), on))
+                .into_iter()
+                .collect();
+            // Twice: the second one reuses the entry already published.
+            for _ in 0..2 {
+                assert!(hydrate(std::slice::from_ref(&def)).is_empty());
+                for capability in ClientCapability::ALL {
+                    assert_eq!(
+                        declared_client_capability("claims-agent", capability),
+                        declared.filter(|_| capability == FORM),
+                        "{capability:?}"
+                    );
+                }
+            }
+        }
+
+        hydrate(&[]);
+        assert_eq!(declared_client_capability("claims-agent", FORM), None);
+    }
+
+    #[test]
     fn a_definition_stored_before_the_mcp_flag_existed_still_forwards_mcp() {
         // The field is skipped when serializing at its default, so an older
         // stored definition has no `supports_mcp` key at all. It must read back
@@ -1511,6 +1577,7 @@ mod tests {
             source: Default::default(),
             version_probe: None,
             supports_mcp: true,
+            client_capabilities: Default::default(),
         };
         let meta = build_meta(&def).expect("builds");
         match meta.distribution {

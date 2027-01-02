@@ -1,0 +1,41 @@
+{
+  "hits": [
+    {
+      "conversation": {
+        "id": 7,
+        "folder_id": 3,
+        "title": "Loader fails",
+        "title_locked": false,
+        "agent_type": "codex",
+        "status": "completed",
+        "kind": "regular",
+        "model": null,
+        "git_branch": "main",
+        "external_id": "x",
+        "message_count": 2,
+        "child_count": 0,
+        "created_at": "2026-12-28T10:00:00Z",
+        "updated_at": "2026-12-28T10:00:09Z",
+        "pinned_at": null,
+        "turn_ended_at": null,
+        "read_through_at": null,
+        "cut_off_at": null
+      },
+      "title_matched": false,
+      "best": {
+        "match_id": 41,
+        "role": "agent",
+        "excerpt": "…The \u0002loader\u0003 is wrong.…",
+        "at": "2026-12-28T10:00:05Z"
+      },
+      "matches": 2
+    }
+  ],
+  "more": true,
+  "status": {
+    "enabled": true,
+    "building": true,
+    "done": 320,
+    "total": 900
+  }
+}

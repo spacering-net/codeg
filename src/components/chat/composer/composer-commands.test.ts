@@ -362,6 +362,23 @@ describe("restoreBlocksIntoEditor", () => {
     expect(serializeDocToText(editor.state.doc).trim()).toBe(text)
   })
 
+  it("restores what was picked for each agent of a message edited again", () => {
+    const text =
+      "[@Codex · GPT-6.3 Astra · High](codeg://agent/codex?model=gpt-6.3-astra&effort=high) " +
+      "then [@Codex](codeg://agent/codex)"
+    restoreBlocksIntoEditor(editor, [{ type: "text", text }])
+    const uris: unknown[] = []
+    editor.state.doc.descendants((node) => {
+      if (node.type.name === "reference") uris.push(node.attrs.uri)
+      return true
+    })
+    expect(uris).toEqual([
+      "codeg://agent/codex?model=gpt-6.3-astra&effort=high",
+      "codeg://agent/codex",
+    ])
+    expect(serialized(editor).trim()).toBe(text)
+  })
+
   it("restores a non-composer resource_link as an attachment, not a badge", () => {
     const blocks: PromptInputBlock[] = [
       {

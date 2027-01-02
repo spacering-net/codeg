@@ -1,7 +1,7 @@
 import { type ReactElement } from "react"
 import { fireEvent, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { CollapsibleUserMessage } from "./collapsible-user-message"
 import enMessages from "@/i18n/messages/en.json"
@@ -49,6 +49,30 @@ describe("CollapsibleUserMessage", () => {
     expect(toggle).toHaveTextContent("Show more")
     expect(toggle).toHaveAttribute("aria-controls", content.id)
     expect(content).toHaveClass("max-h-60", "collapsed-content-fade")
+  })
+
+  it("has no toggle for a line that something reaches past", () => {
+    // The room round an assistant's face, as a browser lays it out; the cap is
+    // far off.
+    restoreMetrics = mockClampLayout(27, 20)
+    const style = vi
+      .spyOn(window, "getComputedStyle")
+      .mockReturnValue({ maxHeight: "240px" } as CSSStyleDeclaration)
+    const offsetHeight = vi
+      .spyOn(HTMLElement.prototype, "offsetHeight", "get")
+      .mockReturnValue(20)
+
+    render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <CollapsibleUserMessage parts={[{ type: "text", text: "one line" }]} />
+      </NextIntlClientProvider>
+    )
+    const toggle = document.querySelector(
+      '[data-testid="collapsible-user-message-toggle"]'
+    )
+    style.mockRestore()
+    offsetHeight.mockRestore()
+    expect(toggle).toBeNull()
   })
 
   it("comes back with its toggle when it mounts again", () => {

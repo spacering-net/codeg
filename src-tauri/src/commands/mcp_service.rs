@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use crate::acp::browser_tools::BrowserToolsRuntimeConfig;
 use crate::acp::computer_tools::ComputerToolsRuntimeConfig;
 use crate::acp::chat_authoring::ChatAuthoringRuntimeConfig;
-use crate::acp::delegation::broker::DelegationBroker;
+use crate::acp::collab::Collab;
 use crate::acp::delegation::listener::TokenRegistry;
 use crate::acp::delegation::service;
 use crate::acp::feedback::FeedbackRuntimeConfig;
@@ -112,10 +112,10 @@ pub struct CodegMcpServiceStatus {
     /// sessions they belong to.
     pub companion_count: u32,
     pub session_count: u32,
-    /// Delegations parked on a child's turn right now.
+    /// Agents that agents started, at work right now.
     pub active_delegations: u32,
     /// Delegation chain depth ceiling, echoed so the popover doesn't need a
-    /// second round trip to explain a refused `delegate_to_agent`.
+    /// second round trip to explain a refused `start_agent`.
     pub depth_limit: u32,
     /// Unix millis of the bind that produced the current accept loop.
     pub started_at: Option<i64>,
@@ -132,7 +132,7 @@ pub struct CodegMcpServiceStatus {
 /// `AppState` fields) and seven positional `&` arguments of similar type is a
 /// silent argument-swap waiting to happen.
 pub struct CodegMcpStatusSources<'a> {
-    pub broker: &'a DelegationBroker,
+    pub collab: &'a Collab,
     pub tokens: &'a TokenRegistry,
     pub feedback: &'a FeedbackRuntimeConfig,
     pub question: &'a QuestionRuntimeConfig,
@@ -167,7 +167,7 @@ pub async fn codeg_mcp_service_status_core(
     let binary_path = crate::acp::connection::locate_codeg_mcp_binary()
         .map(|p| p.to_string_lossy().to_string());
 
-    let delegation_cfg = sources.broker.config_snapshot().await;
+    let delegation_cfg = sources.collab.config();
     let authoring_cfg = sources.authoring.snapshot().await;
     // Same order the companion's `CompanionFeatures::parse` recognizes. `tasks`
     // is deliberately absent: it is a per-spawn flag on task-engine launches,
@@ -220,7 +220,7 @@ pub async fn codeg_mcp_service_status_core(
         tool_groups,
         companion_count: token_stats.companions as u32,
         session_count: token_stats.parent_connections as u32,
-        active_delegations: sources.broker.running_delegation_count().await as u32,
+        active_delegations: sources.collab.running().await as u32,
         depth_limit: delegation_cfg.depth_limit,
         started_at: snapshot.started_at,
         last_error: snapshot.last_error,
@@ -233,7 +233,7 @@ pub async fn codeg_mcp_service_status_core(
 /// read-only census) nor, conversely, can it do without the database and the
 /// event emitter that the read path never touches.
 pub struct CodegMcpToolGroupTargets<'a> {
-    pub broker: &'a DelegationBroker,
+    pub collab: &'a Collab,
     pub feedback: &'a FeedbackRuntimeConfig,
     pub question: &'a QuestionRuntimeConfig,
     pub session_info: &'a SessionInfoRuntimeConfig,
@@ -252,7 +252,7 @@ pub struct CodegMcpToolGroupTargets<'a> {
 ///
 /// Every arm writes exactly the one key it owns. The whole-struct
 /// `set_*_settings_core` writers are wrong here: `delegation` also carries
-/// `depth_limit`, `completed_cache_max_mb` and the per-agent defaults, and
+/// `depth_limit`, `parallel_limit` and the per-agent defaults, and
 /// `automations`/`taskboard`, like `browser`/`browser_eval`, are two switches
 /// over one record that sit one click apart in this very popover — a
 /// read-modify-write of the pair loses whichever flip lands first. `feedback`,
@@ -273,7 +273,7 @@ pub async fn set_codeg_mcp_tool_group_core(
 
     match key {
         "delegation" => {
-            delegation::set_delegation_enabled_core(conn, targets.broker, emitter, enabled).await?;
+            delegation::set_delegation_enabled_core(conn, targets.collab, emitter, enabled).await?;
         }
         "feedback" => {
             feedback::set_feedback_settings_core(
@@ -375,7 +375,7 @@ pub async fn start_codeg_mcp_service_core() -> Result<(), AppCommandError> {
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn get_codeg_mcp_service_status(
-    #[cfg(feature = "tauri-runtime")] broker: tauri::State<'_, Arc<DelegationBroker>>,
+    #[cfg(feature = "tauri-runtime")] collab: tauri::State<'_, Collab>,
     #[cfg(feature = "tauri-runtime")] tokens: tauri::State<'_, Arc<TokenRegistry>>,
     #[cfg(feature = "tauri-runtime")] feedback: tauri::State<'_, FeedbackRuntimeConfig>,
     #[cfg(feature = "tauri-runtime")] question: tauri::State<'_, QuestionRuntimeConfig>,
@@ -387,7 +387,7 @@ pub async fn get_codeg_mcp_service_status(
     #[cfg(feature = "tauri-runtime")]
     {
         Ok(codeg_mcp_service_status_core(CodegMcpStatusSources {
-            broker: broker.inner(),
+            collab: collab.inner(),
             tokens: tokens.inner(),
             feedback: feedback.inner(),
             question: question.inner(),
@@ -418,7 +418,7 @@ pub async fn start_codeg_mcp_service() -> Result<(), AppCommandError> {
 pub async fn set_codeg_mcp_tool_group(
     #[cfg(feature = "tauri-runtime")] app: tauri::AppHandle,
     #[cfg(feature = "tauri-runtime")] db: tauri::State<'_, crate::db::AppDatabase>,
-    #[cfg(feature = "tauri-runtime")] broker: tauri::State<'_, Arc<DelegationBroker>>,
+    #[cfg(feature = "tauri-runtime")] collab: tauri::State<'_, Collab>,
     #[cfg(feature = "tauri-runtime")] feedback: tauri::State<'_, FeedbackRuntimeConfig>,
     #[cfg(feature = "tauri-runtime")] question: tauri::State<'_, QuestionRuntimeConfig>,
     #[cfg(feature = "tauri-runtime")] session_info: tauri::State<'_, SessionInfoRuntimeConfig>,
@@ -436,7 +436,7 @@ pub async fn set_codeg_mcp_tool_group(
         set_codeg_mcp_tool_group_core(
             &db.conn,
             CodegMcpToolGroupTargets {
-                broker: broker.inner(),
+                collab: collab.inner(),
                 feedback: feedback.inner(),
                 question: question.inner(),
                 session_info: session_info.inner(),
@@ -461,25 +461,13 @@ pub async fn set_codeg_mcp_tool_group(
 mod tests {
     use super::*;
     use crate::acp::chat_authoring::ChatAuthoringConfig;
-    use crate::acp::delegation::broker::{
-        ConversationDepthLookup, DelegationBroker, DelegationConfig,
-    };
+    use crate::acp::collab::{testing::idle, CollabConfig};
     use crate::acp::delegation::listener::TokenEntry;
-    use crate::acp::delegation::spawner::{mock::MockSpawner, ConnectionSpawner};
-    use crate::acp::delegation::types::DelegationError;
     use crate::acp::feedback::FeedbackConfig;
-    use async_trait::async_trait;
-
-    struct NoParent;
-    #[async_trait]
-    impl ConversationDepthLookup for NoParent {
-        async fn parent_of(&self, _id: i32) -> Result<Option<i32>, DelegationError> {
-            Ok(None)
-        }
-    }
+    use crate::db::test_helpers::fresh_in_memory_db;
 
     struct Fixture {
-        broker: Arc<DelegationBroker>,
+        collab: Collab,
         tokens: Arc<TokenRegistry>,
         feedback: FeedbackRuntimeConfig,
         question: QuestionRuntimeConfig,
@@ -490,12 +478,9 @@ mod tests {
     }
 
     impl Fixture {
-        fn new() -> Self {
+        async fn new() -> Self {
             Self {
-                broker: Arc::new(DelegationBroker::new(
-                    Arc::new(MockSpawner::new()) as Arc<dyn ConnectionSpawner>,
-                    Arc::new(NoParent) as Arc<dyn ConversationDepthLookup>,
-                )),
+                collab: idle(&fresh_in_memory_db().await.conn),
                 tokens: Arc::new(TokenRegistry::default()),
                 feedback: FeedbackRuntimeConfig::new(),
                 question: QuestionRuntimeConfig::new(),
@@ -508,7 +493,7 @@ mod tests {
 
         fn sources(&self) -> CodegMcpStatusSources<'_> {
             CodegMcpStatusSources {
-                broker: &self.broker,
+                collab: &self.collab,
                 tokens: &self.tokens,
                 feedback: &self.feedback,
                 question: &self.question,
@@ -532,7 +517,7 @@ mod tests {
             set_codeg_mcp_tool_group_core(
                 conn,
                 CodegMcpToolGroupTargets {
-                    broker: &self.broker,
+                    collab: &self.collab,
                     feedback: &self.feedback,
                     question: &self.question,
                     session_info: &self.session_info,
@@ -553,7 +538,7 @@ mod tests {
     /// offer a start button it cannot honor.
     #[tokio::test]
     async fn reports_stopped_and_unstartable_without_an_installed_handle() {
-        let f = Fixture::new();
+        let f = Fixture::new().await;
         let status = f.status().await;
         assert_eq!(status.state, CodegMcpServiceState::Stopped);
         assert!(!status.listening);
@@ -565,27 +550,23 @@ mod tests {
     /// cannot make a dead socket read as running.
     #[tokio::test]
     async fn enabled_groups_do_not_override_a_dead_socket() {
-        let f = Fixture::new();
-        f.broker
-            .set_config(DelegationConfig {
-                enabled: true,
-                ..DelegationConfig::default()
-            })
-            .await;
+        let f = Fixture::new().await;
+        f.collab.set_config(CollabConfig {
+            enabled: true,
+            ..CollabConfig::default()
+        });
         f.feedback.set(FeedbackConfig { enabled: true }).await;
         assert_eq!(f.status().await.state, CodegMcpServiceState::Stopped);
     }
 
     #[tokio::test]
     async fn tool_groups_mirror_the_live_switches() {
-        let f = Fixture::new();
-        f.broker
-            .set_config(DelegationConfig {
-                enabled: true,
-                depth_limit: 5,
-                ..DelegationConfig::default()
-            })
-            .await;
+        let f = Fixture::new().await;
+        f.collab.set_config(CollabConfig {
+            enabled: true,
+            depth_limit: 5,
+            ..CollabConfig::default()
+        });
         f.authoring
             .set(ChatAuthoringConfig {
                 automations_enabled: true,
@@ -616,7 +597,7 @@ mod tests {
     /// the group is off, whatever the database says.
     #[tokio::test]
     async fn browser_eval_is_reported_under_the_group_it_belongs_to() {
-        let f = Fixture::new();
+        let f = Fixture::new().await;
         let row = |status: &CodegMcpServiceStatus, key: &str| {
             status
                 .tool_groups
@@ -663,8 +644,8 @@ mod tests {
     /// wrote it back would silently revert whichever flip landed first.
     #[tokio::test]
     async fn the_two_browser_switches_do_not_clobber_each_other() {
-        let db = crate::db::test_helpers::fresh_in_memory_db().await;
-        let f = Fixture::new();
+        let db = fresh_in_memory_db().await;
+        let f = Fixture::new().await;
 
         f.set_group(&db.conn, "browser", true).await.unwrap();
         f.set_group(&db.conn, "browser_eval", true).await.unwrap();
@@ -698,11 +679,11 @@ mod tests {
     /// struct would reset a user's configured depth on every switch flip.
     #[tokio::test]
     async fn toggling_delegation_preserves_the_rest_of_its_record() {
-        let db = crate::db::test_helpers::fresh_in_memory_db().await;
-        let f = Fixture::new();
+        let db = fresh_in_memory_db().await;
+        let f = Fixture::new().await;
         crate::commands::delegation::set_delegation_settings_core(
             &db.conn,
-            &f.broker,
+            &f.collab,
             &EventEmitter::Noop,
             crate::commands::delegation::DelegationSettings {
                 enabled: false,
@@ -718,8 +699,8 @@ mod tests {
         let saved = crate::commands::delegation::load_delegation_settings(&db.conn).await;
         assert!(saved.enabled, "the flip must land");
         assert_eq!(saved.depth_limit, 4, "the depth limit must survive it");
-        // The broker is re-applied too, so the very next status read agrees.
-        assert!(f.broker.config_snapshot().await.enabled);
+        // The engine has it too, so the very next status read agrees.
+        assert!(f.collab.config().enabled);
     }
 
     /// `automations` and `taskboard` share one settings record, so each must
@@ -727,8 +708,8 @@ mod tests {
     /// and are the likeliest pair to be flipped in sequence.
     #[tokio::test]
     async fn the_two_authoring_switches_do_not_clobber_each_other() {
-        let db = crate::db::test_helpers::fresh_in_memory_db().await;
-        let f = Fixture::new();
+        let db = fresh_in_memory_db().await;
+        let f = Fixture::new().await;
 
         f.set_group(&db.conn, "automations", true).await.unwrap();
         f.set_group(&db.conn, "taskboard", true).await.unwrap();
@@ -750,8 +731,8 @@ mod tests {
     /// survive regardless of interleaving.
     #[tokio::test]
     async fn concurrent_authoring_flips_both_survive() {
-        let db = crate::db::test_helpers::fresh_in_memory_db().await;
-        let f = Fixture::new();
+        let db = fresh_in_memory_db().await;
+        let f = Fixture::new().await;
 
         let (a, b) = tokio::join!(
             f.set_group(&db.conn, "automations", true),
@@ -773,11 +754,11 @@ mod tests {
     /// republish the rest of that record, which the settings form owns.
     #[tokio::test]
     async fn toggling_delegation_does_not_republish_its_siblings() {
-        let db = crate::db::test_helpers::fresh_in_memory_db().await;
-        let f = Fixture::new();
+        let db = fresh_in_memory_db().await;
+        let f = Fixture::new().await;
         crate::commands::delegation::set_delegation_settings_core(
             &db.conn,
-            &f.broker,
+            &f.collab,
             &EventEmitter::Noop,
             crate::commands::delegation::DelegationSettings {
                 enabled: false,
@@ -800,8 +781,8 @@ mod tests {
     /// errors on click, so pin the two lists together.
     #[tokio::test]
     async fn every_reported_group_is_toggleable() {
-        let db = crate::db::test_helpers::fresh_in_memory_db().await;
-        let f = Fixture::new();
+        let db = fresh_in_memory_db().await;
+        let f = Fixture::new().await;
         for group in f.status().await.tool_groups {
             f.set_group(&db.conn, &group.key, true)
                 .await
@@ -816,13 +797,15 @@ mod tests {
     /// counts agent sessions, and re-injection can leave an old token behind.
     #[tokio::test]
     async fn counts_companions_and_distinct_sessions() {
-        let f = Fixture::new();
+        let f = Fixture::new().await;
         for token in ["t1", "t2"] {
             f.tokens
                 .register(
                     token.into(),
                     TokenEntry {
                         agent_hosts_tools: false,
+                        given: Default::default(),
+                        max_wait: None,
                         parent_connection_id: "conn-a".into(),
                         working_dir: std::path::PathBuf::from("/tmp"),
                     },
@@ -834,6 +817,8 @@ mod tests {
                 "t3".into(),
                 TokenEntry {
                     agent_hosts_tools: false,
+                    given: Default::default(),
+                    max_wait: None,
                     parent_connection_id: "conn-b".into(),
                     working_dir: std::path::PathBuf::from("/tmp"),
                 },

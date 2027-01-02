@@ -14,15 +14,20 @@ import enMessages from "@/i18n/messages/en.json"
 // mid-dialog tab switch), then confirm — and assert A is mutated, never B.
 const h = vi.hoisted(() => ({
   updateConversationTitle: vi.fn(async () => {}),
-  deleteConversation: vi.fn(async () => {}),
+  deleteConversation: vi.fn(async (): Promise<string | null> => null),
   updateConversationStatus: vi.fn(async () => {}),
   updateConversationPinned: vi.fn(async () => {}),
+  toastInfo: vi.fn(),
   closeTab: vi.fn(),
   openNewConversationTab: vi.fn(),
   updateConversationLocal: vi.fn(),
   refreshConversations: vi.fn(),
+  conversations: [] as unknown[],
 }))
 
+vi.mock("sonner", () => ({
+  toast: { info: h.toastInfo, success: vi.fn(), error: vi.fn() },
+}))
 vi.mock("@/lib/api", () => ({
   updateConversationTitle: h.updateConversationTitle,
   deleteConversation: h.deleteConversation,
@@ -39,7 +44,7 @@ vi.mock("@/stores/app-workspace-store", () => {
   const state = {
     updateConversationLocal: h.updateConversationLocal,
     refreshConversations: h.refreshConversations,
-    conversations: [] as unknown[],
+    conversations: h.conversations,
   }
   const useStore = (selector: (s: typeof state) => unknown) => selector(state)
   useStore.getState = () => state
@@ -55,6 +60,10 @@ vi.mock("./session-details-dialog", () => ({
 // it so these tests exercise only the header's own menu/dialog logic.
 vi.mock("@/components/chat/conversation-context-bar", () => ({
   ConversationHeaderFolderPicker: () => null,
+}))
+
+vi.mock("./conversation-tag-picker", () => ({
+  ConversationHeaderTags: () => null,
 }))
 
 import { ConversationDetailHeader } from "./conversation-detail-header"
@@ -116,6 +125,24 @@ describe("ConversationDetailHeader dialog target snapshot", () => {
     })
     expect(h.deleteConversation).not.toHaveBeenCalledWith(2)
     expect(h.closeTab).not.toHaveBeenCalledWith("tab-b", expect.anything())
+  })
+
+  it("says where the worktree of a deleted agent stayed", async () => {
+    h.deleteConversation.mockResolvedValueOnce("/work/agent-1")
+    const user = userEvent.setup({ pointerEventsCheck: 0 })
+    const { getByLabelText, getByRole } = render(
+      withIntl(<ConversationDetailHeader {...A} />)
+    )
+    await user.click(getByLabelText("More actions"))
+    await user.click(getByRole("menuitem", { name: "Delete" }))
+    await user.click(getByRole("button", { name: "Delete" }))
+
+    await waitFor(() =>
+      expect(h.toastInfo).toHaveBeenCalledExactlyOnceWith(
+        "A worktree was kept because it has changes",
+        expect.objectContaining({ description: "/work/agent-1" })
+      )
+    )
   })
 
   it("renames the conversation the dialog was opened for, even after the active tab switches", async () => {

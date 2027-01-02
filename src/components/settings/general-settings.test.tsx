@@ -52,12 +52,26 @@ vi.mock("@/lib/api", () => ({
     behavior,
     tray_available: true,
   })),
+  getContinueAfterRestart: vi.fn(async () => false),
+  setContinueAfterRestart: vi.fn(async () => {}),
 }))
 
+vi.mock("@/lib/api/conversation-search", () => ({
+  CONVERSATION_SEARCH_STATUS_EVENT: "conversation-search://status",
+  getConversationSearchStatus: vi.fn(async () => ({
+    enabled: true,
+    building: false,
+    done: 0,
+    total: 0,
+  })),
+  setConversationSearchEnabled: vi.fn(),
+}))
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 vi.mock("@/lib/platform", () => ({
   isDesktop: () => true,
-  // Read by the extensions switch (the Experimental section).
+  // Read by the conversation-search section.
+  subscribe: async () => () => {},
+  // …and by the extensions switch (the Experimental section).
   onTransportReconnect: () => () => {},
 }))
 vi.mock("@/lib/transport", () => ({
@@ -148,6 +162,12 @@ describe("GeneralSettings", () => {
     ]) {
       expect(screen.getByRole("heading", { name: heading })).toBeInTheDocument()
     }
+    // This one waits for the backend to say it has the search.
+    expect(
+      await screen.findByRole("heading", {
+        name: "Search conversation content",
+      })
+    ).toBeInTheDocument()
 
     // Moved out to their own pages (`collaboration-settings.test.tsx`,
     // `browser-settings.test.tsx`), which is the whole point of the split:

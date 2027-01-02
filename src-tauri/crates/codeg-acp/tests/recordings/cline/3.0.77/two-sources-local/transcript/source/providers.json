@@ -1,0 +1,19 @@
+{
+ "version": 1,
+ "modes": {},
+ "lastUsedProvider": "openai-compatible",
+ "providers": {
+  "openai-compatible": {
+   "settings": {
+    "provider": "openai-compatible",
+    "model": "own-1",
+    "baseUrl": "https://gateway.invalid/v1",
+    "apiKey": "sk-fake-own",
+    "protocol": "openai-chat",
+    "client": "openai-compatible"
+   },
+   "updatedAt": "2026-12-28T00:00:00.000Z",
+   "tokenSource": "manual"
+  }
+ }
+}

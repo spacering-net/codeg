@@ -18,6 +18,10 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
+import {
+  OpenNavSubAgentContext,
+  type NavSubAgent,
+} from "@/components/conversations/ask-panel-slot"
 import { MessageNavScrollContext } from "@/components/message/message-nav-scroll-context"
 import {
   SessionViewerHostContext,
@@ -27,14 +31,27 @@ import type {
   DelegationCardModel,
   DelegationCardSource,
 } from "@/hooks/use-delegation-card-model"
+import type { CollabTree } from "@/lib/collab"
+import {
+  collabAgentFixture,
+  collabTreeFixture,
+} from "@/lib/collab-test-fixtures"
 import {
   MessageNavList,
   type MessageNavEntry,
 } from "./conversation-message-nav"
 
-const { openFileTarget, models } = vi.hoisted(() => ({
+const { openFileTarget, models, collab } = vi.hoisted(() => ({
   openFileTarget: vi.fn(async () => {}),
   models: new Map<string, Partial<DelegationCardModel>>(),
+  collab: { tree: null as CollabTree | null },
+}))
+
+vi.mock("@/hooks/use-collab-tree", () => ({
+  useCollabSelect: (
+    _id: number,
+    select: (tree: CollabTree | null) => unknown
+  ) => select(collab.tree),
 }))
 
 vi.mock("@/hooks/use-open-file-target", () => ({
@@ -54,7 +71,6 @@ vi.mock("@/hooks/use-delegation-card-model", () => ({
     status: "ok",
     errorCode: undefined,
     childConversationId: null,
-    childConnectionId: null,
     hasModel: true,
     ...models.get(source.parentToolUseId),
   }),
@@ -187,14 +203,21 @@ function renderList(
   {
     host = true,
     scrollElement = null,
-  }: { host?: boolean; scrollElement?: HTMLElement | null } = {}
+    openInPanel = null,
+  }: {
+    host?: boolean
+    scrollElement?: HTMLElement | null
+    openInPanel?: ((agent: NavSubAgent) => void) | null
+  } = {}
 ) {
   const list: ReactNode = (
     <MessageNavList entries={entries} onSelect={vi.fn()} {...props} />
   )
   const tree: ReactNode = (
     <MessageNavScrollContext.Provider value={scrollElement}>
-      {list}
+      <OpenNavSubAgentContext.Provider value={openInPanel}>
+        {list}
+      </OpenNavSubAgentContext.Provider>
     </MessageNavScrollContext.Provider>
   )
   return render(
@@ -785,6 +808,25 @@ describe("MessageNavList", () => {
   })
 
   describe("sub-agents", () => {
+    it("uses the same row to dock a resumed child without also opening the drawer", () => {
+      const openInPanel = vi.fn()
+      const resumed = source("tu-r", { taskIdHint: "task-1" })
+      models.set("tu-r", { childConversationId: 9, status: "running" })
+      renderList(
+        { entries: [{ ...entries[1], subAgents: [source("tu-1"), resumed] }] },
+        { openInPanel }
+      )
+      const [unbound, child] = screen.getAllByTestId("nav-sub-agent")
+      expect(unbound.tagName).not.toBe("BUTTON")
+      expect(screen.getAllByTitle("Open conversation")).toHaveLength(1)
+      fireEvent.click(child)
+      expect(openInPanel).toHaveBeenCalledExactlyOnceWith({
+        kind: "delegation",
+        source: resumed,
+      })
+      expect(opened).toEqual([])
+    })
+
     it("opens a sub-agent's conversation from its card", () => {
       models.set("tu-1", {
         task: "Investigate the flaky test",
@@ -837,6 +879,37 @@ describe("MessageNavList", () => {
       renderList({}, { host: false })
       fireEvent.click(messageButton("edit something"))
       expect(screen.getByTestId("nav-sub-agent").tagName).not.toBe("BUTTON")
+    })
+
+    it("names an agent it started, says how it stands, and opens it", () => {
+      collab.tree = collabTreeFixture([
+        collabAgentFixture({ title: "Green tests", status: "completed" }),
+      ])
+      const started = {
+        parentToolUseId: "tu-s",
+        conversationId: 1,
+        started: {
+          tool: "start_agent" as const,
+          sessionId: 7,
+          agentType: "codex" as const,
+          title: "Get the tests green",
+          task: "Fix the failing tests",
+          message: null,
+          messageId: null,
+          answer: "Starting.",
+          listed: null,
+          failed: false,
+          error: null,
+        },
+      }
+      renderList({ entries: [{ ...entries[1], subAgents: [started] }] })
+      const agent = screen.getByTestId("nav-sub-agent")
+      // By its title as it is now, with who it is under it.
+      expect(agent).toHaveTextContent(/Green tests.*Codex/)
+      expect(within(agent).getByText("done")).toBeInTheDocument()
+      fireEvent.click(agent)
+      expect(opened).toEqual([{ kind: "collab", conversationId: 7 }])
+      collab.tree = null
     })
 
     it("words a failed sub-agent, and marks one brought back", () => {

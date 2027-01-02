@@ -10,14 +10,19 @@ import { act, cleanup, render, renderHook } from "@testing-library/react"
 import type { ReactNode } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import type { LiveMessage } from "@/contexts/acp-connections-context"
 import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
-import type { DbConversationDetail, MessageTurn } from "@/lib/types"
 import {
   resetConversationRuntimeStore,
   useConversationRuntimeStore,
   type ConversationRuntimeSession,
 } from "@/stores/conversation-runtime-store"
+import {
+  fixtureTranscript,
+  replyItem,
+  runtimeSession,
+  seedRuntimeSessions,
+  userItem,
+} from "./__fixtures__/runtime-session"
 import type { ThreadRenderItem } from "./message-list-view"
 
 const { stableT, stats, shell } = vi.hoisted(() => ({
@@ -49,8 +54,6 @@ vi.mock("@/stores/personal-agent-roster-store", async (importOriginal) => ({
 }))
 vi.mock("@/lib/api", () => ({
   getFolderConversation: vi.fn(() => new Promise(() => {})),
-  getFolderConversationTurns: vi.fn(),
-  getFolderConversationOutline: vi.fn(() => new Promise(() => {})),
   readFileBase64: vi.fn(),
   readWorkspaceFileBase64: vi.fn(),
 }))
@@ -131,64 +134,30 @@ vi.mock("@/contexts/workbench-route-context", async (importOriginal) => ({
 import { MessageListView } from "./message-list-view"
 import { useLiveElapsed } from "./activity/use-live-elapsed"
 
+const TURN = "turn-1"
+const RUNNING = [{ turn_id: TURN, attempt: 1 }]
+
+/** A session whose prompt has gone out and whose reply has not started. */
 function makeSession(cid: number): ConversationRuntimeSession {
-  const turns: MessageTurn[] = [
-    {
-      id: `u-${cid}`,
-      role: "user",
-      blocks: [{ type: "text", text: `Prompt ${cid}` }],
-      timestamp: new Date(1_700_000_000_000).toISOString(),
-    },
-  ]
-  const detail: DbConversationDetail = {
-    summary: {
-      id: cid,
-      folder_id: 1,
-      agent_type: "claude_code",
-      title: `Session ${cid}`,
-      title_locked: false,
-      status: "in_progress",
-      kind: "regular",
-      model: null,
-      git_branch: null,
-      external_id: `ext-${cid}`,
-      message_count: turns.length,
-      child_count: 0,
-      created_at: turns[0].timestamp,
-      updated_at: turns[0].timestamp,
-      pinned_at: null,
-    },
-    turns,
-    session_stats: null,
-  }
-  return {
-    conversationId: cid,
+  return runtimeSession(cid, {
     externalId: `ext-${cid}`,
-    dbConversationId: cid,
-    detail,
-    detailLoading: false,
-    detailError: null,
-    acpLoadError: null,
-    localTurns: [],
-    backgroundTurns: [],
-    pendingBackgroundSettlements: [],
-    pendingCancelledTurnReports: null,
-    optimisticTurns: [],
-    liveMessage: null,
-    syncState: "idle",
-    activeTurnToken: null,
-    lastTurnOwned: false,
-    liveOwnsActiveTurn: false,
-    delegationKickoffText: null,
-    sessionStats: null,
-    historyAssistantBaseline: null,
-    batchBoundaryIndex: null,
-    batchBoundaryPrefixHash: null,
-    loadingOlderTurns: false,
-    olderTurnsPrependEpoch: 0,
-    pendingOutOfTurnContent: false,
-    pendingCleanup: false,
-  }
+    transcript: fixtureTranscript(RUNNING, [
+      userItem(`u-${cid}`, TURN, `Prompt ${cid}`),
+    ]),
+  })
+}
+
+/** The reply so far, as the connection's events leave the transcript. */
+function streamReply(cid: number, text: string): void {
+  useConversationRuntimeStore
+    .getState()
+    .actions.setTranscript(
+      cid,
+      fixtureTranscript(RUNNING, [
+        userItem(`u-${cid}`, TURN, `Prompt ${cid}`),
+        replyItem(`a-${cid}`, TURN, text),
+      ])
+    )
 }
 
 function setDocumentVisibility(state: DocumentVisibilityState) {
@@ -219,9 +188,7 @@ describe("hidden transcript pause", () => {
 
   it("renders zero updates for 6 hidden tabs while streaming, and catches up immediately on switch", () => {
     const cids = [1, 2, 3, 4, 5, 6, 7]
-    useConversationRuntimeStore.setState({
-      byConversationId: new Map(cids.map((cid) => [cid, makeSession(cid)])),
-    })
+    seedRuntimeSessions(...cids.map(makeSession))
 
     const renderTabs = (activeCid: number) => (
       <div>
@@ -246,17 +213,10 @@ describe("hidden transcript pause", () => {
     const { rerender } = render(renderTabs(1))
     stats.rendersByCid.clear()
 
-    const actions = useConversationRuntimeStore.getState().actions
     for (let step = 1; step <= 25; step++) {
       act(() => {
         for (const cid of cids) {
-          const lm: LiveMessage = {
-            id: `live-${cid}`,
-            role: "assistant",
-            content: [{ type: "text", text: `session ${cid} chunk ${step}` }],
-            startedAt: 1_700_000_010_000,
-          }
-          actions.setLiveMessage(cid, lm, true)
+          streamReply(cid, `session ${cid} chunk ${step}`)
         }
       })
     }
@@ -280,9 +240,7 @@ describe("hidden transcript pause", () => {
   })
 
   it("pauses even the active tab when the window is hidden and catches up on return", () => {
-    useConversationRuntimeStore.setState({
-      byConversationId: new Map([[1, makeSession(1)]]),
-    })
+    seedRuntimeSessions(makeSession(1))
     render(
       <MessageListView
         conversationId={1}
@@ -298,20 +256,8 @@ describe("hidden transcript pause", () => {
     act(() => setDocumentVisibility("hidden"))
     stats.rendersByCid.clear()
 
-    const actions = useConversationRuntimeStore.getState().actions
     act(() => {
-      for (let i = 1; i <= 10; i++) {
-        actions.setLiveMessage(
-          1,
-          {
-            id: "live-1",
-            role: "assistant",
-            content: [{ type: "text", text: `hidden-win-${i}` }],
-            startedAt: 1_700_000_010_000,
-          },
-          true
-        )
-      }
+      for (let i = 1; i <= 10; i++) streamReply(1, `hidden-win-${i}`)
     })
     expect(stats.rendersByCid.get(1) ?? 0).toBe(0)
 
@@ -366,9 +312,7 @@ describe("hidden transcript pause", () => {
   })
 
   it("keeps feeding an on-screen Session Details panel, but not one a full-page route collapsed", () => {
-    useConversationRuntimeStore.setState({
-      byConversationId: new Map([[1, makeSession(1)]]),
-    })
+    seedRuntimeSessions(makeSession(1))
     shell.auxPanel = { isOpen: true, activeTab: "session_details" }
     shell.route = { isConversations: true }
     // Covered workspace surface (files maximized / full-page route).
@@ -387,16 +331,7 @@ describe("hidden transcript pause", () => {
     )
     const stream = (text: string) =>
       act(() => {
-        useConversationRuntimeStore.getState().actions.setLiveMessage(
-          1,
-          {
-            id: "live-1",
-            role: "assistant",
-            content: [{ type: "text", text }],
-            startedAt: 1_700_000_010_000,
-          },
-          true
-        )
+        streamReply(1, text)
       })
 
     const { rerender } = render(view())
@@ -414,9 +349,7 @@ describe("hidden transcript pause", () => {
 
   it("snaps (not springs) to what streamed while held, then goes back to smooth", () => {
     vi.useFakeTimers()
-    useConversationRuntimeStore.setState({
-      byConversationId: new Map([[1, makeSession(1)]]),
-    })
+    seedRuntimeSessions(makeSession(1))
     const view = (visible: boolean) => (
       <MessageListView
         conversationId={1}
@@ -434,16 +367,7 @@ describe("hidden transcript pause", () => {
 
     rerender(view(false))
     act(() => {
-      useConversationRuntimeStore.getState().actions.setLiveMessage(
-        1,
-        {
-          id: "live-1",
-          role: "assistant",
-          content: [{ type: "text", text: "streamed while hidden" }],
-          startedAt: 1_700_000_010_000,
-        },
-        true
-      )
+      streamReply(1, "streamed while hidden")
     })
 
     rerender(view(true))

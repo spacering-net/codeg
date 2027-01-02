@@ -35,6 +35,7 @@ use serde_json::{json, Value};
 use super::dispatch::{cut, mode_label, work_of, FollowupAuth};
 use super::engine::{brain_of, PersonalAgentEngine};
 use super::read_check::OrFailed;
+use crate::acp::kept_questions::settled_as;
 use crate::acp::plan_approval::{PlanApprovalAnswer, PlanApprovalDecision};
 use crate::acp::question::{QuestionAnswer, QuestionAnswerItem, QuestionSpec};
 use crate::acp::types::{
@@ -44,6 +45,7 @@ use crate::acp::types::{
 use crate::db::entities::personal_agent_dispatch::{self as dispatch_entity, DispatchMode, DispatchState};
 use crate::db::entities::personal_agent_notice::{NoticeKind, NoticeLevel, NoticeState};
 use crate::db::entities::personal_agent_timeline::TimelineKind;
+use crate::db::service::pending_question_service::{self as kept, QuestionState};
 use crate::db::service::personal_agent_service as svc;
 use crate::db::service::personal_agent_service::{NewEvent, NewNotice, NewRow};
 use crate::models::personal_agent::PersonalAgentChange;
@@ -147,6 +149,7 @@ fn answered_by(origin: Option<&AnswerOrigin>, names: &dyn Fn(i32) -> String) -> 
         }
         Some(AnswerOrigin::ChatChannel) => json!({ "kind": "channel" }),
         Some(AnswerOrigin::CliPolicy) => json!({ "kind": "policy" }),
+        Some(AnswerOrigin::Unattended) => json!({ "kind": "unattended" }),
         None => Value::Null,
     }
 }
@@ -163,6 +166,8 @@ fn answered_by_permission(origin: Option<&PermissionAnswerOrigin>, names: &dyn F
         Some(PermissionAnswerOrigin::Extension { instance }) => {
             json!({ "kind": "extension", "instance": instance.to_string() })
         }
+        Some(PermissionAnswerOrigin::Unattended) => json!({ "kind": "unattended" }),
+        Some(PermissionAnswerOrigin::Parent) => json!({ "kind": "policy" }),
         None => Value::Null,
     }
 }
@@ -185,6 +190,7 @@ fn by_words(by: &Value) -> String {
             Some(instance) => format!("the extension {instance}"),
             None => "an extension".into(),
         },
+        Some("unattended") => "nobody, in time".into(),
         _ => "someone".into(),
     }
 }
@@ -257,6 +263,11 @@ fn answer_words(card: &AskCard, answer: &Value) -> String {
     }
 }
 
+/// The mode a native plan card's option goes on in.
+fn target_mode(option: &PermissionOptionInfo) -> Option<&str> {
+    option.meta.as_ref()?.get("targetMode")?.as_str()
+}
+
 /// The option of a plan permission that answers `decision` (7.3.1):
 /// approving goes on in the work's own mode — the default one
 /// when it was set to plan — never in one that clears the context; sending
@@ -274,6 +285,20 @@ fn plan_option(card: &AskCard, decision: PlanApprovalDecision) -> Option<String>
     };
     let approve = decision == PlanApprovalDecision::Approve;
     match card.flavor {
+        // A native card names the mode each option goes on in. An approval
+        // never picks one the work wasn't set to.
+        Some(PlanPermission::ClaudeExitPlan)
+            if approve && card.options.iter().any(|o| target_mode(o).is_some()) =>
+        {
+            let set = card.exec_mode.as_deref().filter(|mode| *mode != "plan");
+            let goes_on_in = |mode: &str| {
+                card.options
+                    .iter()
+                    .find(|o| target_mode(o) == Some(mode))
+                    .map(|o| o.option_id.clone())
+            };
+            set.and_then(goes_on_in).or_else(|| goes_on_in("default"))
+        }
         Some(PlanPermission::ClaudeExitPlan) if approve => {
             let wanted = match card.exec_mode.as_deref() {
                 Some("acceptEdits") => "exit-plan-accept-edits",
@@ -322,6 +347,15 @@ fn plan_actions() -> Vec<String> {
 
 /// The note sent back with an abandoned plan the answer cannot carry.
 const ABANDON_NOTE: &str = "Abandon this plan; do not implement it.";
+
+/// What a wait's card is found by: the request on its connection; a kept
+/// question outlives that, and is found by its id alone.
+fn ask_subject(conn: &str, request_id: &str) -> String {
+    match kept::is_kept(request_id) {
+        true => format!("ask:{request_id}"),
+        false => format!("ask:{conn}:{request_id}"),
+    }
+}
 
 impl PersonalAgentEngine {
     // ── where the waits come from ───────────────────────────────────────────
@@ -445,8 +479,8 @@ impl PersonalAgentEngine {
     }
 
     /// Every open card of this assistant whose request is no longer up:
-    /// settled from the manager's record when it has one, withdrawn when
-    /// the connection is gone. A card of a connection still up and a request
+    /// settled from the manager's record when it has one, or from what is kept
+    /// of the question; withdrawn when the connection is gone. A card of a connection still up and a request
     /// still pending is left alone.
     pub(super) async fn sweep_asks(&self) {
         let bot = self.bot().await;
@@ -454,7 +488,15 @@ impl PersonalAgentEngine {
             let Some(card) = AskCard::read(&n.payload) else {
                 continue;
             };
+            // A kept question waits as long as its row says, connection or not.
+            let kept = match kept::is_kept(&card.request_id) {
+                true => kept::get(&self.db.conn, &card.request_id).await.ok().flatten(),
+                false => None,
+            };
             let pending = match self.manager.get_state(&card.conn).await {
+                _ if kept.is_some() => {
+                    kept.as_ref().is_some_and(|q| QuestionState::OPEN.contains(&q.state))
+                }
                 Some(state) => {
                     let s = state.read().await;
                     match card.request.as_str() {
@@ -498,6 +540,7 @@ impl PersonalAgentEngine {
             let resolution = self
                 .manager
                 .resolution_of(&card.request_id)
+                .or_else(|| kept.as_ref().map(settled_as))
                 .unwrap_or_else(AnswerResolution::withdrawn);
             if card.request == "plan_permission" {
                 self.settle_permission_ask(&card.conn, &card.request_id, None, None)
@@ -557,7 +600,7 @@ impl PersonalAgentEngine {
         }
         let mut answering = Vec::new();
         for (request_id, kind) in freed {
-            let subject = format!("ask:{conn}:{request_id}");
+            let subject = ask_subject(conn, &request_id);
             match svc::ask_by_subject(&self.db.conn, &subject).await.ok().flatten() {
                 // The assistant was answering it: the owner's now.
                 Some(n) if AskCard::read(&n.payload).is_some_and(|c| c.state == "asking") => {
@@ -730,9 +773,16 @@ impl PersonalAgentEngine {
                 }
             }
         };
-        let subject = format!("ask:{conn}:{}", req.id());
+        let subject = ask_subject(conn, req.id());
         let _one = self.asks_lock.lock().await;
-        if let Ok(Some(_)) = svc::ask_by_subject(&self.db.conn, &subject).await {
+        if let Ok(Some(raised)) = svc::ask_by_subject(&self.db.conn, &subject).await {
+            // A kept question shows on the connection that came after.
+            if let Some(mut card) = self.ask_card(raised.id).await {
+                if card.is_open() && card.conn != conn {
+                    card.conn = conn.to_string();
+                    let _ = self.write_ask(raised.id, &card).await;
+                }
+            }
             return;
         }
         let prefs = self.prefs().await;
@@ -1001,7 +1051,7 @@ impl PersonalAgentEngine {
         request_id: &str,
         resolution: Option<AnswerResolution>,
     ) {
-        let subject = format!("ask:{conn}:{request_id}");
+        let subject = ask_subject(conn, request_id);
         let Ok(Some(notice)) = svc::ask_by_subject(&self.db.conn, &subject).await else {
             return;
         };
@@ -1066,7 +1116,7 @@ impl PersonalAgentEngine {
         option_id: Option<&str>,
         origin: Option<&PermissionAnswerOrigin>,
     ) {
-        let subject = format!("ask:{conn}:{request_id}");
+        let subject = ask_subject(conn, request_id);
         let Ok(Some(notice)) = svc::ask_by_subject(&self.db.conn, &subject).await else {
             return;
         };
@@ -1791,7 +1841,7 @@ impl PersonalAgentEngine {
                             lines.push(format!("  - {} — {}", o.label, o.description.trim()));
                         }
                     }
-                    if !q.options.is_empty() {
+                    if q.allow_other && !q.options.is_empty() {
                         lines.push("  (or write an answer of your own as `text`)".into());
                     }
                 }
@@ -2152,6 +2202,13 @@ pub fn question_answer(questions: &[QuestionSpec], raw: &Value) -> Result<Questi
             }
         }
         if let Some(text) = item.get("text").and_then(|t| t.as_str()).map(str::trim).filter(|t| !t.is_empty()) {
+            if !spec.allow_other && !spec.options.is_empty() {
+                return Err(format!(
+                    "question \"{}\" takes only its options: {}",
+                    cut(&spec.question, 80),
+                    spec.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>().join(", ")
+                ));
+            }
             labels.push(text.to_string());
         }
         if labels.is_empty() {
@@ -2228,6 +2285,13 @@ mod tests {
         let one = vec![spec("a", false, &[])];
         let a = question_answer(&one, &json!([{ "text": "Use A" }])).unwrap();
         assert_eq!(a.answers[0].labels, vec!["Use A"]);
+        // One that takes nothing but its options.
+        let closed = vec![QuestionSpec {
+            allow_other: false,
+            ..spec("a", false, &["A", "B"])
+        }];
+        assert!(question_answer(&closed, &json!([{ "text": "Use C" }])).is_err());
+        assert!(question_answer(&closed, &json!([{ "choose": "B" }])).is_ok());
     }
 
     #[test]
@@ -2264,5 +2328,44 @@ mod tests {
         };
         assert_eq!(plan_option(&codex, PlanApprovalDecision::Approve).as_deref(), Some("implement_plan"));
         assert_eq!(plan_option(&codex, PlanApprovalDecision::RequestChanges).as_deref(), Some("revise_plan"));
+    }
+
+    /// A native driver's plan card: its options name the mode they go on in.
+    #[test]
+    fn a_native_plan_is_approved_by_the_mode_its_options_name() {
+        let opt = |id: &str, kind: &str, mode: Option<&str>| PermissionOptionInfo {
+            option_id: id.into(),
+            name: id.into(),
+            kind: kind.into(),
+            meta: mode.map(|mode| json!({ "targetMode": mode })),
+        };
+        let options = vec![
+            opt("plan-bypassPermissions", "allow_once", Some("bypassPermissions")),
+            opt("plan-acceptEdits", "allow_once", Some("acceptEdits")),
+            opt("plan-default", "allow_once", Some("default")),
+            opt("keep", "reject_once", None),
+        ];
+        let asked = json!({ "toolCallId": "call-1", "subject": "plan" });
+        let mut card = AskCard {
+            flavor: PlanPermission::of(&asked, &options),
+            options,
+            ..Default::default()
+        };
+        assert_eq!(card.flavor, Some(PlanPermission::ClaudeExitPlan));
+        let approve = |card: &AskCard| plan_option(card, PlanApprovalDecision::Approve);
+        assert_eq!(approve(&card).as_deref(), Some("plan-default"));
+        card.exec_mode = Some("plan".into());
+        assert_eq!(approve(&card).as_deref(), Some("plan-default"));
+        card.exec_mode = Some("acceptEdits".into());
+        assert_eq!(approve(&card).as_deref(), Some("plan-acceptEdits"));
+        card.exec_mode = Some("auto".into());
+        assert_eq!(approve(&card).as_deref(), Some("plan-default"));
+        assert_eq!(
+            plan_option(&card, PlanApprovalDecision::RequestChanges).as_deref(),
+            Some("keep")
+        );
+        // Nothing the work was set to, nor the default: never the first allow.
+        card.options.retain(|o| o.option_id != "plan-default");
+        assert_eq!(approve(&card), None);
     }
 }

@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useState, type ReactNode } from "react"
 
 import { MobileUiProvider } from "@/contexts/mobile-ui-context"
+import { SignInNotices } from "@/components/agents/sign-in/sign-in-notices"
 import { AppToaster } from "@/components/ui/app-toaster"
 import { OverlaySafeAreaProvider } from "@/components/ui/overlay-safe-area"
 import { WorkspaceProviders } from "@/components/workspace/workspace-providers"
@@ -45,6 +46,7 @@ export function MobileLayoutClient({ children }: { children: ReactNode }) {
       <MobileUiProvider>
         <OverlaySafeAreaProvider>{children}</OverlaySafeAreaProvider>
       </MobileUiProvider>
+      <SignInNotices />
       {/* Each with its ✕ (as the workspace's), a size a finger can hit, and
           under the notch rather than behind it, and beside a status bar at
           the side (an iPhone Duo's): sonner sizes a phone's toasts by the

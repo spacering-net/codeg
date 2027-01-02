@@ -29,6 +29,7 @@ import {
 } from "@/components/automations/use-agent-options"
 import { Button } from "@/components/ui/button"
 import { useAgentVocabulary } from "@/hooks/use-agent-vocabulary"
+import type { AgentInstanceId } from "@/lib/agent-contract"
 import type {
   AgentOptionsSnapshot,
   AgentType,
@@ -99,11 +100,15 @@ export type SavedAgentSelection = Pick<
  */
 export function useRequiredOptionsGate({
   agentType,
+  source,
   selection,
   unavailable,
 }: {
   /** `null` while no agent is picked: nothing is probed. */
   agentType: AgentType | null
+  /** The source fixed for the agent, whose models are offered; `null`: picked
+   *  by its rules. */
+  source: AgentInstanceId | null
   selection: AssistantSelection
   /** The saved agent cannot run here (disabled or not installed): it is not
    *  probed, and the saved names stand in for its options. */
@@ -112,21 +117,24 @@ export function useRequiredOptionsGate({
   const pickedModel = selection.configValues.model ?? null
 
   // The model row and the rows its list hangs off, as last read for this
-  // agent, with the picks of those rows that read was probed for. The models
+  // agent on this source, with the picks of those rows that read was probed for. The models
   // an agent offers do not depend on the model picked, so while the agent is
   // re-probed for a newly picked model the row stays usable; they do depend
   // on the rows it hangs off, so a pick there drops it until the re-probe
   // lands. Those rows themselves stay up all along. `useAgentOptions` clears
   // its snapshot at the start of every probe, hence the copy. Another agent's
-  // options start from scratch.
+  // or source's options start from scratch.
   const [leadCache, setLeadCache] = useState<{
     agent: AgentType
+    source: AgentInstanceId | null
     scopeRows: OptionRow[]
     scopeKey: string
     modelRow: OptionRow
   } | null>(null)
   const cachedLead =
-    leadCache && leadCache.agent === agentType ? leadCache : null
+    leadCache?.agent === agentType && leadCache.source === source
+      ? leadCache
+      : null
   // The ids probed with the model, known once the agent has been read, and
   // what the probe is sent for them: only values they offer, the same that
   // `selectionScopeKey` below counts.
@@ -146,12 +154,13 @@ export function useRequiredOptionsGate({
     null,
     agentType !== null && !unavailable,
     probeValues,
-    scopeIds
+    scopeIds,
+    source
   )
   const vocabulary = useAgentVocabulary(agentType)
 
   const agentSnapshot: AgentOptionsSnapshot | null =
-    probe.snapshot && probe.snapshotAgentType === agentType
+    probe.snapshotAgentType === agentType && probe.snapshotSource === source
       ? probe.snapshot
       : null
   const agentSnapshotRows = useMemo(
@@ -175,12 +184,12 @@ export function useRequiredOptionsGate({
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setLeadCache((prev) =>
       freshLead && agentType
-        ? { agent: agentType, ...freshLead }
-        : prev && prev.agent === agentType
+        ? { agent: agentType, source, ...freshLead }
+        : prev?.agent === agentType && prev.source === source
           ? prev
           : null
     )
-  }, [freshLead, agentType])
+  }, [freshLead, agentType, source])
   const lead = freshLead ?? cachedLead
   const scopeRows = useMemo(() => lead?.scopeRows ?? [], [lead])
   // What the rows the model hangs off are picked as now, counting only values
@@ -214,7 +223,7 @@ export function useRequiredOptionsGate({
   const [reprobed, setReprobed] = useState<ReadonlySet<string>>(new Set())
   const confirmKey =
     agentType && pickedModel
-      ? JSON.stringify([agentType, pickedModel, selectionScopeKey])
+      ? JSON.stringify([agentType, source, pickedModel, selectionScopeKey])
       : null
   const pickedModelOffered =
     modelRow !== null && effectivePick(modelRow, selection) !== null

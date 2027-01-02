@@ -9,14 +9,20 @@ import { cn } from "@/lib/utils"
 
 /**
  * Whether a row draws its approval chip. A declined call whose row already
- * says "declined" in the end column would only say it twice.
+ * says "declined" in the end column would only say it twice — unless it was
+ * not the user who declined it.
  */
 export function showsApproval(
   approval: ToolApproval | null | undefined,
   status: StepStatus | undefined
 ): approval is ToolApproval {
   if (!approval) return false
-  return !(approval.decision === "rejected" && status === "rejected")
+  return (
+    approval.origin === "auto_review" ||
+    approval.origin === "extension" ||
+    approval.origin === "unattended" ||
+    !(approval.decision === "rejected" && status === "rejected")
+  )
 }
 
 const timeFormats = new Map<string, Intl.DateTimeFormat>()
@@ -40,7 +46,8 @@ function formatDecidedAt(iso: string | null, locale: string): string | null {
  * `🛡 approved once` — how the call's permission request was answered, in the
  * row's end column. The tooltip has the agent's own wording of the option
  * (what an "always" covers differs by agent), who answered when it was not a
- * person at the card, and when.
+ * person at the card, and when. Where the agent's own reviewer decided
+ * instead of asking, the chip itself says so.
  */
 export function ApprovalChip({ approval }: { approval: ToolApproval }) {
   const t = useTranslations("Folder.chat.activity.approval")
@@ -54,7 +61,13 @@ export function ApprovalChip({ approval }: { approval: ToolApproval }) {
         ? t("byPolicy")
         : approval.origin === "assistant"
           ? t("byAssistant")
-          : null
+          : approval.origin === "extension"
+            ? t("byExtension")
+            : approval.origin === "unattended"
+              ? t("afterWaiting")
+              : approval.origin === "parent"
+                ? t("likeParent")
+                : null
   const title = [
     approval.optionName,
     who,
@@ -74,7 +87,11 @@ export function ApprovalChip({ approval }: { approval: ToolApproval }) {
           rejected ? "text-muted-foreground" : "text-tone-warning"
         )}
       />
-      {t(approval.decision)}
+      {approval.origin === "auto_review"
+        ? t(rejected ? "autoRejected" : "autoApproved")
+        : t(
+            approval.origin === "unattended" ? "unattended" : approval.decision
+          )}
     </span>
   )
 }

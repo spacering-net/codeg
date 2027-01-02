@@ -78,7 +78,6 @@ async fn send_prompt_linked_preserves_history_when_the_session_was_re_minted() {
         }],
         Some(folder_id),
         Some(existing.id),
-        None,
     )
     .await
     .expect("the prompt itself must still go through");
@@ -157,7 +156,6 @@ async fn send_prompt_linked_drops_the_row_it_minted_when_the_bind_is_refused() {
             Some(folder_id),
             // No conversation_id — Branch B.
             None,
-            None,
         )
         .await
         .expect_err("must be refused");
@@ -192,6 +190,7 @@ async fn fork_session_sibling_remembers_where_the_history_was_recorded() {
         &db.conn,
         data_dir.path(),
         AgentType::ClaudeCode,
+        None,
         None,
         None,
     )
@@ -242,8 +241,8 @@ async fn fork_session_adopts_a_sibling_the_lifecycle_subscriber_already_made() {
     // on a row of its own.
     //
     // Inserting a second S1 row then is not a cosmetic duplicate:
-    // `(external_id, agent_type)` is UNIQUE, so the INSERT fails and rolls
-    // back the entire fork — the user's fork just breaks. Adopt the
+    // an account holds a session once (a unique index), so the INSERT fails and
+    // rolls back the entire fork — the user's fork just breaks. Adopt the
     // existing row instead, and return ITS id, because the caller puts that
     // id straight into the fork result and the sidebar upsert.
     use crate::db::test_helpers;

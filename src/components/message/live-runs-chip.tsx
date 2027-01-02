@@ -3,62 +3,42 @@
 /**
  * The "N running" chip at the end of the live activity row above the
  * composer, and the list it opens: the connection's background tasks, the
- * agent's own sub-agents still at work, and the codeg delegations still
- * running (see `lib/live-runs.ts` for where each comes from).
+ * agent's own sub-agents still at work, and the agents it started through
+ * codeg that have work left (see `lib/live-runs.ts` for where each comes
+ * from).
  *
  * It stands for work that outlives the turn — a background shell, a
- * background sub-agent, an async delegation, a turn the agent started on its
+ * background sub-agent, an agent it started, a turn the agent began on its
  * own — so the row stays while any of it runs, the turn's figures gone and
  * the chip alone on it.
  */
 
-import {
-  memo,
-  useCallback,
-  useMemo,
-  useState,
-  useSyncExternalStore,
-  type ReactNode,
-} from "react"
+import { memo, useCallback, useMemo, useState, type ReactNode } from "react"
 import { useTranslations } from "next-intl"
 import { Activity, Bot } from "lucide-react"
 
 import { AsyncTaskRow, RUN_ROW_BOX } from "@/components/chat/async-task-row"
+import { CollabAgentRow } from "@/components/chat/collab-agent-row"
 import { useSharedNow } from "@/components/message/activity/use-live-elapsed"
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover"
-import {
-  DelegationIdentityAvatar,
-  DelegationIdentityName,
-} from "@/components/message/delegation-identity"
-import { StatusBadge } from "@/components/message/delegation-status-badge"
+import { Button } from "@/components/ui/button"
 import { useSessionViewerHost } from "@/components/message/session-viewer-host-context"
 import { useAgentCallModel } from "@/components/message/use-agent-call-model"
 import { useCollabAgentCall } from "@/components/message/use-collab-agent-call"
-import { useOptionalConnectionStore } from "@/contexts/acp-connections-context"
-import type { DelegationBinding } from "@/contexts/delegation-context"
-import {
-  useDelegationCardModel,
-  type DelegationCardSource,
-} from "@/hooks/use-delegation-card-model"
+import { useStopCollabAgent } from "@/hooks/use-stop-collab-agent"
 import { toolStepKind } from "@/lib/activity/describe-tool-call"
 import type { AdaptedToolCallPart } from "@/lib/adapters/ai-elements-adapter"
-import { blockingPrompts } from "@/lib/blocking-prompts"
 import { formatElapsedLabel } from "@/lib/format-elapsed"
-import type {
-  LiveDelegationRun,
-  LiveRuns,
-  LiveSubAgentRun,
-} from "@/lib/live-runs"
+import type { CollabAgent } from "@/lib/collab"
+import type { LiveRuns, LiveSubAgentRun } from "@/lib/live-runs"
 import { cn } from "@/lib/utils"
 
-export type LiveRunsList = LiveRuns<DelegationBinding>
-
 export interface LiveRunsChipProps {
-  runs: LiveRunsList
+  runs: LiveRuns
   /** False while the row slides away: the list can no longer open, and one
    *  that is open closes. */
   interactive: boolean
@@ -70,6 +50,7 @@ export interface LiveRunsChipProps {
 }
 
 const NO_IDS: ReadonlySet<string> = new Set()
+const NO_AGENTS: ReadonlySet<number> = new Set()
 
 export function LiveRunsChip({
   runs,
@@ -103,7 +84,11 @@ export function LiveRunsChip({
     },
     [onStopAsyncTask]
   )
-  const awaiting = useDelegationsAwaitingUser(runs.delegations)
+  // Held here for the reason above.
+  const agentStops = useStopCollabAgent()
+  const awaiting = runs.agents.some(
+    (agent) => agent.status === "waiting_for_user"
+  )
   const label = t("count", { count: runs.count })
 
   return (
@@ -141,6 +126,8 @@ export function LiveRunsChip({
             runs={runs}
             onStop={onStopAsyncTask ? stop : undefined}
             stopping={stopping}
+            onStopAgent={agentStops.stop}
+            stoppingAgents={agentStops.stopping}
             agentName={agentName}
             onNavigate={() => setOpen(false)}
           />
@@ -156,12 +143,16 @@ export function LiveRunsGroups({
   runs,
   onStop,
   stopping,
+  onStopAgent,
+  stoppingAgents = NO_AGENTS,
   agentName,
   onNavigate,
 }: {
-  runs: LiveRunsList
+  runs: LiveRuns
   onStop?: (taskId: string) => void
   stopping: ReadonlySet<string>
+  onStopAgent: (conversationId: number) => void
+  stoppingAgents?: ReadonlySet<number>
   agentName?: string
   /** A row opened a viewer: the list gets out of its way. */
   onNavigate: () => void
@@ -169,10 +160,45 @@ export function LiveRunsGroups({
   const tTasks = useTranslations("Folder.chat.asyncTasks")
   const tSub = useTranslations("Folder.chat.subAgentOverlay")
   const t = useTranslations("Folder.chat.liveRuns")
+  const viewerHost = useSessionViewerHost()
+  // The viewer lives on the transcript (`SessionViewerHost`), so it outlasts
+  // the row, which goes as soon as the list closes.
+  const openAgent = useMemo(
+    () =>
+      viewerHost
+        ? (agent: CollabAgent) => {
+            onNavigate()
+            viewerHost.open({
+              kind: "collab",
+              conversationId: agent.conversation_id,
+            })
+          }
+        : null,
+    [viewerHost, onNavigate]
+  )
+  const stoppable = runs.tasks.filter((task) => task.can_stop)
+  const toStop = stoppable.filter((task) => !stopping.has(task.task_id))
   return (
     <>
       {runs.tasks.length > 0 && (
-        <RunGroup title={tTasks("title")} count={runs.tasks.length}>
+        <RunGroup
+          title={tTasks("title")}
+          count={runs.tasks.length}
+          action={
+            onStop && stoppable.length > 1 ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                disabled={toStop.length === 0}
+                className="ms-auto me-3 px-2 text-muted-foreground hover:text-destructive"
+                onClick={() => toStop.forEach((task) => onStop(task.task_id))}
+              >
+                {t("stopAll")}
+              </Button>
+            ) : null
+          }
+        >
           {runs.tasks.map((task) => (
             <AsyncTaskRow
               key={task.task_id}
@@ -191,13 +217,16 @@ export function LiveRunsGroups({
           ))}
         </RunGroup>
       )}
-      {runs.delegations.length > 0 && (
-        <RunGroup title={t("groupDelegations")} count={runs.delegations.length}>
-          {runs.delegations.map((run) => (
-            <DelegationRunRow
-              key={run.childConnectionId}
-              run={run}
-              onNavigate={onNavigate}
+      {runs.agents.length > 0 && (
+        <RunGroup title={t("groupAgents")} count={runs.agents.length}>
+          {runs.agents.map((agent) => (
+            <CollabAgentRow
+              key={agent.conversation_id}
+              agent={agent}
+              onOpen={openAgent}
+              onStop={onStopAgent}
+              stopping={stoppingAgents.has(agent.conversation_id)}
+              className={cn(RUN_ROW_BOX, openAgent && "hover:bg-muted/60")}
             />
           ))}
         </RunGroup>
@@ -209,18 +238,24 @@ export function LiveRunsGroups({
 function RunGroup({
   title,
   count,
+  action,
   children,
 }: {
   title: string
   count: number
+  /** What can be done to the whole group, at the end of its heading. */
+  action?: ReactNode
   children: ReactNode
 }) {
   return (
     <section className="py-0.5">
-      <h3 className="flex items-center gap-1.5 px-3 pt-1.5 pb-0.5 text-2xs font-medium text-muted-foreground">
-        <span className="min-w-0 truncate">{title}</span>
-        <span className="tabular-nums">{count}</span>
-      </h3>
+      <div className="flex items-center">
+        <h3 className="flex min-w-0 items-center gap-1.5 px-3 pt-1.5 pb-0.5 text-2xs font-medium text-muted-foreground">
+          <span className="min-w-0 truncate">{title}</span>
+          <span className="tabular-nums">{count}</span>
+        </h3>
+        {action}
+      </div>
       {children}
     </section>
   )
@@ -283,7 +318,7 @@ function SubAgentCardRunRow({
       title={model.title}
       background={run.background}
       startedAt={run.startedAt}
-      meta={model.grokProgressLine}
+      meta={model.progressLine}
       onOpen={onOpen}
     />
   )
@@ -373,120 +408,6 @@ function SubAgentRunLine({
   ) : (
     <div className={RUN_ROW_BOX}>{body}</div>
   )
-}
-
-/** A codeg delegation: who runs it, what it was asked, how it stands
- *  ("waiting" while it is parked on a decision). Opens the child's
- *  conversation. No stop — that is the parent agent's (`cancel_delegation`). */
-function DelegationRunRow({
-  run,
-  onNavigate,
-}: {
-  run: LiveDelegationRun<DelegationBinding>
-  onNavigate: () => void
-}) {
-  return run.binding ? (
-    <BoundDelegationRunRow binding={run.binding} onNavigate={onNavigate} />
-  ) : (
-    <UnboundDelegationRunRow />
-  )
-}
-
-function BoundDelegationRunRow({
-  binding,
-  onNavigate,
-}: {
-  binding: DelegationBinding
-  onNavigate: () => void
-}) {
-  const viewerHost = useSessionViewerHost()
-  const source = useMemo<DelegationCardSource>(
-    () => ({
-      parentToolUseId: binding.parentToolUseId,
-      taskIdHint: binding.taskId,
-    }),
-    [binding.parentToolUseId, binding.taskId]
-  )
-  const { identity, task, status, errorCode, childConversationId } =
-    useDelegationCardModel(source)
-  const body = (
-    <>
-      <DelegationIdentityAvatar identity={identity} size="overlay" />
-      <DelegationIdentityName
-        identity={identity}
-        className="shrink-0 font-medium text-foreground"
-      />
-      {task ? (
-        <span className="min-w-0 truncate text-muted-foreground" title={task}>
-          {task}
-        </span>
-      ) : null}
-      <span className="ms-auto shrink-0">
-        <StatusBadge status={status} errorCode={errorCode} />
-      </span>
-    </>
-  )
-  // The viewer lives on the transcript (`SessionViewerHost`), so it outlasts
-  // this row — which goes as soon as the list closes.
-  return viewerHost && childConversationId != null ? (
-    <button
-      type="button"
-      onClick={() => {
-        onNavigate()
-        viewerHost.open({ kind: "delegation", source })
-      }}
-      className={cn(
-        RUN_ROW_BOX,
-        "w-full cursor-pointer text-start outline-none hover:bg-muted/60 focus-visible:bg-muted/60"
-      )}
-    >
-      {body}
-    </button>
-  ) : (
-    <div className={RUN_ROW_BOX}>{body}</div>
-  )
-}
-
-/** A delegation whose call never got a card (its tool call could not be
- *  identified): nothing names it but the backend's word that it runs. */
-function UnboundDelegationRunRow() {
-  const t = useTranslations("Folder.chat.liveRuns")
-  return (
-    <div className={RUN_ROW_BOX}>
-      <Bot aria-hidden="true" className="size-3.5 shrink-0 text-primary" />
-      <span className="min-w-0 truncate font-medium text-foreground">
-        {t("delegatedFallback")}
-      </span>
-    </div>
-  )
-}
-
-/** Whether any listed delegation's child is parked on a decision — the chip's
- *  amber mark. Read from the child connections the parent attached (a
- *  delegation's child IS a connection in the store); `false` outside one. */
-function useDelegationsAwaitingUser(
-  delegations: readonly LiveDelegationRun<DelegationBinding>[]
-): boolean {
-  const store = useOptionalConnectionStore()
-  const key = delegations.map((run) => run.childConnectionId).join("\n")
-  const ids = useMemo(() => (key ? key.split("\n") : []), [key])
-  const subscribe = useCallback(
-    (cb: () => void) => {
-      if (!store) return () => {}
-      const offs = ids.map((id) => store.subscribeKey(id, cb))
-      return () => {
-        for (const off of offs) off()
-      }
-    },
-    [store, ids]
-  )
-  const getSnapshot = useCallback(
-    () =>
-      store != null &&
-      ids.some((id) => blockingPrompts(store.getConnection(id)) != null),
-    [store, ids]
-  )
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }
 
 /** "3m 5s" since `startedAt`, driven by the shared 1s clock (paused while hidden). */

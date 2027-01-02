@@ -39,6 +39,7 @@ expression: detail
       ],
       "timestamp": "[ts]",
       "duration_ms": 1000,
+      "model": "kimi-k2.7-code",
       "completed_at": "[ts]"
     },
     {
@@ -60,6 +61,7 @@ expression: detail
       ],
       "timestamp": "[ts]",
       "duration_ms": 2000,
+      "model": "kimi-k2.7-code",
       "completed_at": "[ts]"
     },
     {
@@ -79,6 +81,7 @@ expression: detail
         "cache_read_input_tokens": 2800
       },
       "duration_ms": 1000,
+      "model": "kimi-k2.7-code",
       "completed_at": "[ts]"
     }
   ],

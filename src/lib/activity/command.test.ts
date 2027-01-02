@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest"
 
 import {
   detectHeredoc,
-  exitFromMeta,
   extractAgentReportedExit,
   extractCommandExit,
   extractDisplayCommandFromToolInput,
@@ -188,7 +187,7 @@ describe("extractCommandExit", () => {
   })
 
   // 2.2.7 rewords the notice (#62141): `Exit code: N`, a signal as `Exit
-  // code: 143 (SIGTERM)`. The numeric code rides the call's `_meta`; only the
+  // code: 143 (SIGTERM)`. The numeric code is the call's `exit_code`; only the
   // signal has to come from the text.
   it("reads OpenCode 2.2.7's signal notice", () => {
     expect(extractAgentReportedExit("out\n\nExit code: 143 (SIGTERM)")).toEqual(
@@ -206,17 +205,6 @@ describe("extractCommandExit", () => {
     expect(
       extractAgentReportedExit("Exit code: 143 (SIGTERM)\nstill printing")
     ).toBeNull()
-  })
-})
-
-describe("exitFromMeta", () => {
-  it("reads the exit code a live call carries on its meta", () => {
-    expect(exitFromMeta({ "codeg.exitCode": 2 })).toEqual({
-      code: 2,
-      signal: null,
-    })
-    expect(exitFromMeta({ "codeg.exitCode": "2" })).toBeNull()
-    expect(exitFromMeta(null)).toBeNull()
   })
 })
 

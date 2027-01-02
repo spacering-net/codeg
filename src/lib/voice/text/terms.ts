@@ -1,7 +1,5 @@
-// Writes the user's terms their way. Ported from orca's
-// `dictation-term-spelling.ts` (MIT, Copyright (c) 2026 Lovecast Inc.); that a
-// term's own spelling beats another's "heard as" is from t3code's
-// `customWords.ts` (MIT, Copyright (c) 2026 T3 Tools Inc.).
+// Writes the user's terms their way; a term's own spelling beats another's
+// "heard as". Adapted code: see src-tauri/apps/codeg-speech/NOTICE.md.
 
 import {
   MAX_TERM_CHARS,

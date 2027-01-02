@@ -10,6 +10,7 @@ import {
 import { useTranslations } from "next-intl"
 import { AppWindow, ShieldCheck, ShieldOff } from "lucide-react"
 import { readWorkspaceFileBase64 } from "@/lib/api"
+import { toErrorMessage } from "@/lib/app-error"
 import {
   extractHtmlTitle,
   inlineHtmlResources,
@@ -230,7 +231,7 @@ export function InlineHtmlPreview({
       .catch((err) => {
         if (!cancelled) {
           setInlined(null)
-          setError(String(err))
+          setError(toErrorMessage(err))
         }
       })
     return () => {

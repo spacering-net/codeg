@@ -34,6 +34,10 @@ pub struct Model {
     /// Whether MCP servers may be forwarded to the agent over the ACP wire.
     /// See `CustomAgentDef::supports_mcp`.
     pub supports_mcp: bool,
+    /// The ACP client capabilities the user turned on or off for the agent, as
+    /// a JSON object of booleans; null when codeg decides them all. See
+    /// `CustomAgentDef::client_capabilities`.
+    pub client_capabilities: Option<String>,
     pub created_at: DateTimeUtc,
     pub updated_at: DateTimeUtc,
 }

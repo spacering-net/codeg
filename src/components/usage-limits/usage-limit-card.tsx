@@ -53,6 +53,13 @@ const SOURCE_AGENT: Partial<Record<UsageSource, AgentType>> = {
   pi: "pi",
 }
 
+/** The agent of a provider's own, whose mark is the provider's. */
+const PROVIDER_MARK: Partial<Record<UsageSource, AgentType>> = {
+  deep_seek: "deepseek",
+  zhipu: "zcode",
+  mini_max: "minimax_code",
+}
+
 const SOURCE_NAME: Record<UsageSource, string> = {
   claude: "Claude",
   codex: "Codex",
@@ -145,9 +152,9 @@ export function useReportTitle(): (report: UsageReport) => string {
   )
 }
 
-/** A report's icon: its agent's; an extension's source's own (a puzzle
- *  piece when it has none or the store does not list it); else a wallet,
- *  for a provider. */
+/** A report's icon: its agent's; a provider's mark, or a wallet for one
+ *  without; an extension's source's own (a puzzle piece when it has none or
+ *  the store does not list it). */
 export function UsageReportIcon({
   report,
   className,
@@ -159,6 +166,15 @@ export function UsageReportIcon({
   const agent = reportIconAgent(report)
   if (agent) {
     return <AgentIcon agentType={agent} className={cn("shrink-0", className)} />
+  }
+  const mark = PROVIDER_MARK[report.source]
+  if (mark) {
+    return (
+      // The mark says the agent's name when pointed at or read out.
+      <span aria-hidden="true" className="pointer-events-none contents">
+        <AgentIcon agentType={mark} className={cn("shrink-0", className)} />
+      </span>
+    )
   }
   const muted = cn("shrink-0 text-muted-foreground", className)
   if (report.source === "extension") {
@@ -532,7 +548,9 @@ export function UsageLimitCard({
         <span className="flex size-9 shrink-0 items-center justify-center">
           <UsageReportIcon
             report={report}
-            className={iconAgent ? "size-7" : "size-6"}
+            className={
+              iconAgent || PROVIDER_MARK[report.source] ? "size-7" : "size-6"
+            }
           />
         </span>
         <div className="min-w-0 flex-1">

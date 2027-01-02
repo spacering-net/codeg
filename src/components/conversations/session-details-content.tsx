@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react"
 import { Check, Copy, Loader2 } from "lucide-react"
 import { useLocale, useTranslations } from "next-intl"
 import type {
+  AgentSessionStats,
   AgentType,
   ConversationStatus,
   DbConversationSummary,
@@ -12,6 +13,11 @@ import type {
 import { STATUS_ORDER } from "@/lib/types"
 import { getAgentLabel } from "@/lib/custom-agents"
 import { cn, copyTextToClipboard } from "@/lib/utils"
+import {
+  conversationOutcome,
+  conversationStatusLabel,
+  type OutcomeFields,
+} from "@/lib/conversation-outcome"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import { formatTokenCount } from "@/lib/token-format"
 import {
@@ -36,8 +42,9 @@ interface SessionDetailsContentProps {
    * Pre-loaded session stats. When a value (or `null`) is passed the content
    * trusts it and renders without a fetch — the detail panel reads it
    * straight from the live runtime session. When `undefined` (the
-   * sidebar card, which only holds the summary) it fetches the conversation
-   * detail while `active` to fill in token usage.
+   * sidebar card, which only holds the summary, or a conversation that had
+   * several agents) it fetches the conversation detail while `active` to fill
+   * in token usage, each agent's included.
    */
   stats?: SessionStats | null
   /**
@@ -69,19 +76,19 @@ function isKnownStatus(value: string): value is ConversationStatus {
  *
  * The two surfaces ask for different chips because they sit beside different
  * things. This dialog spells the model out in its own labelled field and its
- * status is worth naming next to the title, so it passes `status` and no
+ * status is worth naming next to the title, so it passes `statusOf` and no
  * `model`. The bubble hangs off a row that already badges a running or
  * cancelled session, and has no field to spare for the model, so it does the
  * reverse.
  */
 export function SessionIdentityChips({
   agentType,
-  status,
+  statusOf,
   model,
 }: {
   agentType: AgentType
-  /** Omit to drop the status chip. */
-  status?: string | null
+  /** The conversation whose status to name. Omit to drop the status chip. */
+  statusOf?: OutcomeFields
   /** Omit (or pass empty) to drop the model chip. The RAW id as recorded — the
    *  chip renders whatever the agent calls it when that is known. */
   model?: string | null
@@ -115,17 +122,18 @@ export function SessionIdentityChips({
           </span>
         </span>
       )}
-      {status != null && (
+      {statusOf && (
         // `ms-2` puts back what the row gap gave up. That gap is tight so the
         // model's separator can hug the two names it divides; this chip is a
         // second label rather than a division, and reads as crowded against the
         // agent without the 0.75rem it had.
         <span className="ms-2 inline-flex items-center gap-1.5">
           <ConversationStatusDot
-            status={isKnownStatus(status) ? status : null}
+            status={isKnownStatus(statusOf.status) ? statusOf.status : null}
+            stopped={conversationOutcome(statusOf) === "stopped"}
             size="sm"
           />
-          {isKnownStatus(status) ? tStatus(status) : status}
+          {conversationStatusLabel(statusOf, tStatus)}
         </span>
       )}
     </div>
@@ -474,7 +482,7 @@ export function SessionDetailsCard({
   const displayModel = modelLabel(model ?? summary.model ?? null)
   const title = formatConversationTitle(summary.title) || t("untitled")
   const knownStatus = isKnownStatus(summary.status) ? summary.status : null
-  const statusLabel = knownStatus ? tStatus(knownStatus) : summary.status
+  const statusLabel = conversationStatusLabel(summary, tStatus)
   const agentLabel = getAgentLabel(summary.agent_type)
   const ranAs = summary.assistant_id != null || summary.bot_uid != null
 
@@ -500,6 +508,7 @@ export function SessionDetailsCard({
           )}
           <ConversationStatusDot
             status={knownStatus}
+            stopped={conversationOutcome(summary) === "stopped"}
             className={cn(
               "absolute -end-0.5 -bottom-0.5 size-2.5 ring-2 ring-background"
             )}
@@ -668,6 +677,70 @@ export function DraftSessionDetailsCard({
   )
 }
 
+function totalTokensOf(stats: SessionStats | null | undefined): number | null {
+  const usage = stats?.total_usage
+  return (
+    stats?.total_tokens ??
+    (usage
+      ? usage.input_tokens +
+        usage.output_tokens +
+        usage.cache_creation_input_tokens +
+        usage.cache_read_input_tokens
+      : null)
+  )
+}
+
+/** What each agent of a conversation used in it, a row each. */
+function AgentUsageTable({ agents }: { agents: AgentSessionStats[] }) {
+  const t = useTranslations("Folder.sessionDetails")
+  const count = (tokens: number | null | undefined) =>
+    tokens == null ? t("none") : formatTokenCount(tokens)
+  const heading = "ps-4 pb-1 text-end font-normal"
+  const number = "ps-4 py-0.5 text-end font-mono tabular-nums"
+  return (
+    <table className="w-full">
+      <thead>
+        <tr className="text-xs text-muted-foreground">
+          <th scope="col" className="pb-1 text-start font-normal">
+            {t("agent")}
+          </th>
+          <th scope="col" className={heading}>
+            {t("totalTokens")}
+          </th>
+          <th scope="col" className={heading}>
+            {t("inputTokens")}
+          </th>
+          <th scope="col" className={heading}>
+            {t("outputTokens")}
+          </th>
+        </tr>
+      </thead>
+      <tbody>
+        {agents.map(({ agent_type: agent, stats }) => (
+          <tr key={agent}>
+            {/* No wider than what the numbers leave: a long name is cut. */}
+            <th scope="row" className="w-full max-w-0 text-start font-normal">
+              <span className="flex items-center gap-1.5">
+                <span aria-hidden="true" className="inline-flex shrink-0">
+                  <AgentIcon agentType={agent} className="h-3.5 w-3.5" />
+                </span>
+                <span className="truncate">{getAgentLabel(agent)}</span>
+              </span>
+            </th>
+            <td className={number}>{count(totalTokensOf(stats))}</td>
+            <td className={number}>
+              {count(stats?.total_usage?.input_tokens)}
+            </td>
+            <td className={number}>
+              {count(stats?.total_usage?.output_tokens)}
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
+}
+
 /**
  * The presentational body of the Session Details dialog — the conversation's
  * identity, identifiers, token usage, and timestamps. Kept apart from the
@@ -697,6 +770,7 @@ export function SessionDetailsContent({
         ok: true
         summary: DbConversationSummary
         stats: SessionStats | null
+        agentStats: AgentSessionStats[] | null
         model: string | null
       }
     | { id: number; ok: false }
@@ -708,10 +782,12 @@ export function SessionDetailsContent({
     // runtime session): render straight from props, nothing to fetch.
     if (!active || statsProp !== undefined) return
     // Sidebar: only the summary is on hand. Fetch the conversation detail to
-    // fill in token usage.
+    // fill in token usage, which covers the whole conversation whatever the
+    // window. Two turns, for the model below: the last one alone is the user's
+    // own message while its reply is on the way.
     const id = summaryProp.id
     let cancelled = false
-    getFolderConversation(id)
+    getFolderConversation(id, { tailTurns: 2 })
       .then((detail) => {
         if (!cancelled)
           setFetchResult({
@@ -719,9 +795,18 @@ export function SessionDetailsContent({
             ok: true,
             summary: detail.summary,
             stats: detail.session_stats ?? null,
+            agentStats: detail.agent_stats ?? null,
             // The summary column is usually empty for live sessions; fall back
-            // to the model recorded on the parsed turns.
-            model: detail.summary.model ?? pickModelFromTurns(detail.turns),
+            // to the model recorded on the parsed turns, those of its agent.
+            model:
+              detail.summary.model ??
+              pickModelFromTurns(
+                detail.turns.filter(
+                  (_turn, at) =>
+                    !detail.turn_agents ||
+                    detail.turn_agents[at] === detail.summary.agent_type
+                )
+              ),
           })
       })
       .catch(() => {
@@ -737,6 +822,8 @@ export function SessionDetailsContent({
   const summary = result?.ok ? result.summary : summaryProp
   const stats =
     statsProp !== undefined ? statsProp : result?.ok ? result.stats : null
+  const agentStats =
+    statsProp === undefined && result?.ok ? result.agentStats : null
   const statsError = statsProp === undefined && result?.ok === false
   const loadingStats = active && statsProp === undefined && result == null
   // Model mirrors the stats contract: trust a caller-supplied value, otherwise
@@ -765,14 +852,7 @@ export function SessionDetailsContent({
   }
 
   const usage = stats?.total_usage ?? null
-  const totalTokens =
-    stats?.total_tokens ??
-    (usage
-      ? usage.input_tokens +
-        usage.output_tokens +
-        usage.cache_creation_input_tokens +
-        usage.cache_read_input_tokens
-      : null)
+  const totalTokens = totalTokensOf(stats)
   const ctxUsed = stats?.context_window_used_tokens ?? null
   const ctxMax = stats?.context_window_max_tokens ?? null
   // Compute the percentage the same way the bottom status bar does (trust the
@@ -815,7 +895,7 @@ export function SessionDetailsContent({
         </p>
         <SessionIdentityChips
           agentType={summary.agent_type}
-          status={summary.status}
+          statusOf={summary}
         />
       </div>
 
@@ -918,6 +998,9 @@ export function SessionDetailsContent({
           </dl>
         ) : (
           <div className="text-muted-foreground">{t("noStats")}</div>
+        )}
+        {hasTokenInfo && agentStats && agentStats.length > 0 && (
+          <AgentUsageTable agents={agentStats} />
         )}
       </section>
 

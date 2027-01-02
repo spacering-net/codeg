@@ -43,23 +43,21 @@ pub fn prepare_credential_env(
 
     let helper_path_str = helper_script.to_string_lossy().to_string();
 
-    // GIT_CONFIG_COUNT adds config entries that are tried BEFORE file-based config.
-    // For multi-valued keys like credential.helper, this means our helper runs first;
-    // if it exits 0 with no output, git falls through to the user's existing helpers.
-    let mut env = HashMap::new();
-    env.insert("GIT_CONFIG_COUNT".to_string(), "1".to_string());
-    env.insert(
-        "GIT_CONFIG_KEY_0".to_string(),
-        "credential.helper".to_string(),
-    );
+    Some(HashMap::from([credential_helper_var(&helper_path_str)]))
+}
+
+/// The variable that has git ask `helper`, and the user's own helpers besides:
+/// what `git -c credential.helper=…` hands the git it runs.
+///
+/// Not `GIT_CONFIG_COUNT` with `GIT_CONFIG_KEY_0` and `GIT_CONFIG_VALUE_0`: some
+/// agents keep every variable with KEY in its name from the commands they run,
+/// and a count whose key is missing has git refuse every command.
+fn credential_helper_var(helper: &str) -> (String, String) {
     // The '!' prefix tells git to run the rest as `sh -c <value>`. Single-quote
     // the path so spaces, `$`, backticks, etc. don't get re-interpreted by sh.
-    env.insert(
-        "GIT_CONFIG_VALUE_0".to_string(),
-        format!("!{}", git_credential::sh_single_quote(&helper_path_str)),
-    );
-
-    Some(env)
+    let setting = format!("credential.helper=!{}", git_credential::sh_single_quote(helper));
+    // Git takes the variable apart as sh would.
+    ("GIT_CONFIG_PARAMETERS".to_owned(), git_credential::sh_single_quote(&setting))
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -163,4 +161,27 @@ pub fn terminal_list(
 ) -> Result<Vec<TerminalInfo>, TerminalError> {
     let emitter = EventEmitter::from_app(&app_handle);
     Ok(manager.list_with_exit_check(Some(&emitter)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::credential_helper_var;
+
+    #[test]
+    fn git_finds_the_helper_in_the_variable() {
+        let helper = "/Codeg's data/git-credential-codeg.sh";
+        let (name, value) = credential_helper_var(helper);
+        // What some agents keep from the commands they run.
+        for word in ["KEY", "TOKEN", "SECRET", "PASSWORD"] {
+            assert!(!name.contains(word), "{name}");
+        }
+        let said = crate::process::std_command("git")
+            .args(["config", "--get-all", "credential.helper"])
+            .env(&name, &value)
+            .output()
+            .expect("git runs");
+        let said = String::from_utf8_lossy(&said.stdout).into_owned();
+        let given = format!("!{}", crate::git_credential::sh_single_quote(helper));
+        assert!(said.lines().any(|line| line == given), "{said}");
+    }
 }

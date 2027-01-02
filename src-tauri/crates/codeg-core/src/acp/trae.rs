@@ -8,8 +8,8 @@
 //! (`history_mutation` / `world_state` records under
 //! `<TRAE_HOME>/cli/sessions/YYYY/MM/DD/rollout-*.jsonl`, plus SQLite state
 //! beside them) that no public contract describes, so message history comes
-//! from codeg's own ACP transcript (`parsers::acp_native`), like ZCode and
-//! custom agents. The flat `token_usage_record` rows in those rollouts are
+//! from codeg's own ACP transcript (`parsers::acp_native`), like a custom
+//! agent's. The flat `token_usage_record` rows in those rollouts are
 //! read separately by `parsers::trae_usage` to enrich that history with exact
 //! usage.
 //!
@@ -82,7 +82,8 @@ fn distribution_runs_trae(distribution: &AgentDistribution) -> bool {
         AgentDistribution::Npx { cmd, .. }
         | AgentDistribution::Binary { cmd, .. }
         | AgentDistribution::Uvx { cmd, .. }
-        | AgentDistribution::System { cmd, .. } => cmd,
+        | AgentDistribution::System { cmd, .. }
+        | AgentDistribution::Native { cmd } => cmd,
     };
     let trimmed = command.trim();
     let basename = Path::new(trimmed)

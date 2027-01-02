@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { shouldDisconnectOnUnmount } from "@/hooks/use-connection-lifecycle"
-import type { AsyncTaskRecord } from "@/lib/types"
+import type { AgentAtWork, AsyncTaskRecord } from "@/lib/types"
 
 // Unmount cleanup (tab closed) must not kill an owner whose agent still has
 // work in flight: disconnecting kills the agent CLI, and any launched
@@ -16,7 +16,8 @@ const IDLE_OWNER = {
   backgroundOutstanding: 0,
   asyncTasks: [] as AsyncTaskRecord[],
   remoteControl: null,
-  delegatedChildren: [] as string[],
+  agentsAtWork: [] as AgentAtWork[],
+  agentsMail: false,
 }
 
 function asyncTask(state: string): AsyncTaskRecord {
@@ -78,15 +79,21 @@ describe("shouldDisconnectOnUnmount", () => {
     ).toBe(false)
   })
 
-  // A codeg delegation outlives the turn that started it, and ending the
-  // parent cancels every sub-agent it still has running.
-  it("keeps an owner alive while a delegated sub-agent is running", () => {
+  // The agents it started outlive the turn that did, and a disconnect stops
+  // those that work.
+  it("keeps an owner alive while an agent it started has work left", () => {
     expect(
       shouldDisconnectOnUnmount({
         ...IDLE_OWNER,
-        delegatedChildren: ["child-conn"],
+        agentsAtWork: [{ conversation_id: 7, title: "tests" }],
       })
     ).toBe(false)
+  })
+
+  it("keeps an owner alive while a report is on its way to it", () => {
+    expect(shouldDisconnectOnUnmount({ ...IDLE_OWNER, agentsMail: true })).toBe(
+      false
+    )
   })
 
   it("disconnects an idle owner once outstanding has settled to zero", () => {
@@ -102,7 +109,7 @@ describe("shouldDisconnectOnUnmount", () => {
         backgroundOutstanding: 5,
         asyncTasks: [asyncTask("running")],
         remoteControl: { session_url: null },
-        delegatedChildren: ["child-conn"],
+        agentsAtWork: [{ conversation_id: 7, title: "tests" }],
       })
     ).toBe(true)
   })

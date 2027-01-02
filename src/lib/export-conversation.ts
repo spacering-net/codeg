@@ -1,10 +1,13 @@
 import type {
+  AgentSessionStats,
+  AgentType,
   ContentBlock,
   DbConversationSummary,
   MessageTurn,
   SessionStats,
   TurnUsage,
 } from "@/lib/types"
+import { conversationStatusLabel } from "@/lib/conversation-outcome"
 import { getAgentLabel } from "@/lib/custom-agents"
 import { downloadImage } from "@/lib/image-download"
 import { saveTextFile, type SaveFileResult } from "@/lib/save-file"
@@ -39,6 +42,11 @@ export interface ExportConversationData {
   summary: DbConversationSummary
   turns: MessageTurn[]
   sessionStats?: SessionStats | null
+  /** The agent of each of `turns`. Absent when they are all the one of
+   *  `summary` and no other took part. */
+  turnAgents?: AgentType[]
+  /** `sessionStats` by agent, when several took part. */
+  agentStats?: AgentSessionStats[]
   labels: ExportLabels
 }
 
@@ -75,7 +83,11 @@ function formatDuration(ms: number): string {
   return `${hours}h ${remainMinutes}m`
 }
 
-function formatTokens(usage: TurnUsage, labels: ExportLabels): string {
+function formatTokens(
+  usage: TurnUsage,
+  labels: ExportLabels,
+  separator = " | "
+): string {
   const parts: string[] = []
   parts.push(`${labels.inputTokens}: ${usage.input_tokens.toLocaleString()}`)
   parts.push(`${labels.outputTokens}: ${usage.output_tokens.toLocaleString()}`)
@@ -87,7 +99,7 @@ function formatTokens(usage: TurnUsage, labels: ExportLabels): string {
     parts.push(
       `${labels.cacheWrite}: ${usage.cache_creation_input_tokens.toLocaleString()}`
     )
-  return parts.join(" | ")
+  return parts.join(separator)
 }
 
 function escapeHtml(text: string): string {
@@ -112,8 +124,14 @@ function sanitizeMimeType(mime: string): string {
   return ALLOWED_IMAGE_MIMES.has(lower) ? lower : "image/png"
 }
 
-function localizeStatus(status: string, labels: ExportLabels): string {
-  return labels.statusLabels[status] ?? status
+function localizeStatus(
+  summary: DbConversationSummary,
+  labels: ExportLabels
+): string {
+  return conversationStatusLabel(
+    summary,
+    (key) => labels.statusLabels[key] ?? key
+  )
 }
 
 function localizeRole(role: string, labels: ExportLabels): string {
@@ -127,6 +145,18 @@ function localizeRole(role: string, labels: ExportLabels): string {
     default:
       return role
   }
+}
+
+/** Who a turn is from. `agent` is given when there were several: a reply is
+ *  then its agent's by name. */
+function speakerOf(
+  role: string,
+  agent: AgentType | undefined,
+  labels: ExportLabels
+): string {
+  return role === "assistant" && agent
+    ? getAgentLabel(agent)
+    : localizeRole(role, labels)
 }
 
 // ---------------------------------------------------------------------------
@@ -281,75 +311,57 @@ function blocksToHtml(blocks: ContentBlock[], labels: ExportLabels): string {
 // Metadata formatters
 // ---------------------------------------------------------------------------
 
-function metadataMarkdown(
-  summary: DbConversationSummary,
-  labels: ExportLabels,
-  stats?: SessionStats | null
-): string {
-  const lines: string[] = []
-  lines.push(`# ${summary.title ?? labels.untitledConversation}`)
-  lines.push("")
-  lines.push(`| | |`)
-  lines.push(`|---|---|`)
-  lines.push(
-    `| **${labels.agent}** | ${getAgentLabel(summary.agent_type) ?? summary.agent_type} |`
-  )
-  if (summary.model) lines.push(`| **${labels.model}** | ${summary.model} |`)
-  lines.push(
-    `| **${labels.status}** | ${localizeStatus(summary.status, labels)} |`
-  )
-  lines.push(
-    `| **${labels.started}** | ${formatTimestamp(summary.created_at)} |`
-  )
+/** What an export says of the conversation at its top, a label and its value
+ *  each. */
+function metadataRows(data: ExportConversationData): [string, string][] {
+  const { summary, turnAgents, sessionStats: stats, labels } = data
+  const usedBy = data.agentStats ?? []
+  const several = (turnAgents?.length ?? 0) > 0
+  // Those that took part: the one it is on now may not have yet.
+  const agents = several
+    ? new Set([...(turnAgents ?? []), ...usedBy.map((of) => of.agent_type)])
+    : [summary.agent_type]
+  const rows: [string, string][] = [
+    [labels.agent, Array.from(agents, getAgentLabel).join(", ")],
+  ]
+  // Of several agents it would be one's; each reply names its own.
+  if (summary.model && !several) rows.push([labels.model, summary.model])
+  rows.push([labels.status, localizeStatus(summary, labels)])
+  rows.push([labels.started, formatTimestamp(summary.created_at)])
   if (summary.updated_at)
-    lines.push(
-      `| **${labels.updated}** | ${formatTimestamp(summary.updated_at)} |`
-    )
-  if (stats?.total_usage)
-    lines.push(
-      `| **${labels.tokens}** | ${formatTokens(stats.total_usage, labels)} |`
-    )
+    rows.push([labels.updated, formatTimestamp(summary.updated_at)])
+  // A "|" would end the cell of a Markdown table.
+  const tokens = (usage: TurnUsage) =>
+    formatTokens(usage, labels, several ? " · " : undefined)
+  if (stats?.total_usage) rows.push([labels.tokens, tokens(stats.total_usage)])
+  for (const { agent_type: agent, stats: used } of usedBy) {
+    if (used?.total_usage)
+      rows.push([getAgentLabel(agent), tokens(used.total_usage)])
+  }
   if (stats?.total_duration_ms)
-    lines.push(
-      `| **${labels.duration}** | ${formatDuration(stats.total_duration_ms)} |`
-    )
-  return lines.join("\n")
+    rows.push([labels.duration, formatDuration(stats.total_duration_ms)])
+  return rows
 }
 
-function metadataHtml(
-  summary: DbConversationSummary,
-  labels: ExportLabels,
-  stats?: SessionStats | null
-): string {
-  const rows: string[] = []
-  rows.push(
-    `<tr><td>${escapeHtml(labels.agent)}</td><td>${escapeHtml(getAgentLabel(summary.agent_type) ?? summary.agent_type)}</td></tr>`
-  )
-  if (summary.model)
-    rows.push(
-      `<tr><td>${escapeHtml(labels.model)}</td><td>${escapeHtml(summary.model)}</td></tr>`
-    )
-  rows.push(
-    `<tr><td>${escapeHtml(labels.status)}</td><td>${escapeHtml(localizeStatus(summary.status, labels))}</td></tr>`
-  )
-  rows.push(
-    `<tr><td>${escapeHtml(labels.started)}</td><td>${escapeHtml(formatTimestamp(summary.created_at))}</td></tr>`
-  )
-  if (summary.updated_at)
-    rows.push(
-      `<tr><td>${escapeHtml(labels.updated)}</td><td>${escapeHtml(formatTimestamp(summary.updated_at))}</td></tr>`
-    )
-  if (stats?.total_usage)
-    rows.push(
-      `<tr><td>${escapeHtml(labels.tokens)}</td><td>${escapeHtml(formatTokens(stats.total_usage, labels))}</td></tr>`
-    )
-  if (stats?.total_duration_ms)
-    rows.push(
-      `<tr><td>${escapeHtml(labels.duration)}</td><td>${escapeHtml(formatDuration(stats.total_duration_ms))}</td></tr>`
-    )
+function metadataMarkdown(data: ExportConversationData): string {
+  return [
+    `# ${data.summary.title ?? data.labels.untitledConversation}`,
+    "",
+    `| | |`,
+    `|---|---|`,
+    ...metadataRows(data).map(
+      ([label, value]) => `| **${label}** | ${value} |`
+    ),
+  ].join("\n")
+}
 
+function metadataHtml(data: ExportConversationData): string {
+  const rows = metadataRows(data).map(
+    ([label, value]) =>
+      `<tr><td>${escapeHtml(label)}</td><td>${escapeHtml(value)}</td></tr>`
+  )
   return `<header>
-<h1>${escapeHtml(summary.title ?? labels.untitledConversation)}</h1>
+<h1>${escapeHtml(data.summary.title ?? data.labels.untitledConversation)}</h1>
 <table class="meta">${rows.join("")}</table>
 </header>`
 }
@@ -390,18 +402,18 @@ pre{margin:0;white-space:pre-wrap;word-break:break-word;font-size:0.8125rem}
 `
 
 function buildHtmlDocument(data: ExportConversationData): string {
-  const { summary, turns, sessionStats, labels } = data
-  const header = metadataHtml(summary, labels, sessionStats)
+  const { summary, turns, turnAgents, labels } = data
+  const header = metadataHtml(data)
   const messages = turns
-    .map((turn) => {
+    .map((turn, index) => {
       const turnMeta: string[] = []
-      turnMeta.push(formatTimestamp(turn.timestamp))
+      if (turn.timestamp) turnMeta.push(formatTimestamp(turn.timestamp))
       if (turn.model) turnMeta.push(turn.model)
       if (turn.usage) turnMeta.push(formatTokens(turn.usage, labels))
       if (turn.duration_ms) turnMeta.push(formatDuration(turn.duration_ms))
 
       return `<div class="message ${turn.role}">
-<div class="role">${escapeHtml(localizeRole(turn.role, labels))}</div>
+<div class="role">${escapeHtml(speakerOf(turn.role, turnAgents?.[index], labels))}</div>
 <div class="turn-meta">${escapeHtml(turnMeta.join(" · "))}</div>
 ${blocksToHtml(turn.blocks, labels)}
 </div>`
@@ -433,16 +445,16 @@ ${header}
 export async function exportAsMarkdown(
   data: ExportConversationData
 ): Promise<ExportResult> {
-  const { summary, turns, sessionStats, labels } = data
+  const { summary, turns, turnAgents, labels } = data
   const parts: string[] = []
 
-  parts.push(metadataMarkdown(summary, labels, sessionStats))
+  parts.push(metadataMarkdown(data))
   parts.push("\n\n---\n")
 
-  for (const turn of turns) {
-    parts.push(`## ${localizeRole(turn.role, labels)}`)
+  for (const [index, turn] of turns.entries()) {
+    parts.push(`## ${speakerOf(turn.role, turnAgents?.[index], labels)}`)
     const meta: string[] = []
-    meta.push(formatTimestamp(turn.timestamp))
+    if (turn.timestamp) meta.push(formatTimestamp(turn.timestamp))
     if (turn.model) meta.push(`${labels.model}: ${turn.model}`)
     if (turn.usage) meta.push(formatTokens(turn.usage, labels))
     if (turn.duration_ms) meta.push(formatDuration(turn.duration_ms))

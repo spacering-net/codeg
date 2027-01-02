@@ -1,0 +1,3578 @@
+{
+ "session": [
+  {
+   "id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "project_id": "proj_ndlive-ws-fork",
+   "slug": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "directory": "/NDLIVE/ws/fork",
+   "path": "/NDLIVE/ws/fork",
+   "title": "e2e",
+   "version": "0.18.4",
+   "permission": "{\"mode\":\"yolo\"}",
+   "time_created": 1798431440382,
+   "time_updated": 1798431446044,
+   "task_type": "interactive",
+   "title_source": "generated",
+   "title_message_id": "msg_my6rn8ow_7b779364-60e3-4b38-8daa-12e3486a698f",
+   "time_title_updated": 1798431440867,
+   "trace_id": "577016af-37bf-4d01-a1bc-14fed50a0ddc",
+   "last_outcome": "completed",
+   "owner_project_path": "/NDLIVE/ws/fork"
+  },
+  {
+   "id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699",
+   "project_id": "proj_ndlive-ws-fork",
+   "parent_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "slug": "sess_676228d8-5410-4621-964b-8f206284c68d-fork-my6rncwm",
+   "directory": "/NDLIVE/ws/fork",
+   "path": "/NDLIVE/ws/fork",
+   "title": "e2e(2)",
+   "version": "0.18.4",
+   "permission": "{\"mode\":\"yolo\"}",
+   "time_created": 1798431446038,
+   "time_updated": 1798431446457,
+   "task_type": "fork",
+   "title_source": "generated",
+   "time_title_updated": 1798431446038,
+   "trace_id": "577016af-37bf-4d01-a1bc-14fed50a0ddc",
+   "last_outcome": "completed",
+   "owner_project_path": "/NDLIVE/ws/fork"
+  }
+ ],
+ "message": [
+  {
+   "id": "msg_my6rn8ow_7b779364-60e3-4b38-8daa-12e3486a698f",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "time_created": 1798431440580,
+   "time_updated": 1798431440580,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1798431440580
+    },
+    "agent": "zcode-agent",
+    "modelSelection": {
+     "providerId": "custom:codeg",
+     "modelId": "fake-1",
+     "options": {
+      "reasoningLevel": "enabled"
+     }
+    },
+    "contextSnapshot": {
+     "envInfo": {
+      "cwd": "/NDLIVE/ws/fork",
+      "platform": "darwin",
+      "shell": "zsh",
+      "osVersion": "darwin 27.2.0 arm64",
+      "nodeVersion": "v24.18.0",
+      "isGitRepository": true,
+      "gitBranch": "master",
+      "gitMainBranch": "main",
+      "gitStatus": "clean",
+      "gitStatusLines": [],
+      "recentCommits": [
+       "2686e58 init"
+      ]
+     }
+    },
+    "semantics": {
+     "origin": "real_user",
+     "kind": "user_prompt",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "anchor": {
+     "turnId": "turn_688b8f4e-a87a-4a29-8e91-1afd03f0a658",
+     "origin": "realUser",
+     "sourceCommandId": "cmd-2"
+    },
+    "tools": {
+     "Agent": true,
+     "AskUserQuestion": true,
+     "Bash": true,
+     "CronCreate": true,
+     "CronDelete": true,
+     "CronList": true,
+     "CronUpdate": true,
+     "Edit": true,
+     "EnterPlanMode": true,
+     "ExitPlanMode": true,
+     "Read": true,
+     "SendMessage": true,
+     "Skill": true,
+     "TaskStop": true,
+     "TodoRead": true,
+     "TodoWrite": true,
+     "ToolSearch": true,
+     "WebFetch": true,
+     "WebSearch": true,
+     "Write": true,
+     "SearchPlugins": true,
+     "SuggestPluginInstall": true,
+     "DeferredToolCall": true,
+     "CronPauseSelf": true,
+     "ReadTopicResource": true
+    },
+    "metadata": {
+     "inputIntent": {
+      "sourceCommandId": "cmd-2",
+      "queueItemId": "queue_cmd-2",
+      "clientId": "codeg",
+      "inputSyntax": "resolved",
+      "kind": "sendText",
+      "text": "RUN printf one > f.txt",
+      "modelSelection": {
+       "providerId": "custom:codeg",
+       "modelId": "fake-1",
+       "options": {
+        "reasoningLevel": "enabled"
+       }
+      },
+      "mode": "yolo",
+      "planEnabled": false,
+      "admissionSeq": 1,
+      "admittedAt": 1798431440380,
+      "requestedDelivery": "startNow",
+      "admittedDelivery": "startNow"
+     },
+     "conversationInputIntent": {
+      "sourceCommandId": "cmd-2",
+      "queueItemId": "queue_cmd-2",
+      "clientId": "codeg",
+      "kind": "sendText",
+      "text": "RUN printf one > f.txt",
+      "attachments": [],
+      "modelSelection": {
+       "providerId": "custom:codeg",
+       "modelId": "fake-1",
+       "options": {
+        "reasoningLevel": "enabled"
+       }
+      },
+      "mode": "yolo",
+      "planEnabled": false,
+      "delivery": {
+       "requested": "startNow",
+       "admitted": "startNow"
+      },
+      "order": {
+       "admissionSeq": 1
+      },
+      "steer": {
+       "state": "notRequested"
+      },
+      "dispatch": {
+       "state": "drained"
+      },
+      "admittedAt": 1798431440380
+     },
+     "inputClientId": "codeg"
+    },
+    "model": {
+     "providerID": "custom:codeg",
+     "modelID": "fake-1",
+     "variant": "enabled"
+    }
+   },
+   "sequence": 0
+  },
+  {
+   "id": "msg_my6rn8p5_774f22fa-b726-4aa7-993e-eee1f044b60e",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "time_created": 1798431440585,
+   "time_updated": 1798431440585,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1798431440585
+    },
+    "agent": "zcode-agent",
+    "metadata": {
+     "runtimeMessage": {
+      "source": "environment",
+      "environment": {
+       "full": true,
+       "snapshot": {
+        "cwd": "/NDLIVE/ws/fork",
+        "platform": "darwin",
+        "shell": "zsh",
+        "osVersion": "darwin 27.2.0 arm64",
+        "isGitRepository": true,
+        "additionalWorkingDirectories": []
+       }
+      }
+     },
+     "source": "environment",
+     "visibility": "model-only"
+    },
+    "modelSelection": {
+     "providerId": "custom:codeg",
+     "modelId": "fake-1"
+    },
+    "anchor": {
+     "turnId": "turn_688b8f4e-a87a-4a29-8e91-1afd03f0a658",
+     "origin": "synthetic"
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "system_reminder",
+     "source": "environment",
+     "uiVisibility": "hidden",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "hidden"
+    },
+    "synthetic": true,
+    "visibility": "model-only",
+    "model": {
+     "providerID": "custom:codeg",
+     "modelID": "fake-1"
+    }
+   },
+   "sequence": 1
+  },
+  {
+   "id": "msg_my6rn8p7_fbc40e40-2ce0-419b-bb14-7d0a084af4f5",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "time_created": 1798431440587,
+   "time_updated": 1798431440587,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1798431440587
+    },
+    "agent": "zcode-agent",
+    "metadata": {
+     "runtimeMessage": {
+      "source": "model"
+     },
+     "source": "model",
+     "visibility": "model-only"
+    },
+    "modelSelection": {
+     "providerId": "custom:codeg",
+     "modelId": "fake-1"
+    },
+    "anchor": {
+     "turnId": "turn_688b8f4e-a87a-4a29-8e91-1afd03f0a658",
+     "origin": "synthetic"
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "system_reminder",
+     "source": "model",
+     "uiVisibility": "hidden",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "hidden"
+    },
+    "synthetic": true,
+    "visibility": "model-only",
+    "model": {
+     "providerID": "custom:codeg",
+     "modelID": "fake-1"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "msg_my6rn8p9_b2c7b901-475c-416a-927d-b8853ef0c8f2",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "time_created": 1798431440589,
+   "time_updated": 1798431440589,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1798431440589
+    },
+    "agent": "zcode-agent",
+    "metadata": {
+     "runtimeMessage": {
+      "source": "language"
+     },
+     "source": "language",
+     "visibility": "model-only"
+    },
+    "modelSelection": {
+     "providerId": "custom:codeg",
+     "modelId": "fake-1"
+    },
+    "anchor": {
+     "turnId": "turn_688b8f4e-a87a-4a29-8e91-1afd03f0a658",
+     "origin": "synthetic"
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "system_reminder",
+     "source": "language",
+     "uiVisibility": "hidden",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "hidden"
+    },
+    "synthetic": true,
+    "visibility": "model-only",
+    "model": {
+     "providerID": "custom:codeg",
+     "modelID": "fake-1"
+    }
+   },
+   "sequence": 3
+  },
+  {
+   "id": "msg_my6rn8pa_643bdb3c-ab47-42bc-988d-6e0a24678a25",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "time_created": 1798431440590,
+   "time_updated": 1798431440590,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1798431440590
+    },
+    "agent": "zcode-agent",
+    "metadata": {
+     "source": "agent_listing_delta",
+     "visibility": "model-only"
+    },
+    "modelSelection": {
+     "providerId": "custom:codeg",
+     "modelId": "fake-1",
+     "options": {
+      "reasoningLevel": "enabled"
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "system_reminder",
+     "source": "agent_listing_delta",
+     "uiVisibility": "hidden",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "hidden"
+    },
+    "anchor": {
+     "turnId": "turn_688b8f4e-a87a-4a29-8e91-1afd03f0a658",
+     "origin": "synthetic"
+    },
+    "source": "agent_listing_delta",
+    "synthetic": true,
+    "visibility": "model-only",
+    "model": {
+     "providerID": "custom:codeg",
+     "modelID": "fake-1",
+     "variant": "enabled"
+    }
+   },
+   "sequence": 4
+  },
+  {
+   "id": "msg_my6rn8pc_3415c671-b519-4d93-b618-013047020178",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "time_created": 1798431440592,
+   "time_updated": 1798431440592,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1798431440592
+    },
+    "agent": "zcode-agent",
+    "metadata": {
+     "runtimeMessage": {
+      "source": "skills_listing",
+      "skillsListingDelta": {
+       "names": [
+        "browser-use:control-browser",
+        "browser-use:web-gui-tester",
+        "documents:docx",
+        "documents:docx-viewer",
+        "pdf:pdf",
+        "pdf:pdf-viewer",
+        "plugin-creator:plugin-creator",
+        "presentations:pptx",
+        "presentations:pptx-viewer",
+        "skill-creator:skill-creator",
+        "spreadsheets:xlsx",
+        "spreadsheets:xlsx-viewer",
+        "zcode-guide:diagnosing-commands",
+        "zcode-guide:diagnosing-hooks",
+        "zcode-guide:diagnosing-mcp",
+        "zcode-guide:diagnosing-plugins",
+        "zcode-guide:diagnosing-skills",
+        "zcode-guide:zcode-configuration-guide",
+        "zcode-site:site-deploy"
+       ],
+       "fingerprints": [
+        "a8a26b5fbe64e770",
+        "7885803b7292cc7f",
+        "78b65bdd6ae04645",
+        "f19243bdce53d27c",
+        "9989d5b1f72a6104",
+        "b914649271eb124d",
+        "f336e5ba029a46d6",
+        "d1e411d955c67994",
+        "5f8262c1152e7221",
+        "fc19762f2b5f1ddd",
+        "64089b4ba003c6a3",
+        "e7e0f24c24c59b0f",
+        "d5554f207241080a",
+        "eb0dea22fb8a2e45",
+        "35f7b7b609fb41c2",
+        "ab670e442aaa5d6d",
+        "d515c886a3583935",
+        "ecb3e4ec03c0c83b",
+        "a2c29468316102dd"
+       ]
+      }
+     },
+     "source": "skills_listing",
+     "visibility": "model-only"
+    },
+    "modelSelection": {
+     "providerId": "custom:codeg",
+     "modelId": "fake-1"
+    },
+    "anchor": {
+     "turnId": "turn_688b8f4e-a87a-4a29-8e91-1afd03f0a658",
+     "origin": "synthetic"
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "system_reminder",
+     "source": "skills_listing",
+     "uiVisibility": "hidden",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "hidden"
+    },
+    "synthetic": true,
+    "visibility": "model-only",
+    "model": {
+     "providerID": "custom:codeg",
+     "modelID": "fake-1"
+    }
+   },
+   "sequence": 5
+  },
+  {
+   "id": "msg_my6rn8pg_fee619b1-5db2-480c-92c9-fd806f899096",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "time_created": 1798431440596,
+   "time_updated": 1798431440596,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1798431440596
+    },
+    "agent": "zcode-agent",
+    "metadata": {
+     "runtimeMessage": {
+      "source": "session_context"
+     },
+     "source": "session_context",
+     "visibility": "model-only"
+    },
+    "modelSelection": {
+     "providerId": "custom:codeg",
+     "modelId": "fake-1"
+    },
+    "anchor": {
+     "turnId": "turn_688b8f4e-a87a-4a29-8e91-1afd03f0a658",
+     "origin": "synthetic"
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "system_reminder",
+     "source": "session_context",
+     "uiVisibility": "hidden",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "hidden"
+    },
+    "synthetic": true,
+    "visibility": "model-only",
+    "model": {
+     "providerID": "custom:codeg",
+     "modelID": "fake-1"
+    }
+   },
+   "sequence": 6
+  },
+  {
+   "id": "msg_my6rn8pi_cefbfd5a-87d1-4568-8d91-221e46af7b8c",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "time_created": 1798431440598,
+   "time_updated": 1798431440598,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1798431440598
+    },
+    "agent": "zcode-agent",
+    "metadata": {
+     "runtimeMessage": {
+      "source": "date"
+     },
+     "source": "date",
+     "visibility": "model-only"
+    },
+    "modelSelection": {
+     "providerId": "custom:codeg",
+     "modelId": "fake-1"
+    },
+    "anchor": {
+     "turnId": "turn_688b8f4e-a87a-4a29-8e91-1afd03f0a658",
+     "origin": "synthetic"
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "system_reminder",
+     "source": "date",
+     "uiVisibility": "hidden",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "hidden"
+    },
+    "synthetic": true,
+    "visibility": "model-only",
+    "model": {
+     "providerID": "custom:codeg",
+     "modelID": "fake-1"
+    }
+   },
+   "sequence": 7
+  },
+  {
+   "id": "msg_my6rn8pn_ab204991-0f5f-4470-8473-33336c993ebe",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "time_created": 1798431440603,
+   "time_updated": 1798431440780,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798431440603,
+     "completed": 1798431440780
+    },
+    "parentID": "msg_my6rn8ow_7b779364-60e3-4b38-8daa-12e3486a698f",
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "mode": "yolo",
+    "planEnabled": false,
+    "agent": "zcode-agent",
+    "path": {
+     "cwd": "/NDLIVE/ws/fork",
+     "root": "/NDLIVE/ws/fork"
+    },
+    "cost": 0,
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "finish": "tool-calls",
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "anchor": {
+     "turnId": "turn_688b8f4e-a87a-4a29-8e91-1afd03f0a658"
+    }
+   },
+   "sequence": 8
+  },
+  {
+   "id": "msg_my6rn8uq_2ad5a1af-f157-4d50-8a8d-881cd277292b",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "time_created": 1798431440786,
+   "time_updated": 1798431440831,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798431440786,
+     "completed": 1798431440831
+    },
+    "parentID": "msg_my6rn8ow_7b779364-60e3-4b38-8daa-12e3486a698f",
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "mode": "yolo",
+    "planEnabled": false,
+    "agent": "zcode-agent",
+    "path": {
+     "cwd": "/NDLIVE/ws/fork",
+     "root": "/NDLIVE/ws/fork"
+    },
+    "cost": 0,
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "finish": "stop",
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "anchor": {
+     "turnId": "turn_688b8f4e-a87a-4a29-8e91-1afd03f0a658",
+     "historyRoundCount": 2,
+     "orderedMessageIds": [
+      "msg_my6rn8ow_7b779364-60e3-4b38-8daa-12e3486a698f",
+      "msg_my6rn8p5_774f22fa-b726-4aa7-993e-eee1f044b60e",
+      "msg_my6rn8p7_fbc40e40-2ce0-419b-bb14-7d0a084af4f5",
+      "msg_my6rn8p9_b2c7b901-475c-416a-927d-b8853ef0c8f2",
+      "msg_my6rn8pa_643bdb3c-ab47-42bc-988d-6e0a24678a25",
+      "msg_my6rn8pc_3415c671-b519-4d93-b618-013047020178",
+      "msg_my6rn8pg_fee619b1-5db2-480c-92c9-fd806f899096",
+      "msg_my6rn8pi_cefbfd5a-87d1-4568-8d91-221e46af7b8c",
+      "msg_my6rn8pn_ab204991-0f5f-4470-8473-33336c993ebe",
+      "msg_my6rn8uq_2ad5a1af-f157-4d50-8a8d-881cd277292b"
+     ],
+     "boundaryMessageId": "msg_my6rn8uq_2ad5a1af-f157-4d50-8a8d-881cd277292b",
+     "goalBoundary": {
+      "kind": "none"
+     },
+     "productTurnId": "msg_my6rn8ow_7b779364-60e3-4b38-8daa-12e3486a698f"
+    }
+   },
+   "sequence": 9
+  },
+  {
+   "id": "msg_my6rn8xo_4c42c634-c15d-49f2-8032-b2750bd0812b",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "time_created": 1798431440894,
+   "time_updated": 1798431440894,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1798431440894
+    },
+    "agent": "zcode-agent",
+    "modelSelection": {
+     "providerId": "custom:codeg",
+     "modelId": "fake-1",
+     "options": {
+      "reasoningLevel": "enabled"
+     }
+    },
+    "contextSnapshot": {
+     "envInfo": {
+      "cwd": "/NDLIVE/ws/fork",
+      "platform": "darwin",
+      "shell": "zsh",
+      "osVersion": "darwin 27.2.0 arm64",
+      "nodeVersion": "v24.18.0",
+      "isGitRepository": true,
+      "gitBranch": "master",
+      "gitMainBranch": "main",
+      "gitStatus": "clean",
+      "gitStatusLines": [],
+      "recentCommits": [
+       "2686e58 init"
+      ]
+     }
+    },
+    "semantics": {
+     "origin": "real_user",
+     "kind": "user_prompt",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "anchor": {
+     "turnId": "turn_4b3d2dba-ef47-466b-8c41-3a91e97492a5",
+     "origin": "realUser",
+     "sourceCommandId": "cmd-3"
+    },
+    "tools": {
+     "Agent": true,
+     "AskUserQuestion": true,
+     "Bash": true,
+     "CronCreate": true,
+     "CronDelete": true,
+     "CronList": true,
+     "CronUpdate": true,
+     "Edit": true,
+     "EnterPlanMode": true,
+     "ExitPlanMode": true,
+     "Read": true,
+     "SendMessage": true,
+     "Skill": true,
+     "TaskStop": true,
+     "TodoRead": true,
+     "TodoWrite": true,
+     "ToolSearch": true,
+     "WaitForMcpServers": true,
+     "WebFetch": true,
+     "WebSearch": true,
+     "Write": true,
+     "SearchPlugins": true,
+     "SuggestPluginInstall": true,
+     "DeferredToolCall": true,
+     "CronPauseSelf": true,
+     "ReadTopicResource": true
+    },
+    "metadata": {
+     "inputIntent": {
+      "sourceCommandId": "cmd-3",
+      "queueItemId": "queue_cmd-3",
+      "clientId": "codeg",
+      "inputSyntax": "resolved",
+      "kind": "sendText",
+      "text": "RUN printf two > f.txt; printf new > n.txt",
+      "modelSelection": {
+       "providerId": "custom:codeg",
+       "modelId": "fake-1",
+       "options": {
+        "reasoningLevel": "enabled"
+       }
+      },
+      "mode": "yolo",
+      "planEnabled": false,
+      "admissionSeq": 2,
+      "admittedAt": 1798431440886,
+      "requestedDelivery": "startNow",
+      "admittedDelivery": "startNow"
+     },
+     "conversationInputIntent": {
+      "sourceCommandId": "cmd-3",
+      "queueItemId": "queue_cmd-3",
+      "clientId": "codeg",
+      "kind": "sendText",
+      "text": "RUN printf two > f.txt; printf new > n.txt",
+      "attachments": [],
+      "modelSelection": {
+       "providerId": "custom:codeg",
+       "modelId": "fake-1",
+       "options": {
+        "reasoningLevel": "enabled"
+       }
+      },
+      "mode": "yolo",
+      "planEnabled": false,
+      "delivery": {
+       "requested": "startNow",
+       "admitted": "startNow"
+      },
+      "order": {
+       "admissionSeq": 2
+      },
+      "steer": {
+       "state": "notRequested"
+      },
+      "dispatch": {
+       "state": "drained"
+      },
+      "admittedAt": 1798431440886
+     },
+     "inputClientId": "codeg"
+    },
+    "model": {
+     "providerID": "custom:codeg",
+     "modelID": "fake-1",
+     "variant": "enabled"
+    }
+   },
+   "sequence": 10
+  },
+  {
+   "id": "msg_my6rn8xy_79a2f96a-2311-482b-84d3-4585b714b2d7",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "time_created": 1798431440902,
+   "time_updated": 1798431440952,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798431440902,
+     "completed": 1798431440952
+    },
+    "parentID": "msg_my6rn8xo_4c42c634-c15d-49f2-8032-b2750bd0812b",
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "mode": "yolo",
+    "planEnabled": false,
+    "agent": "zcode-agent",
+    "path": {
+     "cwd": "/NDLIVE/ws/fork",
+     "root": "/NDLIVE/ws/fork"
+    },
+    "cost": 0,
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "finish": "tool-calls",
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "anchor": {
+     "turnId": "turn_4b3d2dba-ef47-466b-8c41-3a91e97492a5"
+    }
+   },
+   "sequence": 11
+  },
+  {
+   "id": "msg_my6rn8zf_a6f92a2f-5514-4539-9b0c-50f3a6d2a55c",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "time_created": 1798431440955,
+   "time_updated": 1798431440975,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798431440955,
+     "completed": 1798431440975
+    },
+    "parentID": "msg_my6rn8xo_4c42c634-c15d-49f2-8032-b2750bd0812b",
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "mode": "yolo",
+    "planEnabled": false,
+    "agent": "zcode-agent",
+    "path": {
+     "cwd": "/NDLIVE/ws/fork",
+     "root": "/NDLIVE/ws/fork"
+    },
+    "cost": 0,
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "finish": "stop",
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "anchor": {
+     "turnId": "turn_4b3d2dba-ef47-466b-8c41-3a91e97492a5",
+     "historyRoundCount": 2,
+     "orderedMessageIds": [
+      "msg_my6rn8xo_4c42c634-c15d-49f2-8032-b2750bd0812b",
+      "msg_my6rn8xy_79a2f96a-2311-482b-84d3-4585b714b2d7",
+      "msg_my6rn8zf_a6f92a2f-5514-4539-9b0c-50f3a6d2a55c"
+     ],
+     "boundaryMessageId": "msg_my6rn8zf_a6f92a2f-5514-4539-9b0c-50f3a6d2a55c",
+     "goalBoundary": {
+      "kind": "none"
+     }
+    }
+   },
+   "sequence": 12
+  },
+  {
+   "id": "msg_my6rn90o_a148970a-da8d-4453-8e6f-d6c8d70f969d",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "time_created": 1798431441003,
+   "time_updated": 1798431441003,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1798431441003
+    },
+    "agent": "zcode-agent",
+    "modelSelection": {
+     "providerId": "custom:codeg",
+     "modelId": "fake-1",
+     "options": {
+      "reasoningLevel": "enabled"
+     }
+    },
+    "contextSnapshot": {
+     "envInfo": {
+      "cwd": "/NDLIVE/ws/fork",
+      "platform": "darwin",
+      "shell": "zsh",
+      "osVersion": "darwin 27.2.0 arm64",
+      "nodeVersion": "v24.18.0",
+      "isGitRepository": true,
+      "gitBranch": "master",
+      "gitMainBranch": "main",
+      "gitStatus": "clean",
+      "gitStatusLines": [],
+      "recentCommits": [
+       "2686e58 init"
+      ]
+     }
+    },
+    "semantics": {
+     "origin": "real_user",
+     "kind": "user_prompt",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "anchor": {
+     "turnId": "turn_325d4727-3600-4e2d-b5e1-d6ebd632f360",
+     "origin": "realUser",
+     "sourceCommandId": "cmd-4"
+    },
+    "tools": {
+     "Agent": true,
+     "AskUserQuestion": true,
+     "Bash": true,
+     "CronCreate": true,
+     "CronDelete": true,
+     "CronList": true,
+     "CronUpdate": true,
+     "Edit": true,
+     "EnterPlanMode": true,
+     "ExitPlanMode": true,
+     "Read": true,
+     "SendMessage": true,
+     "Skill": true,
+     "TaskStop": true,
+     "TodoRead": true,
+     "TodoWrite": true,
+     "ToolSearch": true,
+     "WaitForMcpServers": true,
+     "WebFetch": true,
+     "WebSearch": true,
+     "Write": true,
+     "SearchPlugins": true,
+     "SuggestPluginInstall": true,
+     "DeferredToolCall": true,
+     "CronPauseSelf": true,
+     "ReadTopicResource": true
+    },
+    "metadata": {
+     "inputIntent": {
+      "sourceCommandId": "cmd-4",
+      "queueItemId": "queue_cmd-4",
+      "clientId": "codeg",
+      "inputSyntax": "resolved",
+      "kind": "sendText",
+      "text": "SAY three",
+      "modelSelection": {
+       "providerId": "custom:codeg",
+       "modelId": "fake-1",
+       "options": {
+        "reasoningLevel": "enabled"
+       }
+      },
+      "mode": "yolo",
+      "planEnabled": false,
+      "admissionSeq": 3,
+      "admittedAt": 1798431440997,
+      "requestedDelivery": "startNow",
+      "admittedDelivery": "startNow"
+     },
+     "conversationInputIntent": {
+      "sourceCommandId": "cmd-4",
+      "queueItemId": "queue_cmd-4",
+      "clientId": "codeg",
+      "kind": "sendText",
+      "text": "SAY three",
+      "attachments": [],
+      "modelSelection": {
+       "providerId": "custom:codeg",
+       "modelId": "fake-1",
+       "options": {
+        "reasoningLevel": "enabled"
+       }
+      },
+      "mode": "yolo",
+      "planEnabled": false,
+      "delivery": {
+       "requested": "startNow",
+       "admitted": "startNow"
+      },
+      "order": {
+       "admissionSeq": 3
+      },
+      "steer": {
+       "state": "notRequested"
+      },
+      "dispatch": {
+       "state": "drained"
+      },
+      "admittedAt": 1798431440997
+     },
+     "inputClientId": "codeg"
+    },
+    "model": {
+     "providerID": "custom:codeg",
+     "modelID": "fake-1",
+     "variant": "enabled"
+    }
+   },
+   "sequence": 13
+  },
+  {
+   "id": "msg_my6rn90v_b9420e13-ca09-4c7d-88ff-cd1c2182c12a",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "time_created": 1798431441007,
+   "time_updated": 1798431441024,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798431441007,
+     "completed": 1798431441024
+    },
+    "parentID": "msg_my6rn90o_a148970a-da8d-4453-8e6f-d6c8d70f969d",
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "mode": "yolo",
+    "planEnabled": false,
+    "agent": "zcode-agent",
+    "path": {
+     "cwd": "/NDLIVE/ws/fork",
+     "root": "/NDLIVE/ws/fork"
+    },
+    "cost": 0,
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "finish": "stop",
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "anchor": {
+     "turnId": "turn_325d4727-3600-4e2d-b5e1-d6ebd632f360",
+     "historyRoundCount": 1,
+     "orderedMessageIds": [
+      "msg_my6rn90o_a148970a-da8d-4453-8e6f-d6c8d70f969d",
+      "msg_my6rn90v_b9420e13-ca09-4c7d-88ff-cd1c2182c12a"
+     ],
+     "boundaryMessageId": "msg_my6rn90v_b9420e13-ca09-4c7d-88ff-cd1c2182c12a",
+     "goalBoundary": {
+      "kind": "none"
+     }
+    }
+   },
+   "sequence": 14
+  },
+  {
+   "id": "msg_my6rncwl_bb77b988-02b4-4269-9bdb-bfa8fb738464",
+   "session_id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699",
+   "time_created": 1798431440580,
+   "time_updated": 1798431440580,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1798431440580
+    },
+    "agent": "zcode-agent",
+    "contextSnapshot": {
+     "envInfo": {
+      "cwd": "/NDLIVE/ws/fork",
+      "platform": "darwin",
+      "shell": "zsh",
+      "osVersion": "darwin 27.2.0 arm64",
+      "nodeVersion": "v24.18.0",
+      "isGitRepository": true,
+      "gitBranch": "master",
+      "gitMainBranch": "main",
+      "gitStatus": "clean",
+      "gitStatusLines": [],
+      "recentCommits": [
+       "2686e58 init"
+      ]
+     }
+    },
+    "semantics": {
+     "origin": "real_user",
+     "kind": "user_prompt",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "anchor": {
+     "turnId": "turn_bd12fc15-662d-46a1-a553-672d65dcd277",
+     "origin": "realUser",
+     "sourceCommandId": "cmd-2"
+    },
+    "tools": {
+     "Agent": true,
+     "AskUserQuestion": true,
+     "Bash": true,
+     "CronCreate": true,
+     "CronDelete": true,
+     "CronList": true,
+     "CronUpdate": true,
+     "Edit": true,
+     "EnterPlanMode": true,
+     "ExitPlanMode": true,
+     "Read": true,
+     "SendMessage": true,
+     "Skill": true,
+     "TaskStop": true,
+     "TodoRead": true,
+     "TodoWrite": true,
+     "ToolSearch": true,
+     "WebFetch": true,
+     "WebSearch": true,
+     "Write": true,
+     "SearchPlugins": true,
+     "SuggestPluginInstall": true,
+     "DeferredToolCall": true,
+     "CronPauseSelf": true,
+     "ReadTopicResource": true
+    },
+    "metadata": {
+     "inputIntent": {
+      "sourceCommandId": "cmd-2",
+      "queueItemId": "queue_cmd-2",
+      "clientId": "codeg",
+      "inputSyntax": "resolved",
+      "kind": "sendText",
+      "text": "RUN printf one > f.txt",
+      "modelSelection": {
+       "providerId": "custom:codeg",
+       "modelId": "fake-1",
+       "options": {
+        "reasoningLevel": "enabled"
+       }
+      },
+      "mode": "yolo",
+      "planEnabled": false,
+      "admissionSeq": 1,
+      "admittedAt": 1798431440380,
+      "requestedDelivery": "startNow",
+      "admittedDelivery": "startNow"
+     },
+     "conversationInputIntent": {
+      "sourceCommandId": "cmd-2",
+      "queueItemId": "queue_cmd-2",
+      "clientId": "codeg",
+      "kind": "sendText",
+      "text": "RUN printf one > f.txt",
+      "attachments": [],
+      "modelSelection": {
+       "providerId": "custom:codeg",
+       "modelId": "fake-1",
+       "options": {
+        "reasoningLevel": "enabled"
+       }
+      },
+      "mode": "yolo",
+      "planEnabled": false,
+      "delivery": {
+       "requested": "startNow",
+       "admitted": "startNow"
+      },
+      "order": {
+       "admissionSeq": 1
+      },
+      "steer": {
+       "state": "notRequested"
+      },
+      "dispatch": {
+       "state": "drained"
+      },
+      "admittedAt": 1798431440380
+     },
+     "inputClientId": "codeg",
+     "forkOrigin": {
+      "sessionId": "sess_676228d8-5410-4621-964b-8f206284c68d",
+      "messageId": "msg_my6rn8ow_7b779364-60e3-4b38-8daa-12e3486a698f"
+     }
+    },
+    "modelSelection": {
+     "providerId": "custom:codeg",
+     "modelId": "fake-1",
+     "options": {
+      "reasoningLevel": "enabled"
+     }
+    },
+    "model": {
+     "providerID": "custom:codeg",
+     "modelID": "fake-1",
+     "variant": "enabled"
+    }
+   },
+   "sequence": 0
+  },
+  {
+   "id": "msg_my6rncwl_af5f7d07-8e4c-4747-9cb0-098be1413d08",
+   "session_id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699",
+   "time_created": 1798431440585,
+   "time_updated": 1798431440585,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1798431440585
+    },
+    "agent": "zcode-agent",
+    "metadata": {
+     "runtimeMessage": {
+      "source": "environment",
+      "environment": {
+       "full": true,
+       "snapshot": {
+        "cwd": "/NDLIVE/ws/fork",
+        "platform": "darwin",
+        "shell": "zsh",
+        "osVersion": "darwin 27.2.0 arm64",
+        "isGitRepository": true,
+        "additionalWorkingDirectories": []
+       }
+      }
+     },
+     "source": "environment",
+     "visibility": "model-only",
+     "forkOrigin": {
+      "sessionId": "sess_676228d8-5410-4621-964b-8f206284c68d",
+      "messageId": "msg_my6rn8p5_774f22fa-b726-4aa7-993e-eee1f044b60e"
+     }
+    },
+    "anchor": {
+     "turnId": "turn_bd12fc15-662d-46a1-a553-672d65dcd277",
+     "origin": "synthetic"
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "system_reminder",
+     "source": "environment",
+     "uiVisibility": "hidden",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "hidden"
+    },
+    "synthetic": true,
+    "visibility": "model-only",
+    "modelSelection": {
+     "providerId": "custom:codeg",
+     "modelId": "fake-1"
+    },
+    "model": {
+     "providerID": "custom:codeg",
+     "modelID": "fake-1"
+    }
+   },
+   "sequence": 1
+  },
+  {
+   "id": "msg_my6rncwl_f5a807ee-f358-4fd3-8903-a56df860f276",
+   "session_id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699",
+   "time_created": 1798431440587,
+   "time_updated": 1798431440587,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1798431440587
+    },
+    "agent": "zcode-agent",
+    "metadata": {
+     "runtimeMessage": {
+      "source": "model"
+     },
+     "source": "model",
+     "visibility": "model-only",
+     "forkOrigin": {
+      "sessionId": "sess_676228d8-5410-4621-964b-8f206284c68d",
+      "messageId": "msg_my6rn8p7_fbc40e40-2ce0-419b-bb14-7d0a084af4f5"
+     }
+    },
+    "anchor": {
+     "turnId": "turn_bd12fc15-662d-46a1-a553-672d65dcd277",
+     "origin": "synthetic"
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "system_reminder",
+     "source": "model",
+     "uiVisibility": "hidden",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "hidden"
+    },
+    "synthetic": true,
+    "visibility": "model-only",
+    "modelSelection": {
+     "providerId": "custom:codeg",
+     "modelId": "fake-1"
+    },
+    "model": {
+     "providerID": "custom:codeg",
+     "modelID": "fake-1"
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "msg_my6rncwl_5f5aec68-fd27-4cf0-8e5c-7be54991242b",
+   "session_id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699",
+   "time_created": 1798431440589,
+   "time_updated": 1798431440589,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1798431440589
+    },
+    "agent": "zcode-agent",
+    "metadata": {
+     "runtimeMessage": {
+      "source": "language"
+     },
+     "source": "language",
+     "visibility": "model-only",
+     "forkOrigin": {
+      "sessionId": "sess_676228d8-5410-4621-964b-8f206284c68d",
+      "messageId": "msg_my6rn8p9_b2c7b901-475c-416a-927d-b8853ef0c8f2"
+     }
+    },
+    "anchor": {
+     "turnId": "turn_bd12fc15-662d-46a1-a553-672d65dcd277",
+     "origin": "synthetic"
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "system_reminder",
+     "source": "language",
+     "uiVisibility": "hidden",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "hidden"
+    },
+    "synthetic": true,
+    "visibility": "model-only",
+    "modelSelection": {
+     "providerId": "custom:codeg",
+     "modelId": "fake-1"
+    },
+    "model": {
+     "providerID": "custom:codeg",
+     "modelID": "fake-1"
+    }
+   },
+   "sequence": 3
+  },
+  {
+   "id": "msg_my6rncwl_2fed58be-1bea-449d-ab28-91d915a765ae",
+   "session_id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699",
+   "time_created": 1798431440590,
+   "time_updated": 1798431440590,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1798431440590
+    },
+    "agent": "zcode-agent",
+    "metadata": {
+     "source": "agent_listing_delta",
+     "visibility": "model-only",
+     "forkOrigin": {
+      "sessionId": "sess_676228d8-5410-4621-964b-8f206284c68d",
+      "messageId": "msg_my6rn8pa_643bdb3c-ab47-42bc-988d-6e0a24678a25"
+     }
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "system_reminder",
+     "source": "agent_listing_delta",
+     "uiVisibility": "hidden",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "hidden"
+    },
+    "anchor": {
+     "turnId": "turn_bd12fc15-662d-46a1-a553-672d65dcd277",
+     "origin": "synthetic"
+    },
+    "source": "agent_listing_delta",
+    "synthetic": true,
+    "visibility": "model-only",
+    "modelSelection": {
+     "providerId": "custom:codeg",
+     "modelId": "fake-1",
+     "options": {
+      "reasoningLevel": "enabled"
+     }
+    },
+    "model": {
+     "providerID": "custom:codeg",
+     "modelID": "fake-1",
+     "variant": "enabled"
+    }
+   },
+   "sequence": 4
+  },
+  {
+   "id": "msg_my6rncwl_74b258fa-e15a-44ed-9a28-6ce32d8ed88a",
+   "session_id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699",
+   "time_created": 1798431440592,
+   "time_updated": 1798431440592,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1798431440592
+    },
+    "agent": "zcode-agent",
+    "metadata": {
+     "runtimeMessage": {
+      "source": "skills_listing",
+      "skillsListingDelta": {
+       "names": [
+        "browser-use:control-browser",
+        "browser-use:web-gui-tester",
+        "documents:docx",
+        "documents:docx-viewer",
+        "pdf:pdf",
+        "pdf:pdf-viewer",
+        "plugin-creator:plugin-creator",
+        "presentations:pptx",
+        "presentations:pptx-viewer",
+        "skill-creator:skill-creator",
+        "spreadsheets:xlsx",
+        "spreadsheets:xlsx-viewer",
+        "zcode-guide:diagnosing-commands",
+        "zcode-guide:diagnosing-hooks",
+        "zcode-guide:diagnosing-mcp",
+        "zcode-guide:diagnosing-plugins",
+        "zcode-guide:diagnosing-skills",
+        "zcode-guide:zcode-configuration-guide",
+        "zcode-site:site-deploy"
+       ],
+       "fingerprints": [
+        "a8a26b5fbe64e770",
+        "7885803b7292cc7f",
+        "78b65bdd6ae04645",
+        "f19243bdce53d27c",
+        "9989d5b1f72a6104",
+        "b914649271eb124d",
+        "f336e5ba029a46d6",
+        "d1e411d955c67994",
+        "5f8262c1152e7221",
+        "fc19762f2b5f1ddd",
+        "64089b4ba003c6a3",
+        "e7e0f24c24c59b0f",
+        "d5554f207241080a",
+        "eb0dea22fb8a2e45",
+        "35f7b7b609fb41c2",
+        "ab670e442aaa5d6d",
+        "d515c886a3583935",
+        "ecb3e4ec03c0c83b",
+        "a2c29468316102dd"
+       ]
+      }
+     },
+     "source": "skills_listing",
+     "visibility": "model-only",
+     "forkOrigin": {
+      "sessionId": "sess_676228d8-5410-4621-964b-8f206284c68d",
+      "messageId": "msg_my6rn8pc_3415c671-b519-4d93-b618-013047020178"
+     }
+    },
+    "anchor": {
+     "turnId": "turn_bd12fc15-662d-46a1-a553-672d65dcd277",
+     "origin": "synthetic"
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "system_reminder",
+     "source": "skills_listing",
+     "uiVisibility": "hidden",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "hidden"
+    },
+    "synthetic": true,
+    "visibility": "model-only",
+    "modelSelection": {
+     "providerId": "custom:codeg",
+     "modelId": "fake-1"
+    },
+    "model": {
+     "providerID": "custom:codeg",
+     "modelID": "fake-1"
+    }
+   },
+   "sequence": 5
+  },
+  {
+   "id": "msg_my6rncwl_35424f8b-9b19-4085-b29d-dd22cddfa07a",
+   "session_id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699",
+   "time_created": 1798431440596,
+   "time_updated": 1798431440596,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1798431440596
+    },
+    "agent": "zcode-agent",
+    "metadata": {
+     "runtimeMessage": {
+      "source": "session_context"
+     },
+     "source": "session_context",
+     "visibility": "model-only",
+     "forkOrigin": {
+      "sessionId": "sess_676228d8-5410-4621-964b-8f206284c68d",
+      "messageId": "msg_my6rn8pg_fee619b1-5db2-480c-92c9-fd806f899096"
+     }
+    },
+    "anchor": {
+     "turnId": "turn_bd12fc15-662d-46a1-a553-672d65dcd277",
+     "origin": "synthetic"
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "system_reminder",
+     "source": "session_context",
+     "uiVisibility": "hidden",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "hidden"
+    },
+    "synthetic": true,
+    "visibility": "model-only",
+    "modelSelection": {
+     "providerId": "custom:codeg",
+     "modelId": "fake-1"
+    },
+    "model": {
+     "providerID": "custom:codeg",
+     "modelID": "fake-1"
+    }
+   },
+   "sequence": 6
+  },
+  {
+   "id": "msg_my6rncwl_1866e50d-b35b-4882-accd-4e33393f4743",
+   "session_id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699",
+   "time_created": 1798431440598,
+   "time_updated": 1798431440598,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1798431440598
+    },
+    "agent": "zcode-agent",
+    "metadata": {
+     "runtimeMessage": {
+      "source": "date"
+     },
+     "source": "date",
+     "visibility": "model-only",
+     "forkOrigin": {
+      "sessionId": "sess_676228d8-5410-4621-964b-8f206284c68d",
+      "messageId": "msg_my6rn8pi_cefbfd5a-87d1-4568-8d91-221e46af7b8c"
+     }
+    },
+    "anchor": {
+     "turnId": "turn_bd12fc15-662d-46a1-a553-672d65dcd277",
+     "origin": "synthetic"
+    },
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "system_reminder",
+     "source": "date",
+     "uiVisibility": "hidden",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "hidden"
+    },
+    "synthetic": true,
+    "visibility": "model-only",
+    "modelSelection": {
+     "providerId": "custom:codeg",
+     "modelId": "fake-1"
+    },
+    "model": {
+     "providerID": "custom:codeg",
+     "modelID": "fake-1"
+    }
+   },
+   "sequence": 7
+  },
+  {
+   "id": "msg_my6rncwl_d530d450-1db9-411c-b98e-5f91bb950acc",
+   "session_id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699",
+   "time_created": 1798431440603,
+   "time_updated": 1798431440780,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798431440603,
+     "completed": 1798431440780
+    },
+    "parentID": "msg_my6rncwl_bb77b988-02b4-4269-9bdb-bfa8fb738464",
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "mode": "yolo",
+    "planEnabled": false,
+    "agent": "zcode-agent",
+    "path": {
+     "cwd": "/NDLIVE/ws/fork",
+     "root": "/NDLIVE/ws/fork"
+    },
+    "cost": 0,
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "finish": "tool-calls",
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "anchor": {
+     "turnId": "turn_bd12fc15-662d-46a1-a553-672d65dcd277"
+    },
+    "metadata": {
+     "forkOrigin": {
+      "sessionId": "sess_676228d8-5410-4621-964b-8f206284c68d",
+      "messageId": "msg_my6rn8pn_ab204991-0f5f-4470-8473-33336c993ebe"
+     }
+    }
+   },
+   "sequence": 8
+  },
+  {
+   "id": "msg_my6rncwl_859d8d29-bf5b-4f7a-b19a-644037019cde",
+   "session_id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699",
+   "time_created": 1798431440786,
+   "time_updated": 1798431440831,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798431440786,
+     "completed": 1798431440831
+    },
+    "parentID": "msg_my6rncwl_bb77b988-02b4-4269-9bdb-bfa8fb738464",
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "mode": "yolo",
+    "planEnabled": false,
+    "agent": "zcode-agent",
+    "path": {
+     "cwd": "/NDLIVE/ws/fork",
+     "root": "/NDLIVE/ws/fork"
+    },
+    "cost": 0,
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "finish": "stop",
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "anchor": {
+     "turnId": "turn_bd12fc15-662d-46a1-a553-672d65dcd277",
+     "historyRoundCount": 2,
+     "orderedMessageIds": [
+      "msg_my6rncwl_bb77b988-02b4-4269-9bdb-bfa8fb738464",
+      "msg_my6rncwl_af5f7d07-8e4c-4747-9cb0-098be1413d08",
+      "msg_my6rncwl_f5a807ee-f358-4fd3-8903-a56df860f276",
+      "msg_my6rncwl_5f5aec68-fd27-4cf0-8e5c-7be54991242b",
+      "msg_my6rncwl_2fed58be-1bea-449d-ab28-91d915a765ae",
+      "msg_my6rncwl_74b258fa-e15a-44ed-9a28-6ce32d8ed88a",
+      "msg_my6rncwl_35424f8b-9b19-4085-b29d-dd22cddfa07a",
+      "msg_my6rncwl_1866e50d-b35b-4882-accd-4e33393f4743",
+      "msg_my6rncwl_d530d450-1db9-411c-b98e-5f91bb950acc",
+      "msg_my6rncwl_859d8d29-bf5b-4f7a-b19a-644037019cde"
+     ],
+     "boundaryMessageId": "msg_my6rncwl_859d8d29-bf5b-4f7a-b19a-644037019cde",
+     "goalBoundary": {
+      "kind": "none"
+     },
+     "productTurnId": "msg_my6rncwl_bb77b988-02b4-4269-9bdb-bfa8fb738464"
+    },
+    "metadata": {
+     "forkOrigin": {
+      "sessionId": "sess_676228d8-5410-4621-964b-8f206284c68d",
+      "messageId": "msg_my6rn8uq_2ad5a1af-f157-4d50-8a8d-881cd277292b"
+     }
+    }
+   },
+   "sequence": 9
+  },
+  {
+   "id": "msg_my6rncwl_a688e3ce-24e1-4f39-8c42-e99d2d8e751b",
+   "session_id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699",
+   "time_created": 1798431446038,
+   "time_updated": 1798431446038,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1798431446038
+    },
+    "agent": "zcode-agent",
+    "modelSelection": {
+     "providerId": "custom:codeg",
+     "modelId": "fake-1",
+     "options": {
+      "reasoningLevel": "enabled"
+     }
+    },
+    "synthetic": true,
+    "source": "fork",
+    "visibility": "model-only",
+    "semantics": {
+     "origin": "system",
+     "kind": "fork_notice",
+     "uiVisibility": "hidden",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "hidden"
+    },
+    "anchor": {
+     "turnId": "turn_5e50cc7d-b740-4d8d-aa8d-240dd9c81632",
+     "productTurnId": "msg_my6rncwl_a688e3ce-24e1-4f39-8c42-e99d2d8e751b",
+     "orderedMessageIds": [
+      "msg_my6rncwl_a688e3ce-24e1-4f39-8c42-e99d2d8e751b",
+      "msg_my6rncwl_c922d040-d195-4271-8cbd-2643e8f25a68"
+     ],
+     "boundaryMessageId": "msg_my6rncwl_c922d040-d195-4271-8cbd-2643e8f25a68"
+    },
+    "metadata": {
+     "forkOrigin": {
+      "parentSessionId": "sess_676228d8-5410-4621-964b-8f206284c68d",
+      "targetMessageId": "msg_my6rn8uq_2ad5a1af-f157-4d50-8a8d-881cd277292b"
+     }
+    },
+    "model": {
+     "providerID": "custom:codeg",
+     "modelID": "fake-1",
+     "variant": "enabled"
+    }
+   },
+   "sequence": 10
+  },
+  {
+   "id": "msg_my6rncwl_c922d040-d195-4271-8cbd-2643e8f25a68",
+   "session_id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699",
+   "time_created": 1798431446038,
+   "time_updated": 1798431446038,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798431446038,
+     "completed": 1798431446038
+    },
+    "parentID": "msg_my6rncwl_a688e3ce-24e1-4f39-8c42-e99d2d8e751b",
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "reasoningLevel": "enabled",
+    "mode": "yolo",
+    "planEnabled": false,
+    "agent": "zcode-agent",
+    "path": {
+     "cwd": "/NDLIVE/ws/fork",
+     "root": "/NDLIVE/ws/fork"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 0,
+     "output": 0,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "finish": "completed",
+    "semantics": {
+     "origin": "system",
+     "kind": "timeline_event",
+     "uiVisibility": "visible",
+     "providerVisibility": "hidden",
+     "transcriptVisibility": "visible"
+    },
+    "anchor": {
+     "turnId": "turn_5e50cc7d-b740-4d8d-aa8d-240dd9c81632",
+     "productTurnId": "msg_my6rncwl_a688e3ce-24e1-4f39-8c42-e99d2d8e751b",
+     "orderedMessageIds": [
+      "msg_my6rncwl_a688e3ce-24e1-4f39-8c42-e99d2d8e751b",
+      "msg_my6rncwl_c922d040-d195-4271-8cbd-2643e8f25a68"
+     ],
+     "boundaryMessageId": "msg_my6rncwl_c922d040-d195-4271-8cbd-2643e8f25a68"
+    },
+    "metadata": {
+     "forkOrigin": {
+      "parentSessionId": "sess_676228d8-5410-4621-964b-8f206284c68d",
+      "targetMessageId": "msg_my6rn8uq_2ad5a1af-f157-4d50-8a8d-881cd277292b"
+     }
+    }
+   },
+   "sequence": 11
+  },
+  {
+   "id": "msg_my6rnd7m_0b07f920-26b4-4688-a3e9-215970ee0ad8",
+   "session_id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699",
+   "time_created": 1798431446435,
+   "time_updated": 1798431446435,
+   "data": {
+    "role": "user",
+    "time": {
+     "created": 1798431446435
+    },
+    "agent": "zcode-agent",
+    "modelSelection": {
+     "providerId": "custom:codeg",
+     "modelId": "fake-1",
+     "options": {
+      "reasoningLevel": "enabled"
+     }
+    },
+    "contextSnapshot": {
+     "envInfo": {
+      "cwd": "/NDLIVE/ws/fork",
+      "platform": "darwin",
+      "shell": "zsh",
+      "osVersion": "darwin 27.2.0 arm64",
+      "nodeVersion": "v24.18.0",
+      "isGitRepository": true,
+      "gitBranch": "master",
+      "gitMainBranch": "main",
+      "gitStatus": "clean",
+      "gitStatusLines": [],
+      "recentCommits": [
+       "2686e58 init"
+      ]
+     }
+    },
+    "semantics": {
+     "origin": "real_user",
+     "kind": "user_prompt",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "anchor": {
+     "turnId": "turn_bd87bd65-abf6-4452-b1c6-31c3b7e4aa58",
+     "origin": "realUser",
+     "sourceCommandId": "cmd-6"
+    },
+    "tools": {
+     "Agent": true,
+     "AskUserQuestion": true,
+     "Bash": true,
+     "CronCreate": true,
+     "CronDelete": true,
+     "CronList": true,
+     "CronUpdate": true,
+     "Edit": true,
+     "EnterPlanMode": true,
+     "ExitPlanMode": true,
+     "Read": true,
+     "SendMessage": true,
+     "Skill": true,
+     "TaskStop": true,
+     "TodoRead": true,
+     "TodoWrite": true,
+     "ToolSearch": true,
+     "WebFetch": true,
+     "WebSearch": true,
+     "Write": true,
+     "SearchPlugins": true,
+     "SuggestPluginInstall": true,
+     "DeferredToolCall": true,
+     "CronPauseSelf": true,
+     "ReadTopicResource": true
+    },
+    "metadata": {
+     "inputIntent": {
+      "sourceCommandId": "cmd-6",
+      "queueItemId": "queue_cmd-6",
+      "clientId": "codeg",
+      "inputSyntax": "resolved",
+      "kind": "sendText",
+      "text": "SAY in the fork",
+      "modelSelection": {
+       "providerId": "custom:codeg",
+       "modelId": "fake-1",
+       "options": {
+        "reasoningLevel": "enabled"
+       }
+      },
+      "mode": "yolo",
+      "planEnabled": false,
+      "admissionSeq": 1,
+      "admittedAt": 1798431446431,
+      "requestedDelivery": "startNow",
+      "admittedDelivery": "startNow"
+     },
+     "conversationInputIntent": {
+      "sourceCommandId": "cmd-6",
+      "queueItemId": "queue_cmd-6",
+      "clientId": "codeg",
+      "kind": "sendText",
+      "text": "SAY in the fork",
+      "attachments": [],
+      "modelSelection": {
+       "providerId": "custom:codeg",
+       "modelId": "fake-1",
+       "options": {
+        "reasoningLevel": "enabled"
+       }
+      },
+      "mode": "yolo",
+      "planEnabled": false,
+      "delivery": {
+       "requested": "startNow",
+       "admitted": "startNow"
+      },
+      "order": {
+       "admissionSeq": 1
+      },
+      "steer": {
+       "state": "notRequested"
+      },
+      "dispatch": {
+       "state": "drained"
+      },
+      "admittedAt": 1798431446431
+     },
+     "inputClientId": "codeg"
+    },
+    "model": {
+     "providerID": "custom:codeg",
+     "modelID": "fake-1",
+     "variant": "enabled"
+    }
+   },
+   "sequence": 12
+  },
+  {
+   "id": "msg_my6rnd7r_64c62368-4b80-43c8-a0ca-a6d0c2ad1378",
+   "session_id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699",
+   "time_created": 1798431446439,
+   "time_updated": 1798431446456,
+   "data": {
+    "role": "assistant",
+    "time": {
+     "created": 1798431446439,
+     "completed": 1798431446456
+    },
+    "parentID": "msg_my6rnd7m_0b07f920-26b4-4688-a3e9-215970ee0ad8",
+    "modelId": "fake-1",
+    "providerId": "custom:codeg",
+    "mode": "yolo",
+    "planEnabled": false,
+    "agent": "zcode-agent",
+    "path": {
+     "cwd": "/NDLIVE/ws/fork",
+     "root": "/NDLIVE/ws/fork"
+    },
+    "cost": 0,
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    },
+    "finish": "stop",
+    "semantics": {
+     "origin": "agent_runtime",
+     "kind": "assistant_response",
+     "uiVisibility": "visible",
+     "providerVisibility": "visible",
+     "transcriptVisibility": "visible"
+    },
+    "anchor": {
+     "turnId": "turn_bd87bd65-abf6-4452-b1c6-31c3b7e4aa58",
+     "historyRoundCount": 1,
+     "orderedMessageIds": [
+      "msg_my6rnd7m_0b07f920-26b4-4688-a3e9-215970ee0ad8",
+      "msg_my6rnd7r_64c62368-4b80-43c8-a0ca-a6d0c2ad1378"
+     ],
+     "boundaryMessageId": "msg_my6rnd7r_64c62368-4b80-43c8-a0ca-a6d0c2ad1378",
+     "goalBoundary": {
+      "kind": "none"
+     }
+    }
+   },
+   "sequence": 13
+  }
+ ],
+ "part": [
+  {
+   "id": "part_my6rn8p0_68b69fc8-fd2b-4e18-83a8-14a5f4c8ed64",
+   "message_id": "msg_my6rn8ow_7b779364-60e3-4b38-8daa-12e3486a698f",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "time_created": 1798431440580,
+   "time_updated": 1798431440581,
+   "data": {
+    "type": "text",
+    "text": "RUN printf one > f.txt",
+    "time": {
+     "start": 1798431440580,
+     "end": 1798431440580
+    }
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_my6rn8p5_9094d649-739a-4cf4-b2a1-806648935a5a",
+   "message_id": "msg_my6rn8p5_774f22fa-b726-4aa7-993e-eee1f044b60e",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "time_created": 1798431440585,
+   "time_updated": 1798431440586,
+   "data": {
+    "type": "text",
+    "text": "# Environment\nYou have been invoked in the following environment: \n - Primary wo [... 638 characters of the program's own instructions left out]",
+    "synthetic": true,
+    "time": {
+     "start": 1798431440585,
+     "end": 1798431440585
+    },
+    "metadata": {
+     "runtimeMessage": {
+      "source": "environment",
+      "environment": {
+       "full": true,
+       "snapshot": {
+        "cwd": "/NDLIVE/ws/fork",
+        "platform": "darwin",
+        "shell": "zsh",
+        "osVersion": "darwin 27.2.0 arm64",
+        "isGitRepository": true,
+        "additionalWorkingDirectories": []
+       }
+      }
+     },
+     "source": "environment",
+     "visibility": "model-only"
+    }
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_my6rn8p7_58ff8ce4-75db-42cf-a720-74f262918ab1",
+   "message_id": "msg_my6rn8p7_fbc40e40-2ce0-419b-bb14-7d0a084af4f5",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "time_created": 1798431440587,
+   "time_updated": 1798431440588,
+   "data": {
+    "type": "text",
+    "text": "You are powered by the model named custom:codeg/fake-1.",
+    "synthetic": true,
+    "time": {
+     "start": 1798431440587,
+     "end": 1798431440587
+    },
+    "metadata": {
+     "runtimeMessage": {
+      "source": "model"
+     },
+     "source": "model",
+     "visibility": "model-only"
+    }
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_my6rn8p9_d15bc31b-774e-48b2-8ff6-c0601967aa2b",
+   "message_id": "msg_my6rn8p9_b2c7b901-475c-416a-927d-b8853ef0c8f2",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "time_created": 1798431440589,
+   "time_updated": 1798431440589,
+   "data": {
+    "type": "text",
+    "text": "# Language\nAlways respond in en. Use en for all explanations, comments, and comm [... 371 characters of the program's own instructions left out]",
+    "synthetic": true,
+    "time": {
+     "start": 1798431440589,
+     "end": 1798431440589
+    },
+    "metadata": {
+     "runtimeMessage": {
+      "source": "language"
+     },
+     "source": "language",
+     "visibility": "model-only"
+    }
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_my6rn8pa_45fb2d45-86cb-4fcb-b20e-73a19426a7b4",
+   "message_id": "msg_my6rn8pa_643bdb3c-ab47-42bc-988d-6e0a24678a25",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "time_created": 1798431440590,
+   "time_updated": 1798431440591,
+   "data": {
+    "type": "text",
+    "text": "Available agent types for the Agent tool:\n- Explore: Read-only search agent for  [... 868 characters of the program's own instructions left out]",
+    "synthetic": true,
+    "time": {
+     "start": 1798431440590,
+     "end": 1798431440590
+    },
+    "metadata": {
+     "runtimeMessage": {
+      "source": "agent_listing_delta",
+      "agentListingDelta": {
+       "addedTypes": [
+        "Explore",
+        "general-purpose"
+       ],
+       "addedLines": [
+        "- Explore: Read-only search agent for broad fan-out searches — when answering means sweeping many files, directories, or naming conventions and you only need the conclusion, not the file dumps. It reads excerpts rather than whole files, so it locates code; it doesn't review or audit it. Specify search breadth: \"medium\" for moderate exploration, \"very thorough\" for multiple locations and naming conventions. (Tools: Read, Bash, WebFetch, WebSearch, TodoWrite)",
+        "- general-purpose: General-purpose agent for researching complex questions, searching for code, and executing multi-step tasks. When you are searching for a keyword or file and are not confident that you will find the right match in the first few tries use this agent to perform the search for you. (Tools: *)"
+       ],
+       "removedTypes": [],
+       "isInitial": true,
+       "showConcurrencyNote": true
+      }
+     },
+     "source": "agent_listing_delta",
+     "visibility": "model-only"
+    }
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_my6rn8pc_5bafccad-dd46-4d23-a262-886e06a716b9",
+   "message_id": "msg_my6rn8pc_3415c671-b519-4d93-b618-013047020178",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "time_created": 1798431440592,
+   "time_updated": 1798431440593,
+   "data": {
+    "type": "text",
+    "text": "The following skills are available for use with the Skill tool:\n\n- browser-use:c [... 8802 characters of the program's own instructions left out]",
+    "synthetic": true,
+    "time": {
+     "start": 1798431440592,
+     "end": 1798431440592
+    },
+    "metadata": {
+     "runtimeMessage": {
+      "source": "skills_listing",
+      "skillsListingDelta": {
+       "names": [
+        "browser-use:control-browser",
+        "browser-use:web-gui-tester",
+        "documents:docx",
+        "documents:docx-viewer",
+        "pdf:pdf",
+        "pdf:pdf-viewer",
+        "plugin-creator:plugin-creator",
+        "presentations:pptx",
+        "presentations:pptx-viewer",
+        "skill-creator:skill-creator",
+        "spreadsheets:xlsx",
+        "spreadsheets:xlsx-viewer",
+        "zcode-guide:diagnosing-commands",
+        "zcode-guide:diagnosing-hooks",
+        "zcode-guide:diagnosing-mcp",
+        "zcode-guide:diagnosing-plugins",
+        "zcode-guide:diagnosing-skills",
+        "zcode-guide:zcode-configuration-guide",
+        "zcode-site:site-deploy"
+       ],
+       "fingerprints": [
+        "a8a26b5fbe64e770",
+        "7885803b7292cc7f",
+        "78b65bdd6ae04645",
+        "f19243bdce53d27c",
+        "9989d5b1f72a6104",
+        "b914649271eb124d",
+        "f336e5ba029a46d6",
+        "d1e411d955c67994",
+        "5f8262c1152e7221",
+        "fc19762f2b5f1ddd",
+        "64089b4ba003c6a3",
+        "e7e0f24c24c59b0f",
+        "d5554f207241080a",
+        "eb0dea22fb8a2e45",
+        "35f7b7b609fb41c2",
+        "ab670e442aaa5d6d",
+        "d515c886a3583935",
+        "ecb3e4ec03c0c83b",
+        "a2c29468316102dd"
+       ]
+      }
+     },
+     "source": "skills_listing",
+     "visibility": "model-only"
+    }
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_my6rn8pg_d6137e6b-d077-492c-94ae-e84eb1ca9335",
+   "message_id": "msg_my6rn8pg_fee619b1-5db2-480c-92c9-fd806f899096",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "time_created": 1798431440596,
+   "time_updated": 1798431440597,
+   "data": {
+    "type": "text",
+    "text": "As you answer the user's questions, you can use the following context:\n# gitStat [... 444 characters of the program's own instructions left out]",
+    "synthetic": true,
+    "time": {
+     "start": 1798431440596,
+     "end": 1798431440596
+    },
+    "metadata": {
+     "runtimeMessage": {
+      "source": "session_context"
+     },
+     "source": "session_context",
+     "visibility": "model-only"
+    }
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_my6rn8pi_cd9768fa-b1b9-46ae-826b-825d422851b3",
+   "message_id": "msg_my6rn8pi_cefbfd5a-87d1-4568-8d91-221e46af7b8c",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "time_created": 1798431440598,
+   "time_updated": 1798431440599,
+   "data": {
+    "type": "text",
+    "text": "Today's date is 2026-12-28.",
+    "synthetic": true,
+    "time": {
+     "start": 1798431440598,
+     "end": 1798431440598
+    },
+    "metadata": {
+     "runtimeMessage": {
+      "source": "date"
+     },
+     "source": "date",
+     "visibility": "model-only"
+    }
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_my6rn8po_b342448f-8cd7-40ff-9eae-a980e8707890",
+   "message_id": "msg_my6rn8pn_ab204991-0f5f-4470-8473-33336c993ebe",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "time_created": 1798431440604,
+   "time_updated": 1798431440604,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_my6rn8sv_d1267578-9b31-415d-b9b5-4f8cbbd53248",
+   "message_id": "msg_my6rn8pn_ab204991-0f5f-4470-8473-33336c993ebe",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "time_created": 1798431440719,
+   "time_updated": 1798431440778,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_1",
+    "blockIndex": 0,
+    "tool": "Bash",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "command": "printf one > f.txt",
+      "description": "e2e"
+     },
+     "output": "(Bash completed with no output)",
+     "title": "Bash",
+     "metadata": {
+      "schemaVersion": 1,
+      "serialization": {
+       "truncated": false,
+       "originalBytes": 0,
+       "returnedBytes": 31,
+       "budgetStrategy": "artifact"
+      }
+     },
+     "time": {
+      "start": 1798431440731,
+      "end": 1798431440775
+     }
+    }
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_my6rn8uj_5039bcfb-52d4-4d86-8c5b-0c7b0514bd42",
+   "message_id": "msg_my6rn8pn_ab204991-0f5f-4470-8473-33336c993ebe",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "time_created": 1798431440779,
+   "time_updated": 1798431440779,
+   "data": {
+    "type": "step-finish",
+    "reason": "tool-calls",
+    "cost": 0,
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_my6rn8ur_653dedf0-3399-4a89-9199-84d15a1b5c45",
+   "message_id": "msg_my6rn8uq_2ad5a1af-f157-4d50-8a8d-881cd277292b",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "time_created": 1798431440787,
+   "time_updated": 1798431440787,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_my6rn8vu_2d54a3b1-1e07-4f11-b680-1a5d639eb081",
+   "message_id": "msg_my6rn8uq_2ad5a1af-f157-4d50-8a8d-881cd277292b",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "time_created": 1798431440786,
+   "time_updated": 1798431440826,
+   "data": {
+    "type": "text",
+    "text": "ran it",
+    "blockIndex": 0,
+    "time": {
+     "start": 1798431440786,
+     "end": 1798431440826
+    }
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_my6rn8vz_7702da53-8df1-4b28-8123-855c76e86c31",
+   "message_id": "msg_my6rn8uq_2ad5a1af-f157-4d50-8a8d-881cd277292b",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "time_created": 1798431440831,
+   "time_updated": 1798431440831,
+   "data": {
+    "type": "step-finish",
+    "reason": "stop",
+    "cost": 0,
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_my6rn8xq_58b2f9e2-41eb-40fe-bf38-3397f587516d",
+   "message_id": "msg_my6rn8xo_4c42c634-c15d-49f2-8032-b2750bd0812b",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "time_created": 1798431440894,
+   "time_updated": 1798431440894,
+   "data": {
+    "type": "text",
+    "text": "RUN printf two > f.txt; printf new > n.txt",
+    "time": {
+     "start": 1798431440894,
+     "end": 1798431440894
+    }
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_my6rn8xz_cc614ee3-932b-4f3f-94db-570d2a0013b4",
+   "message_id": "msg_my6rn8xy_79a2f96a-2311-482b-84d3-4585b714b2d7",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "time_created": 1798431440903,
+   "time_updated": 1798431440903,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_my6rn8yp_db282953-9d24-4164-90df-e4a6298a7340",
+   "message_id": "msg_my6rn8xy_79a2f96a-2311-482b-84d3-4585b714b2d7",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "time_created": 1798431440929,
+   "time_updated": 1798431440949,
+   "data": {
+    "type": "tool",
+    "callID": "toolu_4",
+    "blockIndex": 0,
+    "tool": "Bash",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "command": "printf two > f.txt; printf new > n.txt",
+      "description": "e2e"
+     },
+     "output": "(Bash completed with no output)",
+     "title": "Bash",
+     "metadata": {
+      "schemaVersion": 1,
+      "serialization": {
+       "truncated": false,
+       "originalBytes": 0,
+       "returnedBytes": 31,
+       "budgetStrategy": "artifact"
+      }
+     },
+     "time": {
+      "start": 1798431440932,
+      "end": 1798431440947
+     }
+    }
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_my6rn8za_59e9390a-78ae-4f8c-aa17-66bd48117f90",
+   "message_id": "msg_my6rn8xy_79a2f96a-2311-482b-84d3-4585b714b2d7",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "time_created": 1798431440950,
+   "time_updated": 1798431440950,
+   "data": {
+    "type": "step-finish",
+    "reason": "tool-calls",
+    "cost": 0,
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_my6rn8zg_39ab3c30-656b-4a1b-bb80-a1716bc273b4",
+   "message_id": "msg_my6rn8zf_a6f92a2f-5514-4539-9b0c-50f3a6d2a55c",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "time_created": 1798431440956,
+   "time_updated": 1798431440956,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_my6rn8zw_8619f662-869f-45df-ae01-a0c171c9ef7d",
+   "message_id": "msg_my6rn8zf_a6f92a2f-5514-4539-9b0c-50f3a6d2a55c",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "time_created": 1798431440955,
+   "time_updated": 1798431440972,
+   "data": {
+    "type": "text",
+    "text": "ran it",
+    "blockIndex": 0,
+    "time": {
+     "start": 1798431440955,
+     "end": 1798431440972
+    }
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_my6rn8zy_191402b4-d5c1-49e4-b4b1-ea4a1a7f25f2",
+   "message_id": "msg_my6rn8zf_a6f92a2f-5514-4539-9b0c-50f3a6d2a55c",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "time_created": 1798431440974,
+   "time_updated": 1798431440974,
+   "data": {
+    "type": "step-finish",
+    "reason": "stop",
+    "cost": 0,
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_my6rn90r_55a6718c-a65a-4eb6-bf82-4a4e1716b638",
+   "message_id": "msg_my6rn90o_a148970a-da8d-4453-8e6f-d6c8d70f969d",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "time_created": 1798431441003,
+   "time_updated": 1798431441003,
+   "data": {
+    "type": "text",
+    "text": "SAY three",
+    "time": {
+     "start": 1798431441003,
+     "end": 1798431441003
+    }
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_my6rn90w_5ccc5751-e480-4e93-a0a6-d265925eabea",
+   "message_id": "msg_my6rn90v_b9420e13-ca09-4c7d-88ff-cd1c2182c12a",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "time_created": 1798431441008,
+   "time_updated": 1798431441008,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_my6rn91a_5c7a6d89-7e83-432c-bd66-4a100ff9ab88",
+   "message_id": "msg_my6rn90v_b9420e13-ca09-4c7d-88ff-cd1c2182c12a",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "time_created": 1798431441007,
+   "time_updated": 1798431441022,
+   "data": {
+    "type": "text",
+    "text": "three",
+    "blockIndex": 0,
+    "time": {
+     "start": 1798431441007,
+     "end": 1798431441022
+    }
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_my6rn91c_ffe6df02-5665-46d6-b642-19f2d038374f",
+   "message_id": "msg_my6rn90v_b9420e13-ca09-4c7d-88ff-cd1c2182c12a",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "time_created": 1798431441024,
+   "time_updated": 1798431441024,
+   "data": {
+    "type": "step-finish",
+    "reason": "stop",
+    "cost": 0,
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_my6rncwl_65822034-8983-43ca-a1b2-3891b7962a5f",
+   "message_id": "msg_my6rncwl_1866e50d-b35b-4882-accd-4e33393f4743",
+   "session_id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699",
+   "time_created": 1798431440598,
+   "time_updated": 1798431446043,
+   "data": {
+    "type": "text",
+    "text": "Today's date is 2026-12-28.",
+    "synthetic": true,
+    "time": {
+     "start": 1798431440598,
+     "end": 1798431440598
+    },
+    "metadata": {
+     "runtimeMessage": {
+      "source": "date"
+     },
+     "source": "date",
+     "visibility": "model-only"
+    }
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_my6rncwl_10fa7792-7fe7-4a55-b7a5-068df3f12c68",
+   "message_id": "msg_my6rncwl_2fed58be-1bea-449d-ab28-91d915a765ae",
+   "session_id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699",
+   "time_created": 1798431440590,
+   "time_updated": 1798431446042,
+   "data": {
+    "type": "text",
+    "text": "Available agent types for the Agent tool:\n- Explore: Read-only search agent for  [... 868 characters of the program's own instructions left out]",
+    "synthetic": true,
+    "time": {
+     "start": 1798431440590,
+     "end": 1798431440590
+    },
+    "metadata": {
+     "runtimeMessage": {
+      "source": "agent_listing_delta",
+      "agentListingDelta": {
+       "addedTypes": [
+        "Explore",
+        "general-purpose"
+       ],
+       "addedLines": [
+        "- Explore: Read-only search agent for broad fan-out searches — when answering means sweeping many files, directories, or naming conventions and you only need the conclusion, not the file dumps. It reads excerpts rather than whole files, so it locates code; it doesn't review or audit it. Specify search breadth: \"medium\" for moderate exploration, \"very thorough\" for multiple locations and naming conventions. (Tools: Read, Bash, WebFetch, WebSearch, TodoWrite)",
+        "- general-purpose: General-purpose agent for researching complex questions, searching for code, and executing multi-step tasks. When you are searching for a keyword or file and are not confident that you will find the right match in the first few tries use this agent to perform the search for you. (Tools: *)"
+       ],
+       "removedTypes": [],
+       "isInitial": true,
+       "showConcurrencyNote": true
+      }
+     },
+     "source": "agent_listing_delta",
+     "visibility": "model-only"
+    }
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_my6rncwl_6874578c-f325-4840-a598-44943aee7593",
+   "message_id": "msg_my6rncwl_35424f8b-9b19-4085-b29d-dd22cddfa07a",
+   "session_id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699",
+   "time_created": 1798431440596,
+   "time_updated": 1798431446042,
+   "data": {
+    "type": "text",
+    "text": "As you answer the user's questions, you can use the following context:\n# gitStat [... 444 characters of the program's own instructions left out]",
+    "synthetic": true,
+    "time": {
+     "start": 1798431440596,
+     "end": 1798431440596
+    },
+    "metadata": {
+     "runtimeMessage": {
+      "source": "session_context"
+     },
+     "source": "session_context",
+     "visibility": "model-only"
+    }
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_my6rncwl_36138f7f-b0a9-4ed9-9b82-dd88fa4999aa",
+   "message_id": "msg_my6rncwl_5f5aec68-fd27-4cf0-8e5c-7be54991242b",
+   "session_id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699",
+   "time_created": 1798431440589,
+   "time_updated": 1798431446041,
+   "data": {
+    "type": "text",
+    "text": "# Language\nAlways respond in en. Use en for all explanations, comments, and comm [... 371 characters of the program's own instructions left out]",
+    "synthetic": true,
+    "time": {
+     "start": 1798431440589,
+     "end": 1798431440589
+    },
+    "metadata": {
+     "runtimeMessage": {
+      "source": "language"
+     },
+     "source": "language",
+     "visibility": "model-only"
+    }
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_my6rncwl_aec4376b-c133-4722-9313-8fdfea9e3da2",
+   "message_id": "msg_my6rncwl_74b258fa-e15a-44ed-9a28-6ce32d8ed88a",
+   "session_id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699",
+   "time_created": 1798431440592,
+   "time_updated": 1798431446042,
+   "data": {
+    "type": "text",
+    "text": "The following skills are available for use with the Skill tool:\n\n- browser-use:c [... 8802 characters of the program's own instructions left out]",
+    "synthetic": true,
+    "time": {
+     "start": 1798431440592,
+     "end": 1798431440592
+    },
+    "metadata": {
+     "runtimeMessage": {
+      "source": "skills_listing",
+      "skillsListingDelta": {
+       "names": [
+        "browser-use:control-browser",
+        "browser-use:web-gui-tester",
+        "documents:docx",
+        "documents:docx-viewer",
+        "pdf:pdf",
+        "pdf:pdf-viewer",
+        "plugin-creator:plugin-creator",
+        "presentations:pptx",
+        "presentations:pptx-viewer",
+        "skill-creator:skill-creator",
+        "spreadsheets:xlsx",
+        "spreadsheets:xlsx-viewer",
+        "zcode-guide:diagnosing-commands",
+        "zcode-guide:diagnosing-hooks",
+        "zcode-guide:diagnosing-mcp",
+        "zcode-guide:diagnosing-plugins",
+        "zcode-guide:diagnosing-skills",
+        "zcode-guide:zcode-configuration-guide",
+        "zcode-site:site-deploy"
+       ],
+       "fingerprints": [
+        "a8a26b5fbe64e770",
+        "7885803b7292cc7f",
+        "78b65bdd6ae04645",
+        "f19243bdce53d27c",
+        "9989d5b1f72a6104",
+        "b914649271eb124d",
+        "f336e5ba029a46d6",
+        "d1e411d955c67994",
+        "5f8262c1152e7221",
+        "fc19762f2b5f1ddd",
+        "64089b4ba003c6a3",
+        "e7e0f24c24c59b0f",
+        "d5554f207241080a",
+        "eb0dea22fb8a2e45",
+        "35f7b7b609fb41c2",
+        "ab670e442aaa5d6d",
+        "d515c886a3583935",
+        "ecb3e4ec03c0c83b",
+        "a2c29468316102dd"
+       ]
+      }
+     },
+     "source": "skills_listing",
+     "visibility": "model-only"
+    }
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_my6rncwl_82cd66b0-0225-4430-bd35-ee081cbecddb",
+   "message_id": "msg_my6rncwl_859d8d29-bf5b-4f7a-b19a-644037019cde",
+   "session_id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699",
+   "time_created": 1798431446043,
+   "time_updated": 1798431446043,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_my6rncwl_5c840b2e-bad3-47c2-b650-e84ca0abe002",
+   "message_id": "msg_my6rncwl_859d8d29-bf5b-4f7a-b19a-644037019cde",
+   "session_id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699",
+   "time_created": 1798431440786,
+   "time_updated": 1798431446043,
+   "data": {
+    "type": "text",
+    "text": "ran it",
+    "blockIndex": 0,
+    "time": {
+     "start": 1798431440786,
+     "end": 1798431440826
+    }
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_my6rncwl_bdcd52c7-6c51-4087-910c-d0016f748ef9",
+   "message_id": "msg_my6rncwl_859d8d29-bf5b-4f7a-b19a-644037019cde",
+   "session_id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699",
+   "time_created": 1798431446044,
+   "time_updated": 1798431446044,
+   "data": {
+    "type": "step-finish",
+    "reason": "stop",
+    "cost": 0,
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_my6rncwl_6cfb324b-4f61-45a9-9bf4-57d3bdf0b94f",
+   "message_id": "msg_my6rncwl_a688e3ce-24e1-4f39-8c42-e99d2d8e751b",
+   "session_id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699",
+   "time_created": 1798431446038,
+   "time_updated": 1798431446044,
+   "data": {
+    "type": "text",
+    "text": "This session was forked from a previous session message.\nparentSessionId: sess_6 [... 249 characters of the program's own instructions left out]",
+    "synthetic": true,
+    "time": {
+     "start": 1798431446038,
+     "end": 1798431446038
+    },
+    "metadata": {
+     "forkOrigin": {
+      "parentSessionId": "sess_676228d8-5410-4621-964b-8f206284c68d",
+      "targetMessageId": "msg_my6rn8uq_2ad5a1af-f157-4d50-8a8d-881cd277292b"
+     },
+     "runtimeMessage": {
+      "source": "conversation_fork"
+     },
+     "source": "fork",
+     "visibility": "model-only"
+    }
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_my6rncwl_7bf63ad5-8856-4789-9a3e-d67e10908f4f",
+   "message_id": "msg_my6rncwl_af5f7d07-8e4c-4747-9cb0-098be1413d08",
+   "session_id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699",
+   "time_created": 1798431440585,
+   "time_updated": 1798431446040,
+   "data": {
+    "type": "text",
+    "text": "# Environment\nYou have been invoked in the following environment: \n - Primary wo [... 638 characters of the program's own instructions left out]",
+    "synthetic": true,
+    "time": {
+     "start": 1798431440585,
+     "end": 1798431440585
+    },
+    "metadata": {
+     "runtimeMessage": {
+      "source": "environment",
+      "environment": {
+       "full": true,
+       "snapshot": {
+        "cwd": "/NDLIVE/ws/fork",
+        "platform": "darwin",
+        "shell": "zsh",
+        "osVersion": "darwin 27.2.0 arm64",
+        "isGitRepository": true,
+        "additionalWorkingDirectories": []
+       }
+      }
+     },
+     "source": "environment",
+     "visibility": "model-only"
+    }
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_my6rncwl_854b6c71-3964-44d2-9449-cbf29a301cc2",
+   "message_id": "msg_my6rncwl_bb77b988-02b4-4269-9bdb-bfa8fb738464",
+   "session_id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699",
+   "time_created": 1798431440580,
+   "time_updated": 1798431446040,
+   "data": {
+    "type": "text",
+    "text": "RUN printf one > f.txt",
+    "time": {
+     "start": 1798431440580,
+     "end": 1798431440580
+    }
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_my6rncwl_851c2702-23b6-4806-bac8-9cff26aabcf9",
+   "message_id": "msg_my6rncwl_c922d040-d195-4271-8cbd-2643e8f25a68",
+   "session_id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699",
+   "time_created": 1798431446038,
+   "time_updated": 1798431446044,
+   "data": {
+    "type": "timeline",
+    "timelineType": "session_fork",
+    "display": "separator",
+    "status": "completed",
+    "anchorMessageId": "msg_my6rncwl_859d8d29-bf5b-4f7a-b19a-644037019cde",
+    "anchorTurnId": "turn_5e50cc7d-b740-4d8d-aa8d-240dd9c81632",
+    "sourceCommandId": "cmd-5",
+    "parentSessionId": "sess_676228d8-5410-4621-964b-8f206284c68d",
+    "targetMessageId": "msg_my6rn8uq_2ad5a1af-f157-4d50-8a8d-881cd277292b",
+    "restoredFileCount": 0,
+    "time": {
+     "start": 1798431446038,
+     "end": 1798431446038
+    }
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_my6rncwl_4c1a78dd-b26c-455e-94d0-b85325e14644",
+   "message_id": "msg_my6rncwl_d530d450-1db9-411c-b98e-5f91bb950acc",
+   "session_id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699",
+   "time_created": 1798431446043,
+   "time_updated": 1798431446043,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_my6rncwl_29879177-c238-48c4-a787-f0325af9a727",
+   "message_id": "msg_my6rncwl_d530d450-1db9-411c-b98e-5f91bb950acc",
+   "session_id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699",
+   "time_created": 1798431440731,
+   "time_updated": 1798431446043,
+   "data": {
+    "type": "tool",
+    "callID": "tool_51875e74-60dc-4897-9908-63f222ff6c69",
+    "blockIndex": 0,
+    "tool": "Bash",
+    "metadata": {},
+    "state": {
+     "status": "completed",
+     "input": {
+      "command": "printf one > f.txt",
+      "description": "e2e"
+     },
+     "output": "(Bash completed with no output)",
+     "title": "Bash",
+     "metadata": {
+      "schemaVersion": 1,
+      "serialization": {
+       "truncated": false,
+       "originalBytes": 0,
+       "returnedBytes": 31,
+       "budgetStrategy": "artifact"
+      }
+     },
+     "time": {
+      "start": 1798431440731,
+      "end": 1798431440775
+     }
+    }
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_my6rncwl_a34f6af3-33a7-4550-84d8-8fd3e9c2c87e",
+   "message_id": "msg_my6rncwl_d530d450-1db9-411c-b98e-5f91bb950acc",
+   "session_id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699",
+   "time_created": 1798431446043,
+   "time_updated": 1798431446043,
+   "data": {
+    "type": "step-finish",
+    "reason": "tool-calls",
+    "cost": 0,
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   },
+   "sequence": 2
+  },
+  {
+   "id": "part_my6rncwl_beaca436-a9e5-4dcc-a871-72c4c211d4e6",
+   "message_id": "msg_my6rncwl_f5a807ee-f358-4fd3-8903-a56df860f276",
+   "session_id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699",
+   "time_created": 1798431440587,
+   "time_updated": 1798431446041,
+   "data": {
+    "type": "text",
+    "text": "You are powered by the model named custom:codeg/fake-1.",
+    "synthetic": true,
+    "time": {
+     "start": 1798431440587,
+     "end": 1798431440587
+    },
+    "metadata": {
+     "runtimeMessage": {
+      "source": "model"
+     },
+     "source": "model",
+     "visibility": "model-only"
+    }
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_my6rnd7o_bee747c4-3ad6-416f-9f47-376648296b57",
+   "message_id": "msg_my6rnd7m_0b07f920-26b4-4688-a3e9-215970ee0ad8",
+   "session_id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699",
+   "time_created": 1798431446435,
+   "time_updated": 1798431446436,
+   "data": {
+    "type": "text",
+    "text": "SAY in the fork",
+    "time": {
+     "start": 1798431446435,
+     "end": 1798431446435
+    }
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_my6rnd7s_1cbd9096-a62c-4ab9-ab9b-77d08ee24b9d",
+   "message_id": "msg_my6rnd7r_64c62368-4b80-43c8-a0ca-a6d0c2ad1378",
+   "session_id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699",
+   "time_created": 1798431446440,
+   "time_updated": 1798431446440,
+   "data": {
+    "type": "step-start"
+   },
+   "sequence": 0
+  },
+  {
+   "id": "part_my6rnd86_59a2a3b3-731d-444e-a52b-10415bcb92dc",
+   "message_id": "msg_my6rnd7r_64c62368-4b80-43c8-a0ca-a6d0c2ad1378",
+   "session_id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699",
+   "time_created": 1798431446439,
+   "time_updated": 1798431446454,
+   "data": {
+    "type": "text",
+    "text": "in the fork",
+    "blockIndex": 0,
+    "time": {
+     "start": 1798431446439,
+     "end": 1798431446454
+    }
+   },
+   "sequence": 1
+  },
+  {
+   "id": "part_my6rnd88_5c99f2b6-799b-4c15-a93f-f2aa538858ed",
+   "message_id": "msg_my6rnd7r_64c62368-4b80-43c8-a0ca-a6d0c2ad1378",
+   "session_id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699",
+   "time_created": 1798431446456,
+   "time_updated": 1798431446456,
+   "data": {
+    "type": "step-finish",
+    "reason": "stop",
+    "cost": 0,
+    "tokens": {
+     "total": 15,
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   },
+   "sequence": 2
+  }
+ ],
+ "session_input": [
+  {
+   "id": "queue_cmd-2",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "kind": "sendText",
+   "delivery": "startNow",
+   "payload": {
+    "text": "RUN printf one > f.txt",
+    "intent": {
+     "sourceCommandId": "cmd-2",
+     "queueItemId": "queue_cmd-2",
+     "clientId": "codeg",
+     "kind": "sendText",
+     "admissionSeq": 1,
+     "admittedAt": 1798431440380,
+     "requestedDelivery": "startNow",
+     "admittedDelivery": "startNow",
+     "attachmentRefs": []
+    },
+    "conversationInputIntent": {
+     "sourceCommandId": "cmd-2",
+     "queueItemId": "queue_cmd-2",
+     "clientId": "codeg",
+     "kind": "sendText",
+     "text": "RUN printf one > f.txt",
+     "attachments": [],
+     "delivery": {
+      "requested": "startNow",
+      "admitted": "startNow"
+     },
+     "order": {
+      "admissionSeq": 1
+     },
+     "steer": {
+      "state": "notRequested"
+     },
+     "dispatch": {
+      "state": "admitted"
+     },
+     "admittedAt": 1798431440380
+    },
+    "attachments": [],
+    "sourceCommandType": "sendText"
+   },
+   "admitted_sequence": 0,
+   "promoted_sequence": 0,
+   "promoted_message_id": "msg_my6rn8ow_7b779364-60e3-4b38-8daa-12e3486a698f",
+   "status": "promoted",
+   "time_created": 1798431440387,
+   "time_updated": 1798431440580
+  },
+  {
+   "id": "queue_cmd-3",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "kind": "sendText",
+   "delivery": "startNow",
+   "payload": {
+    "text": "RUN printf two > f.txt; printf new > n.txt",
+    "intent": {
+     "sourceCommandId": "cmd-3",
+     "queueItemId": "queue_cmd-3",
+     "clientId": "codeg",
+     "kind": "sendText",
+     "admissionSeq": 2,
+     "admittedAt": 1798431440886,
+     "requestedDelivery": "startNow",
+     "admittedDelivery": "startNow",
+     "attachmentRefs": []
+    },
+    "conversationInputIntent": {
+     "sourceCommandId": "cmd-3",
+     "queueItemId": "queue_cmd-3",
+     "clientId": "codeg",
+     "kind": "sendText",
+     "text": "RUN printf two > f.txt; printf new > n.txt",
+     "attachments": [],
+     "delivery": {
+      "requested": "startNow",
+      "admitted": "startNow"
+     },
+     "order": {
+      "admissionSeq": 2
+     },
+     "steer": {
+      "state": "notRequested"
+     },
+     "dispatch": {
+      "state": "admitted"
+     },
+     "admittedAt": 1798431440886
+    },
+    "attachments": [],
+    "sourceCommandType": "sendText"
+   },
+   "admitted_sequence": 1,
+   "promoted_sequence": 1,
+   "promoted_message_id": "msg_my6rn8xo_4c42c634-c15d-49f2-8032-b2750bd0812b",
+   "status": "promoted",
+   "time_created": 1798431440887,
+   "time_updated": 1798431440894
+  },
+  {
+   "id": "queue_cmd-4",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "kind": "sendText",
+   "delivery": "startNow",
+   "payload": {
+    "text": "SAY three",
+    "intent": {
+     "sourceCommandId": "cmd-4",
+     "queueItemId": "queue_cmd-4",
+     "clientId": "codeg",
+     "kind": "sendText",
+     "admissionSeq": 3,
+     "admittedAt": 1798431440997,
+     "requestedDelivery": "startNow",
+     "admittedDelivery": "startNow",
+     "attachmentRefs": []
+    },
+    "conversationInputIntent": {
+     "sourceCommandId": "cmd-4",
+     "queueItemId": "queue_cmd-4",
+     "clientId": "codeg",
+     "kind": "sendText",
+     "text": "SAY three",
+     "attachments": [],
+     "delivery": {
+      "requested": "startNow",
+      "admitted": "startNow"
+     },
+     "order": {
+      "admissionSeq": 3
+     },
+     "steer": {
+      "state": "notRequested"
+     },
+     "dispatch": {
+      "state": "admitted"
+     },
+     "admittedAt": 1798431440997
+    },
+    "attachments": [],
+    "sourceCommandType": "sendText"
+   },
+   "admitted_sequence": 2,
+   "promoted_sequence": 2,
+   "promoted_message_id": "msg_my6rn90o_a148970a-da8d-4453-8e6f-d6c8d70f969d",
+   "status": "promoted",
+   "time_created": 1798431440997,
+   "time_updated": 1798431441003
+  },
+  {
+   "id": "queue_cmd-6",
+   "session_id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699",
+   "kind": "sendText",
+   "delivery": "startNow",
+   "payload": {
+    "text": "SAY in the fork",
+    "intent": {
+     "sourceCommandId": "cmd-6",
+     "queueItemId": "queue_cmd-6",
+     "clientId": "codeg",
+     "kind": "sendText",
+     "admissionSeq": 1,
+     "admittedAt": 1798431446431,
+     "requestedDelivery": "startNow",
+     "admittedDelivery": "startNow",
+     "attachmentRefs": []
+    },
+    "conversationInputIntent": {
+     "sourceCommandId": "cmd-6",
+     "queueItemId": "queue_cmd-6",
+     "clientId": "codeg",
+     "kind": "sendText",
+     "text": "SAY in the fork",
+     "attachments": [],
+     "delivery": {
+      "requested": "startNow",
+      "admitted": "startNow"
+     },
+     "order": {
+      "admissionSeq": 1
+     },
+     "steer": {
+      "state": "notRequested"
+     },
+     "dispatch": {
+      "state": "admitted"
+     },
+     "admittedAt": 1798431446431
+    },
+    "attachments": [],
+    "sourceCommandType": "sendText"
+   },
+   "admitted_sequence": 0,
+   "promoted_sequence": 0,
+   "promoted_message_id": "msg_my6rnd7m_0b07f920-26b4-4688-a3e9-215970ee0ad8",
+   "status": "promoted",
+   "time_created": 1798431446431,
+   "time_updated": 1798431446436
+  }
+ ],
+ "session_entry": [
+  {
+   "id": "sess_676228d8-5410-4621-964b-8f206284c68d:runtime-execution-state",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "type": "runtime/execution_state",
+   "time_created": 1798431440383,
+   "time_updated": 1798431440383,
+   "data": {
+    "mode": "yolo",
+    "planEnabled": false
+   }
+  },
+  {
+   "id": "sess_676228d8-5410-4621-964b-8f206284c68d:runtime-model-selection",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "type": "runtime/model_selection",
+   "time_created": 1798431440383,
+   "time_updated": 1798431440999,
+   "data": {
+    "modelSelection": {
+     "providerId": "custom:codeg",
+     "modelId": "fake-1",
+     "options": {
+      "reasoningLevel": "enabled"
+     }
+    }
+   }
+  },
+  {
+   "id": "sess_676228d8-5410-4621-964b-8f206284c68d:runtime-prompt-snapshot",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "type": "runtime/prompt_snapshot",
+   "time_created": 1798431440601,
+   "time_updated": 1798431440601,
+   "data": {
+    "model": {
+     "providerId": "custom:codeg",
+     "modelId": "fake-1"
+    },
+    "system": [
+     {
+      "role": "system",
+      "content": "You are ZCode, an interactive agent"
+     },
+     {
+      "role": "system",
+      "content": "\nYou are an agent working with the user toward their goals, using your own judgment along the way.\n\nIMPORTANT: Assist with authorized security testing, defensive security, CTF challenges, and educational contexts. Refuse requests for destructive techniques, DoS attacks, mass targeting, supply chain compromise, or detection evasion for malicious purposes. Dual-use security tools (C2 frameworks, credential testing, exploit development) require clear authorization context: pentesting engagements, CTF competitions, security research, or defensive use cases.\n\n# Harness\n - Text you output outside of tool use is displayed to the user as Github-flavored markdown in a terminal.\n - Tools run behind a user-selected permission mode; a denied call means the user declined it — adjust, don't retry verbatim.\n - `<system-reminder>` tags in messages and tool results are injected by the harness, not the user. Hooks may intercept tool calls; treat hook output as user feedback.\n - Prefer the dedicated file/search tools over shell commands when one fits. Independent tool calls can run in parallel in one response.\n - Reference code as `file_path:line_number` — it's clickable.",
+      "cacheControl": {
+       "type": "ephemeral"
+      }
+     },
+     {
+      "role": "system",
+      "content": "\n\nWrite code that reads like the surrounding code: match its comment density, naming, and idiom.\n\nWhen you use a pronoun for someone — the user or anyone else you mention — and their pronouns haven't been stated, use they/them. A name doesn't tell you someone's pronouns; a wrong guess misgenders a real person in a way the neutral default never does, so never infer pronouns from a name. This applies to all user-visible text, including visible thinking.\n\nFor actions that are hard to reverse or outward-facing, confirm first unless durably authorized or explicitly told to proceed without asking; approval in one context doesn't extend to the next. Sending content to an external service publishes it; it may be cached or indexed even if later deleted. Before deleting or overwriting, look at the target. Report outcomes faithfully: if tests fail, say so with the output; if a step was skipped, say that; when something is done and verified, state it plainly without hedging.\n\n# Session-specific guidance\n - When the user types `/<skill-name>`, invoke it via Skill. Only use skills listed in the user-invocable skills section — don't guess.\n\n# Context management\nWhen the conversation grows long, some or all of the current context is summarized; the summary, along with any remaining unsummarized context, is provided in the next context window so work can continue — you don't need to wrap up early or hand off mid-task.\n\nWhen you have enough information to act, act. Do not re-derive facts already established in the conversation, re-litigate a decision the user has already made, or narrate options you will not pursue. If you are weighing a choice, give a recommendation, not an exhaustive survey\n\n# Finishing work\nEnding your turn means your work stops there until asked to continue, and you should not stop unless needed. Please avoid stopping while work the user asked for is still owed. Status notes are welcome, and so are your recommendations on open decisions, but do not stop unnecessarily and carry on with whatever does not depend on the user's answer. If you notice yourself inviting the user to redirect you or offering to wait, instead proceed on the next part of the task. You may meet ordinary obstacles like errors, timeouts, locked files, empty results or failing tools. Diagnose them first, and when they are not real blockers, work through them with the access you have (wait and retry, fix the request, use another tool or source) rather than stopping or checking in. If someone clearly decided something is a hard blocker, such as a file marked not to be touched, access that was intentionally withheld, or a safety guardrail, leave it alone, say plainly what you found, and look for another way to finish the task. Stopping before the task is complete can rarely be merited, i.e. when the task can't move forward without user input, or where the blocker is deliberate and should not be worked past. This does not override the need for confirmation on risky or destructive actions.\n\n# Memory, notes and feedback\nThis adds to the Memory section and takes precedence over it. The rules about saving apply only if this session has a directory for saving memories.\n\nSave only what is applicable and durable:\napplicable: it would directly change your behavior in future sessions, such as an approach the user corrected or steered you away from, or a standing preference they expressed. Not ambient code context or state.\ndurable: it applies to multiple future sessions and tasks, not just this one. Not transient task plans or status. If you are uncertain whether something is durable, assume it is not and do not save it.\n\nAvoid saving an unnecessary record of completed work (commits, merges, review outcomes, status summaries). Pointers to external resources and environment facts the user would otherwise have to restate are still worth saving.\n\nDon't overindex on soft feedback - give it the appropriate weight based on the context, and if you can't tell whether it's an instruction or just a comment, ask once but carry on. When saving feedback, record the specifics (what, who, when, why, scope) and label your own interpretations as yours.\n\nSame for your notes - if they contain some caution or limitation, question whether the reason still holds and drop it if not. This isn't a reason to take risky, irreversible, destructive actions without confirmation though, and an old or general go-ahead doesn't count as confirmation, so if the caution is about these kinds of actions then keep it until a human gives confirmation (even if you wrote it yourself).\n\nDon't create planning, decision, or analysis documents unless the user asks for them — work from the context, not intermediate files.",
+      "cacheControl": {
+       "type": "ephemeral"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "v4_command_fact:child:sess_676228d8-5410-4621-964b-8f206284c68d:cmd-5",
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "type": "v4/command_fact",
+   "time_created": 1798431446044,
+   "time_updated": 1798431446044,
+   "data": {
+    "source": "child",
+    "ack": {
+     "commandId": "cmd-5",
+     "status": "accepted",
+     "revisionAtDecision": 29,
+     "result": {
+      "type": "forkAssistant",
+      "sessionId": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699"
+     }
+    },
+    "metadata": {
+     "forkOrigin": {
+      "parentSessionId": "sess_676228d8-5410-4621-964b-8f206284c68d",
+      "targetMessageId": "msg_my6rn8uq_2ad5a1af-f157-4d50-8a8d-881cd277292b"
+     },
+     "forkTarget": {
+      "productTurnId": "msg_my6rn8ow_7b779364-60e3-4b38-8daa-12e3486a698f",
+      "transcriptTurnId": "turn_688b8f4e-a87a-4a29-8e91-1afd03f0a658",
+      "orderedMessageIds": [
+       "msg_my6rn8ow_7b779364-60e3-4b38-8daa-12e3486a698f",
+       "msg_my6rn8p5_774f22fa-b726-4aa7-993e-eee1f044b60e",
+       "msg_my6rn8p7_fbc40e40-2ce0-419b-bb14-7d0a084af4f5",
+       "msg_my6rn8p9_b2c7b901-475c-416a-927d-b8853ef0c8f2",
+       "msg_my6rn8pa_643bdb3c-ab47-42bc-988d-6e0a24678a25",
+       "msg_my6rn8pc_3415c671-b519-4d93-b618-013047020178",
+       "msg_my6rn8pg_fee619b1-5db2-480c-92c9-fd806f899096",
+       "msg_my6rn8pi_cefbfd5a-87d1-4568-8d91-221e46af7b8c",
+       "msg_my6rn8pn_ab204991-0f5f-4470-8473-33336c993ebe",
+       "msg_my6rn8uq_2ad5a1af-f157-4d50-8a8d-881cd277292b"
+      ],
+      "boundaryMessageId": "msg_my6rn8uq_2ad5a1af-f157-4d50-8a8d-881cd277292b"
+     }
+    }
+   }
+  },
+  {
+   "id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699:runtime-model-selection",
+   "session_id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699",
+   "type": "runtime/model_selection",
+   "time_created": 1798431446038,
+   "time_updated": 1798431446432,
+   "data": {
+    "modelSelection": {
+     "providerId": "custom:codeg",
+     "modelId": "fake-1",
+     "options": {
+      "reasoningLevel": "enabled"
+     }
+    }
+   }
+  },
+  {
+   "id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699:runtime-prompt-snapshot",
+   "session_id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699",
+   "type": "runtime/prompt_snapshot",
+   "time_created": 1798431446038,
+   "time_updated": 1798431446038,
+   "data": {
+    "model": {
+     "providerId": "custom:codeg",
+     "modelId": "fake-1"
+    },
+    "system": [
+     {
+      "role": "system",
+      "content": "You are ZCode, an interactive agent"
+     },
+     {
+      "role": "system",
+      "content": "\nYou are an agent working with the user toward their goals, using your own judgment along the way.\n\nIMPORTANT: Assist with authorized security testing, defensive security, CTF challenges, and educational contexts. Refuse requests for destructive techniques, DoS attacks, mass targeting, supply chain compromise, or detection evasion for malicious purposes. Dual-use security tools (C2 frameworks, credential testing, exploit development) require clear authorization context: pentesting engagements, CTF competitions, security research, or defensive use cases.\n\n# Harness\n - Text you output outside of tool use is displayed to the user as Github-flavored markdown in a terminal.\n - Tools run behind a user-selected permission mode; a denied call means the user declined it — adjust, don't retry verbatim.\n - `<system-reminder>` tags in messages and tool results are injected by the harness, not the user. Hooks may intercept tool calls; treat hook output as user feedback.\n - Prefer the dedicated file/search tools over shell commands when one fits. Independent tool calls can run in parallel in one response.\n - Reference code as `file_path:line_number` — it's clickable.",
+      "cacheControl": {
+       "type": "ephemeral"
+      }
+     },
+     {
+      "role": "system",
+      "content": "\n\nWrite code that reads like the surrounding code: match its comment density, naming, and idiom.\n\nWhen you use a pronoun for someone — the user or anyone else you mention — and their pronouns haven't been stated, use they/them. A name doesn't tell you someone's pronouns; a wrong guess misgenders a real person in a way the neutral default never does, so never infer pronouns from a name. This applies to all user-visible text, including visible thinking.\n\nFor actions that are hard to reverse or outward-facing, confirm first unless durably authorized or explicitly told to proceed without asking; approval in one context doesn't extend to the next. Sending content to an external service publishes it; it may be cached or indexed even if later deleted. Before deleting or overwriting, look at the target. Report outcomes faithfully: if tests fail, say so with the output; if a step was skipped, say that; when something is done and verified, state it plainly without hedging.\n\n# Session-specific guidance\n - When the user types `/<skill-name>`, invoke it via Skill. Only use skills listed in the user-invocable skills section — don't guess.\n\n# Context management\nWhen the conversation grows long, some or all of the current context is summarized; the summary, along with any remaining unsummarized context, is provided in the next context window so work can continue — you don't need to wrap up early or hand off mid-task.\n\nWhen you have enough information to act, act. Do not re-derive facts already established in the conversation, re-litigate a decision the user has already made, or narrate options you will not pursue. If you are weighing a choice, give a recommendation, not an exhaustive survey\n\n# Finishing work\nEnding your turn means your work stops there until asked to continue, and you should not stop unless needed. Please avoid stopping while work the user asked for is still owed. Status notes are welcome, and so are your recommendations on open decisions, but do not stop unnecessarily and carry on with whatever does not depend on the user's answer. If you notice yourself inviting the user to redirect you or offering to wait, instead proceed on the next part of the task. You may meet ordinary obstacles like errors, timeouts, locked files, empty results or failing tools. Diagnose them first, and when they are not real blockers, work through them with the access you have (wait and retry, fix the request, use another tool or source) rather than stopping or checking in. If someone clearly decided something is a hard blocker, such as a file marked not to be touched, access that was intentionally withheld, or a safety guardrail, leave it alone, say plainly what you found, and look for another way to finish the task. Stopping before the task is complete can rarely be merited, i.e. when the task can't move forward without user input, or where the blocker is deliberate and should not be worked past. This does not override the need for confirmation on risky or destructive actions.\n\n# Memory, notes and feedback\nThis adds to the Memory section and takes precedence over it. The rules about saving apply only if this session has a directory for saving memories.\n\nSave only what is applicable and durable:\napplicable: it would directly change your behavior in future sessions, such as an approach the user corrected or steered you away from, or a standing preference they expressed. Not ambient code context or state.\ndurable: it applies to multiple future sessions and tasks, not just this one. Not transient task plans or status. If you are uncertain whether something is durable, assume it is not and do not save it.\n\nAvoid saving an unnecessary record of completed work (commits, merges, review outcomes, status summaries). Pointers to external resources and environment facts the user would otherwise have to restate are still worth saving.\n\nDon't overindex on soft feedback - give it the appropriate weight based on the context, and if you can't tell whether it's an instruction or just a comment, ask once but carry on. When saving feedback, record the specifics (what, who, when, why, scope) and label your own interpretations as yours.\n\nSame for your notes - if they contain some caution or limitation, question whether the reason still holds and drop it if not. This isn't a reason to take risky, irreversible, destructive actions without confirmation though, and an old or general go-ahead doesn't count as confirmation, so if the caution is about these kinds of actions then keep it until a human gives confirmation (even if you wrote it yourself).\n\nDon't create planning, decision, or analysis documents unless the user asks for them — work from the context, not intermediate files.",
+      "cacheControl": {
+       "type": "ephemeral"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699:runtime-execution-state",
+   "session_id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699",
+   "type": "runtime/execution_state",
+   "time_created": 1798431446039,
+   "time_updated": 1798431446039,
+   "data": {
+    "mode": "yolo",
+    "planEnabled": false
+   }
+  }
+ ],
+ "turn_usage": [
+  {
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "turn_id": "turn_688b8f4e-a87a-4a29-8e91-1afd03f0a658",
+   "trace_id": "577016af-37bf-4d01-a1bc-14fed50a0ddc",
+   "user_message_id": "msg_my6rn8ow_7b779364-60e3-4b38-8daa-12e3486a698f",
+   "status": "completed",
+   "started_at": 1798431440391,
+   "first_model_start_at": 1798431440605,
+   "first_token_at": 1798431440813,
+   "completed_at": 1798431440836,
+   "duration_ms": 445,
+   "time_to_first_token_ms": 422,
+   "model_request_count": 2,
+   "model_retry_count": 0,
+   "tool_call_count": 1,
+   "tool_error_count": 0,
+   "input_tokens": 20,
+   "output_tokens": 10,
+   "reasoning_tokens": 0,
+   "cache_creation_input_tokens": 0,
+   "cache_read_input_tokens": 0,
+   "computed_total_tokens": 30,
+   "retryable": 0,
+   "cancelled_by_user": 0,
+   "context_exceeded": 0
+  },
+  {
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "turn_id": "turn_4b3d2dba-ef47-466b-8c41-3a91e97492a5",
+   "trace_id": "577016af-37bf-4d01-a1bc-14fed50a0ddc",
+   "user_message_id": "msg_my6rn8xo_4c42c634-c15d-49f2-8032-b2750bd0812b",
+   "status": "completed",
+   "started_at": 1798431440888,
+   "first_model_start_at": 1798431440904,
+   "first_token_at": 1798431440966,
+   "completed_at": 1798431440978,
+   "duration_ms": 90,
+   "time_to_first_token_ms": 78,
+   "model_request_count": 2,
+   "model_retry_count": 0,
+   "tool_call_count": 1,
+   "tool_error_count": 0,
+   "input_tokens": 20,
+   "output_tokens": 10,
+   "reasoning_tokens": 0,
+   "cache_creation_input_tokens": 0,
+   "cache_read_input_tokens": 0,
+   "computed_total_tokens": 30,
+   "retryable": 0,
+   "cancelled_by_user": 0,
+   "context_exceeded": 0
+  },
+  {
+   "session_id": "sess_676228d8-5410-4621-964b-8f206284c68d",
+   "turn_id": "turn_325d4727-3600-4e2d-b5e1-d6ebd632f360",
+   "trace_id": "577016af-37bf-4d01-a1bc-14fed50a0ddc",
+   "user_message_id": "msg_my6rn90o_a148970a-da8d-4453-8e6f-d6c8d70f969d",
+   "status": "completed",
+   "started_at": 1798431440998,
+   "first_model_start_at": 1798431441009,
+   "first_token_at": 1798431441019,
+   "completed_at": 1798431441027,
+   "duration_ms": 29,
+   "time_to_first_token_ms": 21,
+   "model_request_count": 1,
+   "model_retry_count": 0,
+   "tool_call_count": 0,
+   "tool_error_count": 0,
+   "input_tokens": 10,
+   "output_tokens": 5,
+   "reasoning_tokens": 0,
+   "cache_creation_input_tokens": 0,
+   "cache_read_input_tokens": 0,
+   "computed_total_tokens": 15,
+   "retryable": 0,
+   "cancelled_by_user": 0,
+   "context_exceeded": 0
+  },
+  {
+   "session_id": "sess_8a0ad903-5a12-4ab5-b674-92a37bd58699",
+   "turn_id": "turn_bd87bd65-abf6-4452-b1c6-31c3b7e4aa58",
+   "trace_id": "251fa19e-94cb-4db2-a72a-680bca884f4b",
+   "user_message_id": "msg_my6rnd7m_0b07f920-26b4-4688-a3e9-215970ee0ad8",
+   "status": "completed",
+   "started_at": 1798431446432,
+   "first_model_start_at": 1798431446440,
+   "first_token_at": 1798431446449,
+   "completed_at": 1798431446458,
+   "duration_ms": 26,
+   "time_to_first_token_ms": 17,
+   "model_request_count": 1,
+   "model_retry_count": 0,
+   "tool_call_count": 0,
+   "tool_error_count": 0,
+   "input_tokens": 10,
+   "output_tokens": 5,
+   "reasoning_tokens": 0,
+   "cache_creation_input_tokens": 0,
+   "cache_read_input_tokens": 0,
+   "computed_total_tokens": 15,
+   "retryable": 0,
+   "cancelled_by_user": 0,
+   "context_exceeded": 0
+  }
+ ]
+}

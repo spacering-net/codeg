@@ -2,14 +2,17 @@
 
 import { useEffect, useRef } from "react"
 
-import { getFolderConversation } from "@/lib/api"
+import { userTurnsOfTimeline } from "@/lib/adapters/timeline-turns"
+import type { Item } from "@/lib/agent-contract"
+import { getConversationTranscript } from "@/lib/api/history-transcript"
 import {
   forgetSentEdit,
+  historyHoldsEdit,
   sentEditsOf,
   takeSentEdit,
-  transcriptHoldsEdit,
   type SentEdit,
 } from "@/lib/sent-edits"
+import type { MessageTurn } from "@/lib/types"
 import { getRuntimeSession } from "@/stores/conversation-runtime-store"
 
 /** How long after its send an edited message may still be missing from the
@@ -18,19 +21,37 @@ export const EDIT_RECORD_GRACE_MS = 10_000
 const READ_INTERVAL_MS = 2_500
 /** Reads that fail say nothing either way; the next opening tries again. */
 const MAX_READS = 12
-/** Enough to reach back past the edited message to the one before it. */
-const TAIL_TURNS = 200
+const REPLY: readonly Item["type"][] = [
+  "assistant_text",
+  "reasoning",
+  "tool_call",
+]
 
-/** The agent answered the message in this tab, so it has it. */
+/** The agent answered the message, so it has it. The message alone proves
+ *  nothing: the live transcript shows it from its send on. */
 function answeredHere(runtimeId: number, editId: string): boolean {
-  const turns = getRuntimeSession(runtimeId)?.localTurns ?? []
-  const at = turns.findIndex((turn) => turn.id === editId)
-  return at !== -1 && turns[at + 1]?.role === "assistant"
+  const items = getRuntimeSession(runtimeId)?.transcript?.items ?? []
+  const at = items.findIndex(
+    (item) => item.type === "user_message" && item.op_id === editId
+  )
+  if (at === -1) return false
+  const next = items
+    .slice(at + 1)
+    .find((item) => item.type === "user_message" || REPLY.includes(item.type))
+  return next !== undefined && next.type !== "user_message"
+}
+
+/** The newest user messages the agent's own history holds, oldest first. */
+async function recordedPrompts(conversationId: number): Promise<MessageTurn[]> {
+  const { items } = await getConversationTranscript(conversationId)
+  return userTurnsOfTimeline([
+    { key: "history", turn: null, items: items ?? [], live: false },
+  ])
 }
 
 /**
  * Settle the edited messages sent in this conversation (`@/lib/sent-edits`):
- * once no turn runs, each is looked up in the transcript, and one the agent
+ * once no turn runs, each is looked up in the agent's history, and one it
  * never wrote down is handed to `onUnrecorded`. Runs in the tab that sent the
  * edit and, if that was closed first, in the one that opens the conversation
  * next.
@@ -77,19 +98,14 @@ export function useUnrecordedEdits({
       if (edits.length === 0) return
       reads += 1
       const readAt = Date.now()
-      const turns = await getFolderConversation(conversationId, {
-        tailTurns: TAIL_TURNS,
-      }).then(
-        (detail) => detail.turns,
-        () => null
-      )
+      const prompts = await recordedPrompts(conversationId).catch(() => null)
       if (cancelled || waitsForPage()) return
       let waiting = false
       for (const edit of edits) {
         const age = readAt - edit.sentAt
-        if (turns && transcriptHoldsEdit(turns, edit)) {
+        if (prompts && historyHoldsEdit(prompts, edit)) {
           forgetSentEdit(edit.id)
-        } else if (turns && (age < 0 || age >= EDIT_RECORD_GRACE_MS)) {
+        } else if (prompts && (age < 0 || age >= EDIT_RECORD_GRACE_MS)) {
           const taken = takeSentEdit(edit.id)
           if (taken) onUnrecordedRef.current(taken)
         } else {

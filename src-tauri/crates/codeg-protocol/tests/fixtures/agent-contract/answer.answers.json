@@ -1,0 +1,7 @@
+{
+  "type": "answers",
+  "answers": [
+    { "question_id": "q1", "labels": ["SQLite (Recommended)"] },
+    { "question_id": "q2", "labels": ["sk-typed-by-user"] }
+  ]
+}

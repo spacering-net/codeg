@@ -4,14 +4,13 @@
  * turn.
  *
  * - Reads and edits count distinct files; searches, commands, sub-agents
- *   (delegations included), MCP calls and web lookups count calls.
+ *   (agents it started included), MCP calls and web lookups count calls.
  * - A grep that matched nothing is not a failure (the adapter already settles
  *   it as a success), and a call the user interrupted counts as interrupted,
  *   not failed.
  * - A failure is "recovered" when a later step of the same kind on the same
  *   target succeeded: the same command line, the same file, the same MCP tool
- *   with the same arguments. t3code judges a run by its last attempt; this is
- *   that rule, narrowed to "the same thing was retried".
+ *   with the same arguments.
  */
 
 import { buildBackgroundTaskRows } from "@/lib/background-task"
@@ -149,6 +148,7 @@ export function summarizeActivity(steps: ActivityStep[]): ActivitySummary {
       case "compaction":
       case "todo":
       case "delegation-status":
+      case "list-agents":
       case "shell-session":
         // Continuations and bookkeeping, not steps of their own.
         break
@@ -167,6 +167,7 @@ export function summarizeActivity(steps: ActivityStep[]): ActivitySummary {
         break
       case "agent":
       case "collab-agent":
+      case "start-agent":
       case "delegation":
       case "delegation-resume":
         counts.agents += 1

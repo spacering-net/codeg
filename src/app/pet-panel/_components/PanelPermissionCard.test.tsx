@@ -3,6 +3,7 @@ import { NextIntlClientProvider } from "next-intl"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
+import zhMessages from "@/i18n/messages/zh-CN.json"
 
 // Stub the backend command with a never-resolving promise so `busy` stays true
 // after the first click (models an in-flight response).
@@ -31,7 +32,15 @@ function renderCard(agentType?: AgentType) {
 
 const permission = {
   requestId: "r1",
-  toolCall: { tool_name: "Bash", rawInput: { command: "ls -la" } },
+  toolCall: {
+    id: "call-1",
+    status: "pending",
+    type: "tool_call",
+    name: "Bash",
+    canonical: "shell",
+    title: "List files",
+    input: { command: "ls -la" },
+  },
   options: [
     { option_id: "allow", name: "Allow", kind: "allow_once" },
     { option_id: "reject", name: "Reject", kind: "reject_once" },
@@ -70,6 +79,39 @@ describe("PanelPermissionCard", () => {
     fireEvent.click(screen.getByRole("button", { name: "Allow once" }))
     expect(screen.getByRole("button", { name: "Reject" })).toBeInTheDocument()
     expect(acpRespondPermission).toHaveBeenCalledWith("c1", "r1", "allow-once")
+  })
+
+  it("says a driver's title and an option that names a value", () => {
+    render(
+      <NextIntlClientProvider locale="zh-CN" messages={zhMessages}>
+        <PanelPermissionCard
+          connectionId="c1"
+          permission={{
+            requestId: "r1",
+            toolCall: { title: "Run command" },
+            options: [
+              {
+                option_id: "acceptWithExecpolicyAmendment:0",
+                name: "Yes, and don't ask again for commands that start with `git`",
+                kind: "allow_always",
+                meta: { subject: "git" },
+              },
+            ],
+          }}
+          agentType="codex"
+        />
+      </NextIntlClientProvider>
+    )
+    expect(screen.getByText("运行命令")).toBeInTheDocument()
+    expect(
+      screen.getByRole("button", { name: /^允许，.*git/ })
+    ).toBeInTheDocument()
+  })
+
+  it("shows the call's title and command", () => {
+    renderCard()
+    expect(screen.getByText("List files")).toBeInTheDocument()
+    expect(screen.getByText("ls -la")).toBeInTheDocument()
   })
 
   it("ignores rapid double-clicks while a response is in flight", () => {

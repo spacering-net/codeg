@@ -130,12 +130,24 @@ pub async fn voice_finish(
     voice_finish_core(&state.voice, call.params).await.map(Json)
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PolishPrepareParams {
+    pub folder_path: Option<String>,
+}
+
 pub async fn voice_polish_prepare(
     Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<PolishPrepareParams>,
 ) -> Result<Json<PolishPrepared>, AppCommandError> {
-    voice_polish_prepare_core(&state.db, &state.connection_manager, &state.data_dir)
-        .await
-        .map(Json)
+    voice_polish_prepare_core(
+        &state.db,
+        &state.connection_manager,
+        &state.data_dir,
+        params.folder_path.as_deref(),
+    )
+    .await
+    .map(Json)
 }
 
 #[derive(Deserialize)]

@@ -96,6 +96,9 @@ describe("json-render's catalog drawn with Codeg's components", () => {
     expect(go).toHaveAttribute("data-variant", "default")
     expect(go).toHaveClass("rounded-4xl")
     expect(go).toBeEnabled()
+    // A label longer than the card wraps in it.
+    expect(go).toHaveClass("max-w-full", "h-auto", "whitespace-normal")
+    expect(go).not.toHaveClass("whitespace-nowrap")
     const del = screen.getByRole("button", { name: "Delete" })
     expect(del).toHaveAttribute("data-variant", "destructive")
     const off = screen.getByRole("button", { name: "Later" })

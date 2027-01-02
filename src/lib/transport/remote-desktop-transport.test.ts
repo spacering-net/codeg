@@ -142,7 +142,7 @@ describe("remote desktop event recovery", () => {
       type: "snapshot",
       subscription_id: sub.subscriptionId,
       connection_id: "session-1",
-      snapshot: { live_message: { content: "before the drop" } },
+      snapshot: { external_id: "before the drop" },
       event_seq: 10,
     })
     expect(h.onSnapshot).toHaveBeenCalledTimes(1)
@@ -157,6 +157,7 @@ describe("remote desktop event recovery", () => {
       subscription_id: sub.subscriptionId,
       connection_id: "session-1",
       since_seq: 10,
+      reads_transcript: true,
     })
     const missed = { seq: 11, event: { content: "during the drop" } }
     emit({
@@ -255,7 +256,7 @@ describe("remote desktop event recovery", () => {
     ready()
     drop()
     ready()
-    const snapshot = { live_message: { content: "recovered persisted turn" } }
+    const snapshot = { external_id: "recovered session" }
     emit({
       type: "snapshot",
       subscription_id: sub.subscriptionId,

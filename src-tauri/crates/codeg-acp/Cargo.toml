@@ -38,6 +38,9 @@ portable-pty = { workspace = true }
 prost = { workspace = true }
 regex = { workspace = true }
 reqwest = { workspace = true }
+# The signature of Claude's releases (`runtime_store::openpgp`). Already in the
+# lock tree through rustls.
+ring = { version = "0.17" }
 rusqlite = { workspace = true }
 sea-orm = { workspace = true }
 semver = { workspace = true }
@@ -61,6 +64,8 @@ urlencoding = { workspace = true }
 uuid = { workspace = true }
 which = { workspace = true }
 zip = { workspace = true }
+# Reads and writes Codex `.jsonl.zst` rollouts when moving a conversation (B5).
+zstd = { workspace = true }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-global-shortcut = { workspace = true, optional = true }

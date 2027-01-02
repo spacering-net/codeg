@@ -1104,8 +1104,10 @@ pub async fn claim_owner_row_for_steering(
 /// too, when the turn ended meanwhile: nothing of it reached the agent) —
 /// unless an interruption left it "interrupted", to be sent again, when
 /// its question goes back to the owner. The row and the questions settled.
-/// Only while the row is still claimed for `batch_id`: a hand-over that
-/// comes out after another batch took the row is not this one's.
+/// Only while the row is still claimed for `batch_id` — or, not folded,
+/// folded into it: an agent that gives no receipt can refuse one already
+/// taken for folded. A hand-over that comes out after another batch took the
+/// row is not this one's.
 pub async fn settle_steer(
     conn: &DatabaseConnection,
     row_id: i32,
@@ -1117,7 +1119,11 @@ pub async fn settle_steer(
     let Some(row) = timeline::Entity::find_by_id(row_id)
         .one(&txn)
         .await?
-        .filter(|r| row_data(r)[STEER_CLAIM].as_i64() == Some(i64::from(batch_id)))
+        .filter(|r| {
+            let data = row_data(r);
+            data[STEER_CLAIM].as_i64() == Some(i64::from(batch_id))
+                || (!folded && r.batch_id == Some(batch_id) && data[MERGED].as_bool() == Some(true))
+        })
     else {
         txn.rollback().await?;
         return Ok(RowsMoved::default());
@@ -1128,6 +1134,8 @@ pub async fn settle_steer(
         map.remove(STEER_CLAIM);
         if folded {
             map.insert(MERGED.into(), true.into());
+        } else {
+            map.remove(MERGED);
         }
     }
     let batch_status = match row.batch_id {

@@ -12,7 +12,11 @@
 
 import { renderHook } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import type { AsyncTaskRecord, RemoteControlInfo } from "@/lib/types"
+import type {
+  AgentAtWork,
+  AsyncTaskRecord,
+  RemoteControlInfo,
+} from "@/lib/types"
 
 vi.mock("next-intl", () => ({
   useTranslations: () => (key: string) => key,
@@ -37,7 +41,8 @@ const conn = vi.hoisted(() => ({
   isViewer: false,
   asyncTasks: [] as AsyncTaskRecord[],
   remoteControl: null as RemoteControlInfo | null,
-  delegatedChildren: [] as string[],
+  agentsAtWork: [] as AgentAtWork[],
+  agentsMail: false,
   disconnect: (() => Promise.resolve()) as () => Promise<void>,
 }))
 
@@ -49,21 +54,20 @@ vi.mock("@/hooks/use-connection", () => {
       agentType: "codex",
       connectError: null,
       selectorsReady: true,
-      hasCachedSelectors: true,
       connect: noop,
       disconnect: conn.disconnect,
       sendPrompt: noop,
       setMode: noop,
       setConfigOption: noop,
       cancel: noop,
-      respondPermission: noop,
       modes: null,
       configOptions: null,
       isViewer: conn.isViewer,
       backgroundOutstanding: 0,
       asyncTasks: conn.asyncTasks,
       remoteControl: conn.remoteControl,
-      delegatedChildren: conn.delegatedChildren,
+      agentsAtWork: conn.agentsAtWork,
+      agentsMail: conn.agentsMail,
     }),
   }
 })
@@ -106,7 +110,8 @@ describe("useConnectionLifecycle unmount teardown", () => {
     conn.isViewer = false
     conn.asyncTasks = []
     conn.remoteControl = null
-    conn.delegatedChildren = []
+    conn.agentsAtWork = []
+    conn.agentsMail = false
     releaseActiveKey = vi.fn()
     acp.setActiveKey = vi.fn()
     acp.releaseActiveKey = releaseActiveKey as unknown as (key: string) => void
@@ -131,9 +136,9 @@ describe("useConnectionLifecycle unmount teardown", () => {
     expect(disconnect).not.toHaveBeenCalled()
   })
 
-  it("keeps an owner alive while a delegated sub-agent is running", () => {
-    // Ending the parent would cancel the sub-agent with it.
-    conn.delegatedChildren = ["child-conn"]
+  it("keeps an owner alive while an agent it started has work left", () => {
+    // A disconnect would stop the agent with it.
+    conn.agentsAtWork = [{ conversation_id: 7, title: "tests" }]
 
     closeView()
 

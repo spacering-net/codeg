@@ -1,17 +1,20 @@
+import type { ToolApproval as ItemToolApproval } from "@/lib/agent-contract"
 import type { ToolApprovalInfo } from "@/lib/types"
 
 /**
  * How a tool call's permission request was answered, as the transcript draws
- * it: a chip on the call's row. Built from the live `tool_approval` record
- * (the connection's own) or from the `meta["codeg.approval"]` stamp a reopened
- * conversation's detail load puts on the call.
+ * it: a chip on the call's row. Built from the transcript item's own record
+ * (`ToolCall.approval`) or from the connection's live `tool_approval` record.
  */
 export interface ToolApproval {
   decision: ApprovalDecision
   /** The chosen option's label in the agent's own words ("Always Allow",
-   *  "Yes, and don't ask again for git commands"). */
+   *  "Yes, and don't ask again for git commands"); for an automatic review,
+   *  why it decided so. */
   optionName: string | null
-  /** `user`, `chat_channel`, `cli_policy`; anything else reads as unknown. */
+  /** The answer origin's kind (`user`, `chat_channel`, `unattended`,
+   *  `auto_review`: the agent's own reviewer, …); anything unknown reads as
+   *  unknown. */
   origin: string | null
   /** ISO timestamp. */
   decidedAt: string | null
@@ -22,9 +25,6 @@ export interface ToolApproval {
  * `reject_always`; both turned this call away, which is what the row says.
  */
 export type ApprovalDecision = "allowOnce" | "allowAlways" | "rejected"
-
-/** Where a detail load stamps a call's approval (Rust `APPROVAL_META_KEY`). */
-const APPROVAL_META_KEY = "codeg.approval"
 
 function decisionOf(kind: unknown): ApprovalDecision | null {
   switch (kind) {
@@ -55,13 +55,39 @@ function fromFields(fields: Record<string, unknown>): ToolApproval | null {
   }
 }
 
-/** The approval a detail load stamped on a tool call's `meta`, if any. */
-export function approvalFromMeta(
-  meta: Record<string, unknown> | null | undefined
+const fromItemCache = new WeakMap<ItemToolApproval, ToolApproval | null>()
+
+/**
+ * A transcript item's approval as the row draws it; null while the request is
+ * unanswered (no `intent` yet). Any allow wider than this one call reads as
+ * "always". One nobody was there to answer picks no option, and turned the
+ * call away. Cached per record object.
+ */
+export function approvalFromItem(
+  approval: ItemToolApproval | null | undefined
 ): ToolApproval | null {
-  const stamp = meta?.[APPROVAL_META_KEY]
-  if (!stamp || typeof stamp !== "object" || Array.isArray(stamp)) return null
-  return fromFields(stamp as Record<string, unknown>)
+  if (!approval) return null
+  if (fromItemCache.has(approval)) return fromItemCache.get(approval) ?? null
+  const intent = approval.intent
+  const decision: ApprovalDecision | null = !intent
+    ? approval.origin?.type === "unattended"
+      ? "rejected"
+      : null
+    : intent.action === "reject"
+      ? "rejected"
+      : intent.scope === "once"
+        ? "allowOnce"
+        : "allowAlways"
+  const out: ToolApproval | null = decision
+    ? {
+        decision,
+        optionName: text(approval.label),
+        origin: approval.origin?.type ?? null,
+        decidedAt: text(approval.at),
+      }
+    : null
+  fromItemCache.set(approval, out)
+  return out
 }
 
 const fromInfoCache = new WeakMap<ToolApprovalInfo, ToolApproval | null>()

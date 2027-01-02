@@ -33,14 +33,19 @@ pub struct ProbeOk {
     pub shell: bool,
 }
 
-/// Checks the self-hosted relay at `origin` with the access key `key`.
-pub async fn probe_own_relay(origin: &str, key: &str) -> Result<ProbeOk, OwnRelayProblem> {
+/// Checks the self-hosted relay at `origin` with the access key `key`,
+/// reaching it the way its link will (`LinkConfig::use_proxy`).
+pub async fn probe_own_relay(
+    origin: &str,
+    key: &str,
+    use_proxy: bool,
+) -> Result<ProbeOk, OwnRelayProblem> {
     let origin = normalize_origin(origin).map_err(|_| OwnRelayProblem::InvalidLink)?;
     let key = AccessKey::parse(key).map_err(|_| OwnRelayProblem::InvalidLink)?;
     if origin.starts_with("http://") && !is_loopback_origin(&origin) {
         return Err(OwnRelayProblem::NotHttps);
     }
-    let info = fetch_info(&origin).await?;
+    let info = fetch_info(&origin, use_proxy).await?;
     if !info.has_feature(feature::ACCESS_KEY) {
         return Err(OwnRelayProblem::NoAccessKeyMode);
     }
@@ -51,7 +56,7 @@ pub async fn probe_own_relay(origin: &str, key: &str) -> Result<ProbeOk, OwnRela
         key: key.as_str().to_string(),
     };
     // A throw-away login: nothing to take over later, so no continuation key.
-    let (mut socket, ok) = login(&url, &origin, &identity, credential, None)
+    let (mut socket, ok) = login(&url, &origin, use_proxy, &identity, credential, None)
         .await
         .map_err(|fail| {
             tracing::info!(%origin, ?fail, "[relay] checking a self-hosted relay failed");
@@ -67,26 +72,26 @@ pub async fn probe_own_relay(origin: &str, key: &str) -> Result<ProbeOk, OwnRela
     })
 }
 
-/// `GET <origin>/v1`, no redirects, through the person's proxy like the
-/// app's other HTTP clients (reqwest's system proxy, which the WebSocket
-/// that follows uses too); a relay on this computer directly.
-async fn fetch_info(origin: &str) -> Result<V1Info, OwnRelayProblem> {
-    fetch_info_via(origin, None).await
-}
-
-/// [`fetch_info`], through `proxy` instead of the system's when given.
-pub(super) async fn fetch_info_via(
-    origin: &str,
-    proxy: Option<reqwest::Proxy>,
-) -> Result<V1Info, OwnRelayProblem> {
-    let mut builder = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(PROBE_HTTP_TIMEOUT);
-    if let Some(proxy) = proxy {
-        builder = builder.proxy(proxy);
-    } else if is_loopback_origin(origin) {
+/// `GET <origin>/v1`, no redirects: with `use_proxy`, through the person's
+/// proxy like the app's other HTTP clients (reqwest's system proxy, which
+/// the WebSocket that follows uses too), else directly; a relay on this
+/// computer always directly.
+async fn fetch_info(origin: &str, use_proxy: bool) -> Result<V1Info, OwnRelayProblem> {
+    let mut builder = reqwest::Client::builder();
+    if !use_proxy || is_loopback_origin(origin) {
         builder = builder.no_proxy();
     }
+    fetch_info_with(origin, builder).await
+}
+
+/// [`fetch_info`] with the proxy `builder` was given.
+pub(super) async fn fetch_info_with(
+    origin: &str,
+    builder: reqwest::ClientBuilder,
+) -> Result<V1Info, OwnRelayProblem> {
+    let builder = builder
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(PROBE_HTTP_TIMEOUT);
     let client = builder.build().map_err(|_| OwnRelayProblem::Unreachable)?;
     let mut response = client
         .get(format!("{origin}/v1"))

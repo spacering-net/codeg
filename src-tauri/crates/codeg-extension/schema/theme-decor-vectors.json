@@ -1,0 +1,2162 @@
+{
+  "description": "Decors the manifest and the frontend must both accept, leaving out what `ignored` names (JSON pointers, sorted), or both refuse at `pointer`; and colors both and the schema must take or refuse.",
+  "colors": {
+    "valid": [
+      "#fff",
+      "#1b1d2b",
+      "#1B1D2Bcc",
+      "rgb(1 2 3)",
+      "rgb(300 0 0)",
+      "rgb( 1  2 3 )",
+      "rgb(1.5 .5 0/50%)",
+      "rgb(1 2 3 / .4)",
+      "rgb(10% 20% 30%)",
+      "hsl(210 40% 50%)",
+      "hsl(210deg 40% 50% / 0.5)",
+      "oklch(0.55 0.2 260)",
+      "oklch(55% 20% 260deg / 50%)",
+      "oklch(0.55 0.2 260 /1)"
+    ],
+    "invalid": [
+      "",
+      "red",
+      "#ffff",
+      "#12345",
+      "rgb()",
+      "rgb(0)",
+      "rgb(255 255)",
+      "rgb(1 2 3 4)",
+      "rgb(1 2 3 /)",
+      "rgb(1 2 3 / 1 / 1)",
+      "rgb(1 2 3 / 1 1)",
+      "rgb(1 2 30%)",
+      "rgb(1deg 2 3)",
+      "rgb(1. 2 3)",
+      "rgb(. 2 3)",
+      "rgb(1.2.3 4 5)",
+      "rgb(1 2 3%%)",
+      "rgb(1, 2, 3)",
+      "hsl(210 40 50)",
+      "hsl(210% 40% 50%)",
+      "oklch(0.5 0.2)",
+      "oklch(0.5 0.2 260%)",
+      "oklch(0.5 0.2 degdeg)",
+      "oklch(0.5deg 0.2 260)",
+      "oklch(0.5 0.2 260deg",
+      "oklch(0.5 0.2 260) ",
+      " #fff",
+      "rgb(1 2 3 / deg)",
+      "rgb(%%% 0)",
+      "RGB(1 2 3)",
+      "rgb(1 2 3333333333333333333333333333333333333333333333333333333333333333333333)"
+    ]
+  },
+  "valid": [
+    {
+      "name": "nothing",
+      "decor": {}
+    },
+    {
+      "name": "a look in every state",
+      "decor": {
+        "art": {
+          "dot": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z"
+              }
+            ]
+          }
+        },
+        "light": {
+          "parts": {
+            "composer": {
+              "paint": [
+                {
+                  "type": "art",
+                  "art": "dot",
+                  "at": [100, 0],
+                  "size": [20, 20]
+                },
+                {
+                  "type": "linear",
+                  "angle": 90,
+                  "stops": [
+                    {
+                      "color": "#fff",
+                      "at": 0
+                    },
+                    {
+                      "color": "rgb(1 2 3 / 40%)",
+                      "at": 100
+                    }
+                  ]
+                },
+                {
+                  "type": "radial",
+                  "at": [-10, 120],
+                  "size": [50, 20],
+                  "stops": [
+                    {
+                      "color": "#fff",
+                      "at": 0
+                    },
+                    {
+                      "color": "rgb(1 2 3 / 40%)",
+                      "at": 100
+                    }
+                  ]
+                }
+              ],
+              "shadow": [
+                {
+                  "color": "#00000088",
+                  "y": 4,
+                  "blur": 12,
+                  "spread": -2
+                },
+                {
+                  "color": "oklch(0.8 0.1 240 / 40%)",
+                  "inset": true
+                }
+              ],
+              "hover": {
+                "paint": []
+              },
+              "active": {
+                "shadow": []
+              },
+              "edge": {
+                "color": "#abc",
+                "gradient": {
+                  "type": "linear",
+                  "angle": 90,
+                  "stops": [
+                    {
+                      "color": "#fff",
+                      "at": 0
+                    },
+                    {
+                      "color": "rgb(1 2 3 / 40%)",
+                      "at": 100
+                    }
+                  ]
+                },
+                "width": 1.5
+              },
+              "cap": {
+                "art": "dot",
+                "size": [240, 12],
+                "overlap": 4,
+                "color": "#ffffff",
+                "end": {
+                  "art": "dot",
+                  "width": 40
+                },
+                "behind": {
+                  "art": "dot",
+                  "width": 230
+                }
+              }
+            },
+            "island": {
+              "cap": {
+                "art": "dot",
+                "size": [1280, 9]
+              }
+            },
+            "notice": {
+              "shadow": [
+                {
+                  "color": "#fff"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "a scene",
+      "decor": {
+        "art": {
+          "dot": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z"
+              }
+            ]
+          }
+        },
+        "dark": {
+          "scene": {
+            "layers": [
+              {
+                "paint": [
+                  {
+                    "type": "linear",
+                    "angle": 90,
+                    "stops": [
+                      {
+                        "color": "#fff",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(1 2 3 / 40%)",
+                        "at": 100
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "paint": [
+                  {
+                    "type": "art",
+                    "art": "dot",
+                    "at": [100, 0],
+                    "size": [1600, 200],
+                    "repeat": "x",
+                    "flip": "both"
+                  }
+                ],
+                "opacity": 0.5,
+                "motion": "sway",
+                "period": 30
+              }
+            ],
+            "particles": [
+              {
+                "art": ["dot"],
+                "count": 80,
+                "size": [2, 8],
+                "speed": [10, 40],
+                "opacity": [0.2, 1]
+              },
+              {
+                "art": ["dot"],
+                "count": 80,
+                "size": [2, 8],
+                "speed": [10, 40],
+                "opacity": [0.2, 1],
+                "sway": 20,
+                "spin": 30,
+                "color": "#def"
+              }
+            ],
+            "islandOpacity": 0.8
+          }
+        }
+      }
+    },
+    {
+      "name": "the page of a new conversation",
+      "decor": {
+        "art": {
+          "dot": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z"
+              }
+            ]
+          },
+          "ball": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z",
+                "fill": {
+                  "type": "radial",
+                  "at": [3, 3],
+                  "radius": 6,
+                  "stops": [
+                    {
+                      "color": "#fff",
+                      "at": 0
+                    },
+                    {
+                      "color": "rgb(1 2 3 / 40%)",
+                      "at": 100
+                    }
+                  ]
+                }
+              },
+              {
+                "d": "M0 4H8",
+                "fill": {
+                  "type": "linear",
+                  "from": [0, 0],
+                  "to": [0, 8],
+                  "stops": [
+                    {
+                      "color": "#fff",
+                      "at": 0
+                    },
+                    {
+                      "color": "rgb(1 2 3 / 40%)",
+                      "at": 100
+                    }
+                  ]
+                },
+                "stroke": "#fff"
+              }
+            ]
+          }
+        },
+        "light": {
+          "welcome": {
+            "sky": [
+              {
+                "type": "linear",
+                "angle": 180,
+                "stops": [
+                  {
+                    "color": "#fff",
+                    "at": 0
+                  },
+                  {
+                    "color": "rgb(1 2 3 / 40%)",
+                    "at": 100
+                  }
+                ]
+              }
+            ],
+            "backdrop": [
+              {
+                "art": "dot",
+                "height": 200
+              },
+              {
+                "art": "dot",
+                "height": 100,
+                "bottom": -20,
+                "color": "#def",
+                "opacity": 0.5
+              }
+            ],
+            "pile": {
+              "color": "#fff",
+              "shade": "#abc",
+              "light": "#def",
+              "ground": [40, 80],
+              "ledge": 12,
+              "text": 5,
+              "seconds": 45
+            },
+            "particles": [
+              {
+                "art": ["dot"],
+                "count": 60,
+                "size": [2, 8],
+                "speed": [10, 40],
+                "opacity": [0.2, 1]
+              }
+            ],
+            "figure": {
+              "size": [200, 240],
+              "at": 86,
+              "parts": [
+                {
+                  "art": "ball",
+                  "box": [0, 0, 40, 40]
+                },
+                {
+                  "art": "ball",
+                  "box": [-4, 0, 40, 40],
+                  "after": 1.5,
+                  "enter": "roll",
+                  "seconds": 2,
+                  "marks": "dot",
+                  "idle": "hop",
+                  "follow": 2
+                }
+              ]
+            }
+          }
+        },
+        "dark": {
+          "welcome": {}
+        }
+      }
+    },
+    {
+      "name": "a stylesheet",
+      "decor": {
+        "css": "a{}"
+      },
+      "ignored": ["/css"]
+    },
+    {
+      "name": "an unknown part",
+      "decor": {
+        "art": {
+          "dot": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z"
+              }
+            ]
+          }
+        },
+        "light": {
+          "parts": {
+            "body": {}
+          }
+        }
+      },
+      "ignored": ["/light/parts/body"]
+    },
+    {
+      "name": "a selector as a part",
+      "decor": {
+        "art": {
+          "dot": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z"
+              }
+            ]
+          }
+        },
+        "light": {
+          "parts": {
+            ".x{}*": {}
+          }
+        }
+      },
+      "ignored": ["/light/parts/.x{}*"]
+    },
+    {
+      "name": "an edge where there is none",
+      "decor": {
+        "art": {
+          "dot": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z"
+              }
+            ]
+          }
+        },
+        "light": {
+          "parts": {
+            "menu": {
+              "edge": {
+                "color": "#fff"
+              }
+            }
+          }
+        }
+      },
+      "ignored": ["/light/parts/menu/edge"]
+    },
+    {
+      "name": "a cap on a menu",
+      "decor": {
+        "art": {
+          "dot": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z"
+              }
+            ]
+          }
+        },
+        "light": {
+          "parts": {
+            "menu": {
+              "cap": {
+                "art": "dot",
+                "size": [20, 8]
+              }
+            }
+          }
+        }
+      },
+      "ignored": ["/light/parts/menu/cap"]
+    },
+    {
+      "name": "a script on the page",
+      "decor": {
+        "art": {
+          "dot": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z"
+              }
+            ]
+          },
+          "ball": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z",
+                "fill": {
+                  "type": "radial",
+                  "at": [3, 3],
+                  "radius": 6,
+                  "stops": [
+                    {
+                      "color": "#fff",
+                      "at": 0
+                    },
+                    {
+                      "color": "rgb(1 2 3 / 40%)",
+                      "at": 100
+                    }
+                  ]
+                }
+              },
+              {
+                "d": "M0 4H8",
+                "fill": {
+                  "type": "linear",
+                  "from": [0, 0],
+                  "to": [0, 8],
+                  "stops": [
+                    {
+                      "color": "#fff",
+                      "at": 0
+                    },
+                    {
+                      "color": "rgb(1 2 3 / 40%)",
+                      "at": 100
+                    }
+                  ]
+                },
+                "stroke": "#fff"
+              }
+            ]
+          }
+        },
+        "light": {
+          "welcome": {
+            "script": "x"
+          }
+        }
+      },
+      "ignored": ["/light/welcome/script"]
+    },
+    {
+      "name": "a newer pack",
+      "decor": {
+        "sound": null,
+        "art": {
+          "dot": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M0 0H8",
+                "blend": "screen"
+              }
+            ],
+            "title": "x"
+          }
+        },
+        "light": {
+          "parts": {
+            "menu": {
+              "paint": [
+                {
+                  "type": "linear",
+                  "angle": 0,
+                  "stops": [
+                    {
+                      "color": "#fff",
+                      "at": 0,
+                      "hint": 1
+                    },
+                    {
+                      "color": "#000",
+                      "at": 100
+                    }
+                  ]
+                }
+              ],
+              "a~b/c": {
+                "color": "url(x)"
+              },
+              "hover": {
+                "glow": 3
+              }
+            },
+            "sidebar": {
+              "paint": "anything"
+            }
+          },
+          "cursor": []
+        }
+      },
+      "ignored": [
+        "/art/dot/shapes/0/blend",
+        "/art/dot/title",
+        "/light/cursor",
+        "/light/parts/menu/a~0b~1c",
+        "/light/parts/menu/hover/glow",
+        "/light/parts/menu/paint/0/stops/0/hint",
+        "/light/parts/sidebar",
+        "/sound"
+      ]
+    }
+  ],
+  "invalid": [
+    {
+      "name": "not an object",
+      "decor": [],
+      "pointer": ""
+    },
+    {
+      "name": "a url color",
+      "decor": {
+        "art": {
+          "dot": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z"
+              }
+            ]
+          }
+        },
+        "light": {
+          "parts": {
+            "menu": {
+              "shadow": [
+                {
+                  "color": "url(https://example.com/a)"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "pointer": "/light/parts/menu/shadow/0/color"
+    },
+    {
+      "name": "a variable as a color",
+      "decor": {
+        "art": {
+          "dot": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z"
+              }
+            ]
+          }
+        },
+        "light": {
+          "parts": {
+            "menu": {
+              "shadow": [
+                {
+                  "color": "var(--x)"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "pointer": "/light/parts/menu/shadow/0/color"
+    },
+    {
+      "name": "a named color",
+      "decor": {
+        "art": {
+          "dot": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z"
+              }
+            ]
+          }
+        },
+        "light": {
+          "parts": {
+            "menu": {
+              "paint": [
+                {
+                  "type": "linear",
+                  "angle": 90,
+                  "stops": [
+                    {
+                      "color": "red",
+                      "at": 0
+                    },
+                    {
+                      "color": "#fff",
+                      "at": 100
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      },
+      "pointer": "/light/parts/menu/paint/0/stops/0/color"
+    },
+    {
+      "name": "an unknown paint",
+      "decor": {
+        "art": {
+          "dot": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z"
+              }
+            ]
+          }
+        },
+        "light": {
+          "parts": {
+            "menu": {
+              "paint": [
+                {
+                  "type": "url",
+                  "href": "x"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "pointer": "/light/parts/menu/paint/0/type"
+    },
+    {
+      "name": "a drawing there is not",
+      "decor": {
+        "art": {
+          "dot": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z"
+              }
+            ]
+          }
+        },
+        "light": {
+          "parts": {
+            "menu": {
+              "paint": [
+                {
+                  "type": "art",
+                  "art": "nope",
+                  "at": [100, 0],
+                  "size": [20, 20]
+                }
+              ]
+            }
+          }
+        }
+      },
+      "pointer": "/light/parts/menu/paint/0/art"
+    },
+    {
+      "name": "an inherited name as a drawing",
+      "decor": {
+        "art": {
+          "dot": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z"
+              }
+            ]
+          }
+        },
+        "light": {
+          "parts": {
+            "menu": {
+              "paint": [
+                {
+                  "type": "art",
+                  "art": "constructor",
+                  "at": [100, 0],
+                  "size": [20, 20]
+                }
+              ]
+            }
+          }
+        }
+      },
+      "pointer": "/light/parts/menu/paint/0/art"
+    },
+    {
+      "name": "a drawing over a whole part",
+      "decor": {
+        "art": {
+          "dot": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z"
+              }
+            ]
+          }
+        },
+        "light": {
+          "parts": {
+            "menu": {
+              "paint": [
+                {
+                  "type": "art",
+                  "art": "dot",
+                  "at": [100, 0],
+                  "size": [1600, 20]
+                }
+              ]
+            }
+          }
+        }
+      },
+      "pointer": "/light/parts/menu/paint/0/size/0"
+    },
+    {
+      "name": "a number as text",
+      "decor": {
+        "art": {
+          "dot": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z"
+              }
+            ]
+          }
+        },
+        "light": {
+          "parts": {
+            "menu": {
+              "paint": [
+                {
+                  "type": "art",
+                  "art": "dot",
+                  "at": [100, 0],
+                  "size": ["20px", 20]
+                }
+              ]
+            }
+          }
+        }
+      },
+      "pointer": "/light/parts/menu/paint/0/size/0"
+    },
+    {
+      "name": "a shadow that covers",
+      "decor": {
+        "art": {
+          "dot": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z"
+              }
+            ]
+          }
+        },
+        "light": {
+          "parts": {
+            "menu": {
+              "shadow": [
+                {
+                  "color": "#000",
+                  "spread": 400
+                }
+              ]
+            }
+          }
+        }
+      },
+      "pointer": "/light/parts/menu/shadow/0/spread"
+    },
+    {
+      "name": "an end of a drawing there is not",
+      "decor": {
+        "art": {
+          "dot": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z"
+              }
+            ]
+          }
+        },
+        "light": {
+          "parts": {
+            "composer": {
+              "cap": {
+                "art": "dot",
+                "size": [240, 12],
+                "end": {
+                  "art": "none",
+                  "width": 40
+                }
+              }
+            }
+          }
+        }
+      },
+      "pointer": "/light/parts/composer/cap/end/art"
+    },
+    {
+      "name": "markup in a path",
+      "decor": {
+        "art": {
+          "x": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M0 0\"/><script>"
+              }
+            ]
+          }
+        }
+      },
+      "pointer": "/art/x/shapes/0/d"
+    },
+    {
+      "name": "a path that does not start with a move",
+      "decor": {
+        "art": {
+          "x": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "L0 0"
+              }
+            ]
+          }
+        }
+      },
+      "pointer": "/art/x/shapes/0/d"
+    },
+    {
+      "name": "a drawing's name",
+      "decor": {
+        "art": {
+          "X y": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M0 0"
+              }
+            ]
+          }
+        }
+      },
+      "pointer": "/art/X y"
+    },
+    {
+      "name": "no box",
+      "decor": {
+        "art": {
+          "x": {
+            "shapes": [
+              {
+                "d": "M0 0"
+              }
+            ]
+          }
+        }
+      },
+      "pointer": "/art/x/box"
+    },
+    {
+      "name": "islands too clear to read on",
+      "decor": {
+        "art": {
+          "dot": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z"
+              }
+            ]
+          }
+        },
+        "dark": {
+          "scene": {
+            "layers": [],
+            "islandOpacity": 0.3
+          }
+        }
+      },
+      "pointer": "/dark/scene/islandOpacity"
+    },
+    {
+      "name": "too many particles",
+      "decor": {
+        "art": {
+          "dot": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z"
+              }
+            ]
+          }
+        },
+        "dark": {
+          "scene": {
+            "layers": [],
+            "particles": [
+              {
+                "art": ["dot"],
+                "count": 100,
+                "size": [2, 8],
+                "speed": [10, 40],
+                "opacity": [0.2, 1]
+              },
+              {
+                "art": ["dot"],
+                "count": 100,
+                "size": [2, 8],
+                "speed": [10, 40],
+                "opacity": [0.2, 1]
+              }
+            ]
+          }
+        }
+      },
+      "pointer": "/dark/scene/particles"
+    },
+    {
+      "name": "a range the wrong way round",
+      "decor": {
+        "art": {
+          "dot": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z"
+              }
+            ]
+          }
+        },
+        "dark": {
+          "scene": {
+            "layers": [],
+            "particles": [
+              {
+                "art": ["dot"],
+                "count": 80,
+                "size": [8, 2],
+                "speed": [10, 40],
+                "opacity": [0.2, 1]
+              }
+            ]
+          }
+        }
+      },
+      "pointer": "/dark/scene/particles/0/size"
+    },
+    {
+      "name": "no layers",
+      "decor": {
+        "dark": {
+          "scene": {}
+        }
+      },
+      "pointer": "/dark/scene/layers"
+    },
+    {
+      "name": "a motion there is not",
+      "decor": {
+        "art": {
+          "dot": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z"
+              }
+            ]
+          }
+        },
+        "dark": {
+          "scene": {
+            "layers": [
+              {
+                "paint": [
+                  {
+                    "type": "linear",
+                    "angle": 90,
+                    "stops": [
+                      {
+                        "color": "#fff",
+                        "at": 0
+                      },
+                      {
+                        "color": "rgb(1 2 3 / 40%)",
+                        "at": 100
+                      }
+                    ]
+                  }
+                ],
+                "motion": "spin"
+              }
+            ]
+          }
+        }
+      },
+      "pointer": "/dark/scene/layers/0/motion"
+    },
+    {
+      "name": "a null",
+      "decor": {
+        "art": {
+          "dot": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z"
+              }
+            ]
+          }
+        },
+        "light": {
+          "parts": {
+            "menu": {
+              "hover": null
+            }
+          }
+        }
+      },
+      "pointer": "/light/parts/menu/hover"
+    },
+    {
+      "name": "a landscape there is not",
+      "decor": {
+        "art": {
+          "dot": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z"
+              }
+            ]
+          },
+          "ball": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z",
+                "fill": {
+                  "type": "radial",
+                  "at": [3, 3],
+                  "radius": 6,
+                  "stops": [
+                    {
+                      "color": "#fff",
+                      "at": 0
+                    },
+                    {
+                      "color": "rgb(1 2 3 / 40%)",
+                      "at": 100
+                    }
+                  ]
+                }
+              },
+              {
+                "d": "M0 4H8",
+                "fill": {
+                  "type": "linear",
+                  "from": [0, 0],
+                  "to": [0, 8],
+                  "stops": [
+                    {
+                      "color": "#fff",
+                      "at": 0
+                    },
+                    {
+                      "color": "rgb(1 2 3 / 40%)",
+                      "at": 100
+                    }
+                  ]
+                },
+                "stroke": "#fff"
+              }
+            ]
+          }
+        },
+        "light": {
+          "welcome": {
+            "sky": [
+              {
+                "type": "linear",
+                "angle": 180,
+                "stops": [
+                  {
+                    "color": "#fff",
+                    "at": 0
+                  },
+                  {
+                    "color": "rgb(1 2 3 / 40%)",
+                    "at": 100
+                  }
+                ]
+              }
+            ],
+            "backdrop": [
+              {
+                "art": "hill",
+                "height": 200
+              },
+              {
+                "art": "dot",
+                "height": 100,
+                "bottom": -20,
+                "color": "#def",
+                "opacity": 0.5
+              }
+            ],
+            "pile": {
+              "color": "#fff",
+              "shade": "#abc",
+              "light": "#def",
+              "ground": [40, 80],
+              "ledge": 12,
+              "text": 5,
+              "seconds": 45
+            },
+            "particles": [
+              {
+                "art": ["dot"],
+                "count": 60,
+                "size": [2, 8],
+                "speed": [10, 40],
+                "opacity": [0.2, 1]
+              }
+            ],
+            "figure": {
+              "size": [200, 240],
+              "at": 86,
+              "parts": [
+                {
+                  "art": "ball",
+                  "box": [0, 0, 40, 40]
+                },
+                {
+                  "art": "ball",
+                  "box": [-4, 0, 40, 40],
+                  "after": 1.5,
+                  "enter": "roll",
+                  "seconds": 2,
+                  "marks": "dot",
+                  "idle": "hop",
+                  "follow": 2
+                }
+              ]
+            }
+          }
+        }
+      },
+      "pointer": "/light/welcome/backdrop/0/art"
+    },
+    {
+      "name": "ground that melts",
+      "decor": {
+        "art": {
+          "dot": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z"
+              }
+            ]
+          },
+          "ball": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z",
+                "fill": {
+                  "type": "radial",
+                  "at": [3, 3],
+                  "radius": 6,
+                  "stops": [
+                    {
+                      "color": "#fff",
+                      "at": 0
+                    },
+                    {
+                      "color": "rgb(1 2 3 / 40%)",
+                      "at": 100
+                    }
+                  ]
+                }
+              },
+              {
+                "d": "M0 4H8",
+                "fill": {
+                  "type": "linear",
+                  "from": [0, 0],
+                  "to": [0, 8],
+                  "stops": [
+                    {
+                      "color": "#fff",
+                      "at": 0
+                    },
+                    {
+                      "color": "rgb(1 2 3 / 40%)",
+                      "at": 100
+                    }
+                  ]
+                },
+                "stroke": "#fff"
+              }
+            ]
+          }
+        },
+        "light": {
+          "welcome": {
+            "sky": [
+              {
+                "type": "linear",
+                "angle": 180,
+                "stops": [
+                  {
+                    "color": "#fff",
+                    "at": 0
+                  },
+                  {
+                    "color": "rgb(1 2 3 / 40%)",
+                    "at": 100
+                  }
+                ]
+              }
+            ],
+            "backdrop": [
+              {
+                "art": "dot",
+                "height": 200
+              },
+              {
+                "art": "dot",
+                "height": 100,
+                "bottom": -20,
+                "color": "#def",
+                "opacity": 0.5
+              }
+            ],
+            "pile": {
+              "color": "#fff",
+              "shade": "#abc",
+              "light": "#def",
+              "ground": [80, 40],
+              "ledge": 12,
+              "text": 5,
+              "seconds": 45
+            },
+            "particles": [
+              {
+                "art": ["dot"],
+                "count": 60,
+                "size": [2, 8],
+                "speed": [10, 40],
+                "opacity": [0.2, 1]
+              }
+            ],
+            "figure": {
+              "size": [200, 240],
+              "at": 86,
+              "parts": [
+                {
+                  "art": "ball",
+                  "box": [0, 0, 40, 40]
+                },
+                {
+                  "art": "ball",
+                  "box": [-4, 0, 40, 40],
+                  "after": 1.5,
+                  "enter": "roll",
+                  "seconds": 2,
+                  "marks": "dot",
+                  "idle": "hop",
+                  "follow": 2
+                }
+              ]
+            }
+          }
+        }
+      },
+      "pointer": "/light/welcome/pile/ground"
+    },
+    {
+      "name": "too much on the title",
+      "decor": {
+        "art": {
+          "dot": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z"
+              }
+            ]
+          },
+          "ball": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z",
+                "fill": {
+                  "type": "radial",
+                  "at": [3, 3],
+                  "radius": 6,
+                  "stops": [
+                    {
+                      "color": "#fff",
+                      "at": 0
+                    },
+                    {
+                      "color": "rgb(1 2 3 / 40%)",
+                      "at": 100
+                    }
+                  ]
+                }
+              },
+              {
+                "d": "M0 4H8",
+                "fill": {
+                  "type": "linear",
+                  "from": [0, 0],
+                  "to": [0, 8],
+                  "stops": [
+                    {
+                      "color": "#fff",
+                      "at": 0
+                    },
+                    {
+                      "color": "rgb(1 2 3 / 40%)",
+                      "at": 100
+                    }
+                  ]
+                },
+                "stroke": "#fff"
+              }
+            ]
+          }
+        },
+        "light": {
+          "welcome": {
+            "sky": [
+              {
+                "type": "linear",
+                "angle": 180,
+                "stops": [
+                  {
+                    "color": "#fff",
+                    "at": 0
+                  },
+                  {
+                    "color": "rgb(1 2 3 / 40%)",
+                    "at": 100
+                  }
+                ]
+              }
+            ],
+            "backdrop": [
+              {
+                "art": "dot",
+                "height": 200
+              },
+              {
+                "art": "dot",
+                "height": 100,
+                "bottom": -20,
+                "color": "#def",
+                "opacity": 0.5
+              }
+            ],
+            "pile": {
+              "color": "#fff",
+              "shade": "#abc",
+              "light": "#def",
+              "ground": [40, 80],
+              "ledge": 12,
+              "text": 40,
+              "seconds": 45
+            },
+            "particles": [
+              {
+                "art": ["dot"],
+                "count": 60,
+                "size": [2, 8],
+                "speed": [10, 40],
+                "opacity": [0.2, 1]
+              }
+            ],
+            "figure": {
+              "size": [200, 240],
+              "at": 86,
+              "parts": [
+                {
+                  "art": "ball",
+                  "box": [0, 0, 40, 40]
+                },
+                {
+                  "art": "ball",
+                  "box": [-4, 0, 40, 40],
+                  "after": 1.5,
+                  "enter": "roll",
+                  "seconds": 2,
+                  "marks": "dot",
+                  "idle": "hop",
+                  "follow": 2
+                }
+              ]
+            }
+          }
+        }
+      },
+      "pointer": "/light/welcome/pile/text"
+    },
+    {
+      "name": "a figure in no time",
+      "decor": {
+        "art": {
+          "dot": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z"
+              }
+            ]
+          },
+          "ball": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z",
+                "fill": {
+                  "type": "radial",
+                  "at": [3, 3],
+                  "radius": 6,
+                  "stops": [
+                    {
+                      "color": "#fff",
+                      "at": 0
+                    },
+                    {
+                      "color": "rgb(1 2 3 / 40%)",
+                      "at": 100
+                    }
+                  ]
+                }
+              },
+              {
+                "d": "M0 4H8",
+                "fill": {
+                  "type": "linear",
+                  "from": [0, 0],
+                  "to": [0, 8],
+                  "stops": [
+                    {
+                      "color": "#fff",
+                      "at": 0
+                    },
+                    {
+                      "color": "rgb(1 2 3 / 40%)",
+                      "at": 100
+                    }
+                  ]
+                },
+                "stroke": "#fff"
+              }
+            ]
+          }
+        },
+        "light": {
+          "welcome": {
+            "sky": [
+              {
+                "type": "linear",
+                "angle": 180,
+                "stops": [
+                  {
+                    "color": "#fff",
+                    "at": 0
+                  },
+                  {
+                    "color": "rgb(1 2 3 / 40%)",
+                    "at": 100
+                  }
+                ]
+              }
+            ],
+            "backdrop": [
+              {
+                "art": "dot",
+                "height": 200
+              },
+              {
+                "art": "dot",
+                "height": 100,
+                "bottom": -20,
+                "color": "#def",
+                "opacity": 0.5
+              }
+            ],
+            "pile": {
+              "color": "#fff",
+              "shade": "#abc",
+              "light": "#def",
+              "ground": [40, 80],
+              "ledge": 12,
+              "text": 5,
+              "seconds": 45
+            },
+            "particles": [
+              {
+                "art": ["dot"],
+                "count": 60,
+                "size": [2, 8],
+                "speed": [10, 40],
+                "opacity": [0.2, 1]
+              }
+            ],
+            "figure": {
+              "size": [200, 240],
+              "at": 86,
+              "parts": [
+                {
+                  "art": "ball",
+                  "box": [0, 0, 40, 40]
+                },
+                {
+                  "art": "ball",
+                  "box": [-4, 0, 40, 40],
+                  "after": 1.5,
+                  "enter": "roll",
+                  "seconds": 0,
+                  "marks": "dot",
+                  "idle": "hop",
+                  "follow": 2
+                }
+              ]
+            }
+          }
+        }
+      },
+      "pointer": "/light/welcome/figure/parts/1/seconds"
+    },
+    {
+      "name": "an entrance there is not",
+      "decor": {
+        "art": {
+          "dot": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z"
+              }
+            ]
+          },
+          "ball": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z",
+                "fill": {
+                  "type": "radial",
+                  "at": [3, 3],
+                  "radius": 6,
+                  "stops": [
+                    {
+                      "color": "#fff",
+                      "at": 0
+                    },
+                    {
+                      "color": "rgb(1 2 3 / 40%)",
+                      "at": 100
+                    }
+                  ]
+                }
+              },
+              {
+                "d": "M0 4H8",
+                "fill": {
+                  "type": "linear",
+                  "from": [0, 0],
+                  "to": [0, 8],
+                  "stops": [
+                    {
+                      "color": "#fff",
+                      "at": 0
+                    },
+                    {
+                      "color": "rgb(1 2 3 / 40%)",
+                      "at": 100
+                    }
+                  ]
+                },
+                "stroke": "#fff"
+              }
+            ]
+          }
+        },
+        "light": {
+          "welcome": {
+            "sky": [
+              {
+                "type": "linear",
+                "angle": 180,
+                "stops": [
+                  {
+                    "color": "#fff",
+                    "at": 0
+                  },
+                  {
+                    "color": "rgb(1 2 3 / 40%)",
+                    "at": 100
+                  }
+                ]
+              }
+            ],
+            "backdrop": [
+              {
+                "art": "dot",
+                "height": 200
+              },
+              {
+                "art": "dot",
+                "height": 100,
+                "bottom": -20,
+                "color": "#def",
+                "opacity": 0.5
+              }
+            ],
+            "pile": {
+              "color": "#fff",
+              "shade": "#abc",
+              "light": "#def",
+              "ground": [40, 80],
+              "ledge": 12,
+              "text": 5,
+              "seconds": 45
+            },
+            "particles": [
+              {
+                "art": ["dot"],
+                "count": 60,
+                "size": [2, 8],
+                "speed": [10, 40],
+                "opacity": [0.2, 1]
+              }
+            ],
+            "figure": {
+              "size": [200, 240],
+              "at": 86,
+              "parts": [
+                {
+                  "art": "ball",
+                  "box": [0, 0, 40, 40]
+                },
+                {
+                  "art": "ball",
+                  "box": [-4, 0, 40, 40],
+                  "after": 1.5,
+                  "enter": "explode",
+                  "seconds": 2,
+                  "marks": "dot",
+                  "idle": "hop",
+                  "follow": 2
+                }
+              ]
+            }
+          }
+        }
+      },
+      "pointer": "/light/welcome/figure/parts/1/enter"
+    },
+    {
+      "name": "a figure of nothing",
+      "decor": {
+        "art": {
+          "dot": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z"
+              }
+            ]
+          },
+          "ball": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z",
+                "fill": {
+                  "type": "radial",
+                  "at": [3, 3],
+                  "radius": 6,
+                  "stops": [
+                    {
+                      "color": "#fff",
+                      "at": 0
+                    },
+                    {
+                      "color": "rgb(1 2 3 / 40%)",
+                      "at": 100
+                    }
+                  ]
+                }
+              },
+              {
+                "d": "M0 4H8",
+                "fill": {
+                  "type": "linear",
+                  "from": [0, 0],
+                  "to": [0, 8],
+                  "stops": [
+                    {
+                      "color": "#fff",
+                      "at": 0
+                    },
+                    {
+                      "color": "rgb(1 2 3 / 40%)",
+                      "at": 100
+                    }
+                  ]
+                },
+                "stroke": "#fff"
+              }
+            ]
+          }
+        },
+        "light": {
+          "welcome": {
+            "sky": [
+              {
+                "type": "linear",
+                "angle": 180,
+                "stops": [
+                  {
+                    "color": "#fff",
+                    "at": 0
+                  },
+                  {
+                    "color": "rgb(1 2 3 / 40%)",
+                    "at": 100
+                  }
+                ]
+              }
+            ],
+            "backdrop": [
+              {
+                "art": "dot",
+                "height": 200
+              },
+              {
+                "art": "dot",
+                "height": 100,
+                "bottom": -20,
+                "color": "#def",
+                "opacity": 0.5
+              }
+            ],
+            "pile": {
+              "color": "#fff",
+              "shade": "#abc",
+              "light": "#def",
+              "ground": [40, 80],
+              "ledge": 12,
+              "text": 5,
+              "seconds": 45
+            },
+            "particles": [
+              {
+                "art": ["dot"],
+                "count": 60,
+                "size": [2, 8],
+                "speed": [10, 40],
+                "opacity": [0.2, 1]
+              }
+            ],
+            "figure": {
+              "size": [200, 240],
+              "at": 86,
+              "parts": []
+            }
+          }
+        }
+      },
+      "pointer": "/light/welcome/figure/parts"
+    },
+    {
+      "name": "marks there are not",
+      "decor": {
+        "art": {
+          "dot": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z"
+              }
+            ]
+          },
+          "ball": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z",
+                "fill": {
+                  "type": "radial",
+                  "at": [3, 3],
+                  "radius": 6,
+                  "stops": [
+                    {
+                      "color": "#fff",
+                      "at": 0
+                    },
+                    {
+                      "color": "rgb(1 2 3 / 40%)",
+                      "at": 100
+                    }
+                  ]
+                }
+              },
+              {
+                "d": "M0 4H8",
+                "fill": {
+                  "type": "linear",
+                  "from": [0, 0],
+                  "to": [0, 8],
+                  "stops": [
+                    {
+                      "color": "#fff",
+                      "at": 0
+                    },
+                    {
+                      "color": "rgb(1 2 3 / 40%)",
+                      "at": 100
+                    }
+                  ]
+                },
+                "stroke": "#fff"
+              }
+            ]
+          }
+        },
+        "light": {
+          "welcome": {
+            "sky": [
+              {
+                "type": "linear",
+                "angle": 180,
+                "stops": [
+                  {
+                    "color": "#fff",
+                    "at": 0
+                  },
+                  {
+                    "color": "rgb(1 2 3 / 40%)",
+                    "at": 100
+                  }
+                ]
+              }
+            ],
+            "backdrop": [
+              {
+                "art": "dot",
+                "height": 200
+              },
+              {
+                "art": "dot",
+                "height": 100,
+                "bottom": -20,
+                "color": "#def",
+                "opacity": 0.5
+              }
+            ],
+            "pile": {
+              "color": "#fff",
+              "shade": "#abc",
+              "light": "#def",
+              "ground": [40, 80],
+              "ledge": 12,
+              "text": 5,
+              "seconds": 45
+            },
+            "particles": [
+              {
+                "art": ["dot"],
+                "count": 60,
+                "size": [2, 8],
+                "speed": [10, 40],
+                "opacity": [0.2, 1]
+              }
+            ],
+            "figure": {
+              "size": [200, 240],
+              "at": 86,
+              "parts": [
+                {
+                  "art": "ball",
+                  "box": [0, 0, 40, 40]
+                },
+                {
+                  "art": "ball",
+                  "box": [-4, 0, 40, 40],
+                  "after": 1.5,
+                  "enter": "roll",
+                  "seconds": 2,
+                  "marks": "lump",
+                  "idle": "hop",
+                  "follow": 2
+                }
+              ]
+            }
+          }
+        }
+      },
+      "pointer": "/light/welcome/figure/parts/1/marks"
+    },
+    {
+      "name": "a url in a drawing's gradient",
+      "decor": {
+        "art": {
+          "dot": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z"
+              }
+            ]
+          },
+          "ball": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z",
+                "fill": {
+                  "type": "radial",
+                  "at": [3, 3],
+                  "radius": 6,
+                  "stops": [
+                    {
+                      "color": "url(#a)",
+                      "at": 0
+                    },
+                    {
+                      "color": "rgb(1 2 3 / 40%)",
+                      "at": 100
+                    }
+                  ]
+                }
+              },
+              {
+                "d": "M0 4H8",
+                "fill": {
+                  "type": "linear",
+                  "from": [0, 0],
+                  "to": [0, 8],
+                  "stops": [
+                    {
+                      "color": "url(#a)",
+                      "at": 0
+                    },
+                    {
+                      "color": "rgb(1 2 3 / 40%)",
+                      "at": 100
+                    }
+                  ]
+                },
+                "stroke": "#fff"
+              }
+            ]
+          }
+        }
+      },
+      "pointer": "/art/ball/shapes/0/fill/stops/0/color"
+    },
+    {
+      "name": "a gradient there is not",
+      "decor": {
+        "art": {
+          "dot": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z"
+              }
+            ]
+          },
+          "ball": {
+            "box": [8, 8],
+            "shapes": [
+              {
+                "d": "M4 0a4 4 0 1 0 .1 0Z",
+                "fill": {
+                  "type": "conic",
+                  "at": [3, 3],
+                  "radius": 6,
+                  "stops": [
+                    {
+                      "color": "#fff",
+                      "at": 0
+                    },
+                    {
+                      "color": "rgb(1 2 3 / 40%)",
+                      "at": 100
+                    }
+                  ]
+                }
+              },
+              {
+                "d": "M0 4H8",
+                "fill": {
+                  "type": "linear",
+                  "from": [0, 0],
+                  "to": [0, 8],
+                  "stops": [
+                    {
+                      "color": "#fff",
+                      "at": 0
+                    },
+                    {
+                      "color": "rgb(1 2 3 / 40%)",
+                      "at": 100
+                    }
+                  ]
+                },
+                "stroke": "#fff"
+              }
+            ]
+          }
+        }
+      },
+      "pointer": "/art/ball/shapes/0/fill/type"
+    },
+    {
+      "name": "something wrong beside something unknown",
+      "decor": {
+        "light": {
+          "parts": {
+            "menu": {
+              "glow": 1,
+              "shadow": [
+                {
+                  "color": "red"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "pointer": "/light/parts/menu/shadow/0/color"
+    }
+  ]
+}

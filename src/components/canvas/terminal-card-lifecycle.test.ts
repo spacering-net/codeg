@@ -53,6 +53,12 @@ describe("a terminal card crossing a route switch", () => {
     expect(card).toContain("canvasTerminalId")
   })
 
+  it("opens in the default shell picked in Settings", () => {
+    // The card has no shell of its own to pass. Without this the backend picks
+    // the system's, which on Windows is cmd whatever the user chose.
+    expect(read(CARD)).toMatch(/\blookUpDefaultShell\b/)
+  })
+
   it("keys the PTY off the row so the same card finds the same shell", () => {
     // A per-mount id (a uuid, a ref) would spawn a new shell every visit and
     // orphan the previous one; a per-component one would do the same in a

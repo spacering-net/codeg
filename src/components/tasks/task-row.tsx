@@ -1,5 +1,6 @@
 "use client"
 
+import { Fragment } from "react"
 import { useTranslations } from "next-intl"
 import { CircleAlert, MoreHorizontal } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -20,14 +21,16 @@ import { cn } from "@/lib/utils"
 import { useFolderForgeProvider } from "@/lib/forge-provider-cache"
 import {
   isLiveStatus,
-  liveNote,
   MergeQueuedChip,
   ScheduleChip,
   statusAccent,
   StatusChip,
+  StatusText,
   TaskAgentMark,
+  useLiveNote,
   WorktreeRemovedChip,
 } from "./task-card"
+import { columnSaysStatus } from "./board-columns"
 import { isDeferred } from "./task-acceptance"
 import {
   buildTaskActions,
@@ -78,8 +81,13 @@ interface TaskRowProps extends TaskActionHandlers {
  * What a list row shows of its task — shared by the table's row and the
  * phone's stacked one, so the two cannot say different things.
  */
-function useTaskRowModel(task: WorkTask, handlers: TaskActionHandlers) {
+function useTaskRowModel(
+  task: WorkTask,
+  now: number,
+  handlers: TaskActionHandlers
+) {
   const t = useTranslations("Tasks")
+  const liveNote = useLiveNote(task, now)
   const archived = task.archived_at != null
   // Words the "create PR" beside "merge" (PR vs MR) for a task with no forge
   // record of its own — read once per project, shared by its rows.
@@ -111,8 +119,7 @@ function useTaskRowModel(task: WorkTask, handlers: TaskActionHandlers) {
   )
   const note = showError
     ? task.last_error
-    : (liveNote(task, t) ??
-      (task.status === "review" ? task.result_summary : null))
+    : (liveNote ?? (task.status === "review" ? task.result_summary : null))
   return {
     archived,
     primary,
@@ -168,7 +175,7 @@ export function TaskRow({
     needsUser,
     showError,
     note,
-  } = useTaskRowModel(task, handlers)
+  } = useTaskRowModel(task, now, handlers)
   const when = taskWhen(task, now)
   const hasStat = task.files_changed != null && task.files_changed > 0
 
@@ -307,10 +314,13 @@ export function TaskRow({
 /**
  * The list's row on a phone, where there is no width for columns: the same
  * task, stacked. The title leads and may take two lines, with "more" at its
- * end; under it the status, where the task lives, its diff and its age; then
- * the note. No accent down its edge, which here is the screen's: the status
- * says it. The actions are behind "more" — a menu that names each one
- * beside its icon, since a touch screen has no hover to explain a bare glyph.
+ * end; under it, on one line, the status where the section's heading leaves it
+ * open, where the task lives, its diff and its age; then the note. All of it is
+ * plain text on the title's edge, as the heading is (`ListHeading`): the marks
+ * have the column before it to themselves. No accent down the row's edge, which
+ * here is the screen's. The actions are behind "more" — a menu that names each
+ * one beside its icon, since a touch screen has no hover to explain a bare
+ * glyph.
  */
 export function TaskRowStacked({
   task,
@@ -322,9 +332,40 @@ export function TaskRowStacked({
 }: TaskRowProps) {
   const t = useTranslations("Tasks")
   const { archived, primary, companion, secondaries, showError, note } =
-    useTaskRowModel(task, handlers)
+    useTaskRowModel(task, now, handlers)
   const when = taskWhen(task, now)
   const hasStat = task.files_changed != null && task.files_changed > 0
+  const statusSaid = columnSaysStatus(task)
+  const facts = [
+    statusSaid ? null : <StatusText key="status" task={task} />,
+    folderName || task.work_branch ? (
+      <span key="place" className="truncate">
+        {folderName}
+        {folderName && task.work_branch ? (
+          <span className="mx-1 text-muted-foreground/40">/</span>
+        ) : null}
+        {task.work_branch ? (
+          <span className="font-mono text-[0.6875rem]">{task.work_branch}</span>
+        ) : null}
+      </span>
+    ) : null,
+    hasStat ? (
+      <span
+        key="stat"
+        className="inline-flex shrink-0 gap-1 font-mono text-[0.6875rem] tabular-nums"
+      >
+        <span className="text-emerald-600 dark:text-emerald-400">
+          +{task.additions ?? 0}
+        </span>
+        <span className="text-destructive">-{task.deletions ?? 0}</span>
+      </span>
+    ) : null,
+    when ? (
+      <span key="when" className="shrink-0 tabular-nums">
+        {when}
+      </span>
+    ) : null,
+  ].filter((fact) => fact !== null)
   const actions = [
     ...(primary ? [primary] : []),
     ...(companion ? [companion] : []),
@@ -346,16 +387,14 @@ export function TaskRowStacked({
       className={cn(
         // The phone's gutter on both sides (`mobile-metrics`): "more" is a
         // round button, so its glyph rather than its edge ends on it.
-        "flex cursor-pointer gap-2.5 py-3 ps-4 pe-2 text-start transition-colors",
+        "flex cursor-pointer gap-2.5 py-2.5 ps-4 pe-2 text-start transition-colors",
         "hover:bg-muted/50 active:bg-muted/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
         archived && "opacity-60"
       )}
     >
-      {/* In a gutter of its own, so every line after the title starts where
-          the title does. */}
       <TaskAgentMark task={task} className="mt-[0.1875rem] size-4" />
 
-      <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
         <div className="flex min-w-0 items-start gap-1">
           <span className="line-clamp-2 min-w-0 flex-1 break-words text-[0.9375rem] font-medium leading-snug">
             {task.title}
@@ -369,28 +408,25 @@ export function TaskRowStacked({
           ) : null}
         </div>
 
-        <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 pe-2 text-xs text-muted-foreground">
-          <StatusChip task={task} className="max-w-[8rem]" />
-          {folderName ? (
-            <span className="min-w-0 max-w-full truncate">{folderName}</span>
-          ) : null}
-          {folderName && task.work_branch ? (
-            <span className="text-muted-foreground/40">/</span>
-          ) : null}
-          {task.work_branch ? (
-            <span className="min-w-0 max-w-full truncate font-mono text-[0.6875rem]">
-              {task.work_branch}
-            </span>
-          ) : null}
-          {hasStat ? (
-            <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[0.6875rem] tabular-nums">
-              <span className="text-emerald-600 dark:text-emerald-400">
-                +{task.additions ?? 0}
-              </span>
-              <span className="text-destructive">-{task.deletions ?? 0}</span>
-            </span>
-          ) : null}
-          {when ? <span className="shrink-0 tabular-nums">{when}</span> : null}
+        {/* A screen reader goes from row to row, past the headings. */}
+        {statusSaid ? <StatusText task={task} className="sr-only" /> : null}
+        {facts.length > 0 ? (
+          <div className="flex min-w-0 items-baseline gap-1.5 pe-2 text-xs text-muted-foreground">
+            {facts.map((fact, index) => (
+              <Fragment key={fact.key}>
+                {index > 0 ? (
+                  <span className="opacity-50" aria-hidden="true">
+                    ·
+                  </span>
+                ) : null}
+                {fact}
+              </Fragment>
+            ))}
+          </div>
+        ) : null}
+
+        {/* The exceptions, on a line of their own: none on most rows. */}
+        <div className="flex min-w-0 flex-wrap gap-1 pe-2 empty:hidden">
           <ScheduleChip task={task} />
           <MergeQueuedChip task={task} rank={mergeQueueRank} />
           <WorktreeRemovedChip task={task} />
@@ -399,18 +435,12 @@ export function TaskRowStacked({
         {note ? (
           <span
             className={cn(
-              "flex min-w-0 items-start gap-1 pe-2 text-[0.8125rem] leading-snug",
+              "line-clamp-2 min-w-0 pe-2 text-[0.8125rem] leading-snug break-words",
               showError ? "text-destructive" : "text-muted-foreground",
               !showError && isLiveStatus(task) && "italic"
             )}
           >
-            {showError ? (
-              <CircleAlert
-                className="mt-[0.1875rem] size-3.5 shrink-0"
-                aria-hidden="true"
-              />
-            ) : null}
-            <span className="line-clamp-2 min-w-0 break-words">{note}</span>
+            {note}
           </span>
         ) : null}
       </div>

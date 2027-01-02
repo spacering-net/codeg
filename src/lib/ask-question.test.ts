@@ -308,6 +308,25 @@ describe("parseAskQuestionOutcome", () => {
     expect(parseAskQuestionOutcome("   ")).toBeNull()
   })
 
+  it("tells one that came back before the user answered", () => {
+    const waiting = { declined: false, answers: [], waiting: true }
+    const text =
+      "The user has not answered yet. The question stays open; asking again " +
+      "opens a second one."
+    expect(
+      parseAskQuestionOutcome(JSON.stringify({ waiting: true, hint: text }))
+    ).toEqual(waiting)
+    expect(
+      parseAskQuestionOutcome(
+        JSON.stringify({
+          content: [{ type: "text", text }],
+          structuredContent: { waiting: true, hint: text },
+        })
+      )
+    ).toEqual(waiting)
+    expect(parseAskQuestionOutcome(text)).toEqual(waiting)
+  })
+
   it("parses the structured JSON envelope the CLI persists", () => {
     // The real on-disk shape: each answer's `selected` is already an array.
     const output = JSON.stringify({
@@ -992,6 +1011,40 @@ describe("parseAskQuestionOutcome", () => {
     })
   })
 
+  it("reads an unanswered companion question without attributing dismissal", () => {
+    expect(
+      parseAskQuestionOutcome(
+        "No answer was chosen for the question(s). Proceed using your best judgment."
+      )
+    ).toEqual({ declined: true, answers: [] })
+  })
+
+  it("is answered though a question quotes how an unanswered one is told", () => {
+    const question = "Keep “No answer was chosen for the question(s).”?"
+    expect(
+      parseAskQuestionOutcome(
+        `The user answered your question(s):\n1. [Wording] ${question}\n   → Yes\n`
+      )
+    ).toEqual({
+      declined: false,
+      answers: [{ header: "Wording", question, selected: ["Yes"] }],
+    })
+  })
+
+  it("reads an unanswered companion question whose text a CLI wrapped", () => {
+    const text =
+      "No answer was chosen for the question(s). Proceed using your best judgment."
+    for (const output of [
+      JSON.stringify({ content: [{ type: "text", text }], isError: false }),
+      JSON.stringify({ result: text }),
+    ]) {
+      expect(parseAskQuestionOutcome(output)).toEqual({
+        declined: true,
+        answers: [],
+      })
+    }
+  })
+
   it("detects a declined / dismissed outcome from the text fallback", () => {
     const output =
       "The user dismissed the question(s) without choosing an answer. " +
@@ -1025,6 +1078,52 @@ describe("parseAskQuestionOutcome", () => {
     })
   })
 
+  it("finds the answer to a question of several lines in the text report", () => {
+    const question =
+      "Tools are refused.\n\n1. [x] I checked\n   → refused\n\nChange it now?"
+    const asked = parseAskQuestionInput(
+      JSON.stringify({
+        questions: [
+          {
+            question,
+            header: "Way",
+            multiSelect: false,
+            options: [{ label: "Yes, ask" }, { label: "No, keep it" }],
+          },
+          { question: "Skipped?", header: "S", options: [{ label: "A" }] },
+          {
+            question: "Which?",
+            header: "Pick",
+            multiSelect: true,
+            options: [{ label: "A, B" }, { label: "C" }],
+          },
+          { question: "Notes?", header: "Notes", options: [{ label: "None" }] },
+        ],
+      })
+    )
+    const output =
+      "The user answered your question(s):\n" +
+      `1. [Way] ${question}\n   → No, keep it\n` +
+      "2. [Pick] Which?\n   → A, B, C\n" +
+      "3. [Notes] Notes?\n   → first line\nsecond line\n"
+    const outcome = {
+      declined: false,
+      answers: [
+        { header: "Way", question, selected: ["No, keep it"] },
+        { header: "Pick", question: "Which?", selected: ["A, B", "C"] },
+        {
+          header: "Notes",
+          question: "Notes?",
+          selected: ["first line\nsecond line"],
+        },
+      ],
+    }
+    expect(parseAskQuestionOutcome(output, asked)).toEqual(outcome)
+    expect(
+      parseAskQuestionOutcome(`${output}${PROCEED_INSTRUCTION}\n`, asked)
+    ).toEqual(outcome)
+  })
+
   it("does not read the trailing proceed instruction as another answer", () => {
     const output =
       "The user answered your question(s):\n" +
@@ -1048,6 +1147,65 @@ describe("parseAskQuestionOutcome", () => {
       declined: true,
       answers: [],
     })
+  })
+})
+
+describe("Factory Droid AskUser results", () => {
+  const questions = parseAskQuestionInput(
+    JSON.stringify({
+      questions: [
+        {
+          question: " Which plan should new users start on? ",
+          header: "Plan",
+          options: [
+            { label: "Free trial", description: "14 days." },
+            { label: "Paid plan", description: "Billed at once." },
+          ],
+          multiSelect: false,
+        },
+        {
+          question: "Which features do you want to enable?",
+          header: "Features",
+          options: [
+            { label: "Auth, sessions", description: "" },
+            { label: "Login page", description: "" },
+          ],
+          multiSelect: true,
+        },
+      ],
+    })
+  )
+  const text =
+    "1. [question] Which plan should new users start on?\n" +
+    "[answer] Something\n2. [question] else\n\n" +
+    "2. [question] Which features do you want to enable?\n" +
+    "[answer] Auth, sessions, dark mode"
+
+  it.each([
+    ["live, wrapped as { text }", JSON.stringify({ text })],
+    ["reloaded, as bare text", text],
+    [
+      "with more questions queued behind it",
+      `${text}\n\nPending queued questions:\n- Another one?`,
+    ],
+  ])("reads every answer (%s)", (_, output) => {
+    const outcome = parseAskQuestionOutcome(output, questions)
+    expect(outcome?.declined).toBe(false)
+    expect(outcome?.answers.map((a) => a.selected)).toEqual([
+      ["Something\n2. [question] else"],
+      ["Auth, sessions", "dark mode"],
+    ])
+    expect(outcome?.answers[0].question).toBe(questions[0].question)
+  })
+
+  it("reads a cancelled question as declined", () => {
+    const cancelled = "Error: Tool execution cancelled by user"
+    for (const output of [JSON.stringify({ text: cancelled }), cancelled]) {
+      expect(parseAskQuestionOutcome(output, questions)).toEqual({
+        declined: true,
+        answers: [],
+      })
+    }
   })
 })
 

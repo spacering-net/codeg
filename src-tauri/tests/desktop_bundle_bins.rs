@@ -236,20 +236,33 @@ fn the_speech_engine_is_bundled_the_way_each_platform_has_it() {
     );
 }
 
-/// macOS asks for the microphone in the user's language, and lets codeg have
-/// it only with the entitlement. Both are files of `macos/` the bundle has to
-/// be told about, one by one.
+/// macOS asks for the microphone, and for an agent's tool to control another
+/// app, in the user's language, and only when codeg has the entitlement:
+/// without it the answer is no and nothing is asked. The entitlements and the
+/// strings are files of `macos/` the bundle has to be told about, one by one.
 #[test]
-fn the_macos_bundle_can_ask_for_the_microphone() {
+fn the_macos_bundle_can_ask_for_the_microphone_and_apple_events() {
     let json: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(root().join("tauri.macos.conf.json")).unwrap(),
     )
     .unwrap();
     let macos = &json["bundle"]["macOS"];
     let entitlements = macos["entitlements"].as_str().expect("entitlements");
-    assert!(std::fs::read_to_string(root().join(entitlements))
-        .unwrap()
-        .contains("com.apple.security.device.audio-input"));
+    let entitlements = std::fs::read_to_string(root().join(entitlements)).unwrap();
+    for entitlement in [
+        "com.apple.security.device.audio-input",
+        "com.apple.security.automation.apple-events",
+    ] {
+        assert!(entitlements.contains(entitlement), "{entitlement}");
+    }
+    let usages = [
+        "NSMicrophoneUsageDescription",
+        "NSAppleEventsUsageDescription",
+    ];
+    let info = std::fs::read_to_string(root().join("Info.plist")).unwrap();
+    for usage in usages {
+        assert!(info.contains(usage), "Info.plist: {usage}");
+    }
     let mut languages = 0;
     for entry in std::fs::read_dir(root().join("macos/lproj")).unwrap() {
         let name = entry.unwrap().file_name().to_string_lossy().into_owned();
@@ -257,6 +270,14 @@ fn the_macos_bundle_can_ask_for_the_microphone() {
             continue;
         }
         languages += 1;
+        let strings = root()
+            .join("macos/lproj")
+            .join(&name)
+            .join("InfoPlist.strings");
+        let strings = std::fs::read_to_string(strings).unwrap();
+        for usage in usages {
+            assert!(strings.contains(usage), "{name}: {usage}");
+        }
         assert_eq!(
             macos["files"][format!("Resources/{name}")].as_str(),
             Some(format!("macos/lproj/{name}").as_str()),

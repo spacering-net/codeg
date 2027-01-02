@@ -1,0 +1,9 @@
+{
+  "instance": "claude_code@work",
+  "id": 1767139200123,
+  "phase": "waiting",
+  "interaction": {
+    "type": "paste_code",
+    "url": "https://claude.ai/oauth/authorize?code=true"
+  }
+}

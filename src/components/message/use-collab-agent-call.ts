@@ -17,9 +17,10 @@ import {
   parseCollabToolInput,
   shortAgentId,
 } from "@/lib/collab-tool"
+import type { AgentInstanceId } from "@/lib/agent-contract"
 import type { AgentType } from "@/lib/types"
 import { useSessionViewerHost } from "./session-viewer-host-context"
-import { useTurnAgent } from "./turn-agent-context"
+import { childAccountOf, useTurnAgent } from "./turn-agent-context"
 
 /**
  * The agent whose session store holds a collab child's thread, or null when
@@ -75,28 +76,35 @@ export function useCollabAgentCall(part: AdaptedToolCallPart) {
 
   // One child only: with several, one link would pick one and drop the rest.
   // `isCodexThreadId` leaves out `list_agents`' name-keyed roster.
-  const { agentType } = useTurnAgent()
-  const childAgent = collabChildSessionAgent(agentType)
+  const thread = useTurnAgent()
+  const childAgent = collabChildSessionAgent(thread.agentType)
   const childId =
     childAgent && agents.length === 1 && isCodexThreadId(agents[0]!.threadId)
       ? agents[0]!.threadId
       : null
   const viewerHost = useSessionViewerHost()
   const [sessionOpen, setSessionOpen] = useState(false)
+  const [sessionInstance, setSessionInstance] = useState<AgentInstanceId>()
   const openChildSession =
     childId && childAgent
-      ? () =>
-          viewerHost
-            ? viewerHost.open({
-                kind: "agentSession",
-                sessionId: childId,
-                agentType: childAgent,
-                subagentType: null,
-                description: null,
-                // Keep re-reading the child's transcript until the op settles.
-                live: isRunning,
-              })
-            : setSessionOpen(true)
+      ? () => {
+          const instance = childAccountOf(thread, part.toolCallId, childAgent)
+          if (viewerHost) {
+            viewerHost.open({
+              kind: "agentSession",
+              sessionId: childId,
+              agentType: childAgent,
+              instance,
+              subagentType: null,
+              description: null,
+              // Keep re-reading the child's transcript until the op settles.
+              live: isRunning,
+            })
+            return
+          }
+          setSessionInstance(instance)
+          setSessionOpen(true)
+        }
       : null
 
   return {
@@ -114,6 +122,7 @@ export function useCollabAgentCall(part: AdaptedToolCallPart) {
     viewerHost,
     sessionOpen,
     setSessionOpen,
+    sessionInstance,
     openChildSession,
   }
 }

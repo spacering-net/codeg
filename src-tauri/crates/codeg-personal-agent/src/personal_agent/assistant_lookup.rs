@@ -1,22 +1,20 @@
 //! The owner's assistants as the delegation layer looks them up
 //! ([`AssistantLookup`]): read from the live database and the data dir,
 //! through the personal agent's own rules for which work an assistant runs
-//! on and what its persona says. Moved here from `acp::delegation::assistants`
-//! for the crate layering (the ACP layer cannot see the personal agent);
-//! startup builds it into the delegation broker as before.
+//! on. The ACP layer cannot see the personal agent,
+//! so it is here, and startup hands it to what starts agents.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use codeg_protocol::acp::delegation::assistants::ROSTER_DESCRIPTION_CAP;
 
 use crate::acp::delegation::assistants::{AssistantLookup, DelegatableAssistant};
 use crate::db::AppDatabase;
 use crate::models::personal_agent_bots::BotAvatar;
 
 /// `AssistantLookup` over the live database (and the data dir, where
-/// their personas are).
+/// their logs are).
 pub struct DbAssistantLookup {
     pub db: Arc<AppDatabase>,
     pub data_dir: PathBuf,
@@ -31,16 +29,12 @@ impl DbAssistantLookup {
             return None;
         }
         let work = crate::personal_agent::dispatch::usable_work(&self.db, &row).await?;
-        let soul = crate::personal_agent::workdir::soul_text(&self.data_dir, &row);
         Some(DelegatableAssistant {
             id: row.id,
             uid: row.uid.clone()?,
             name: crate::personal_agent::messages::display_name(&row),
-            persona: crate::personal_agent::team::persona_head(
-                &soul,
-                ROSTER_DESCRIPTION_CAP,
-            ),
             agent_type: work.agent_type,
+            agent_instance: work.pick().fixed,
             agent_options: work.agent_options,
             instructions: row.work_instructions.clone().unwrap_or_default(),
             avatar: BotAvatar::parse(&row.avatar),
@@ -96,7 +90,7 @@ impl AssistantLookup for DbAssistantLookup {
         &self,
         uid: &str,
         child_conversation_id: i32,
-        result: &crate::acp::types::DelegationResultSummary,
+        completed: Option<&str>,
     ) {
         use crate::db::service::conversation_service;
         use crate::db::service::personal_agent_service as pa;
@@ -134,16 +128,10 @@ impl AssistantLookup for DbAssistantLookup {
             }
             out
         };
-        let outcome = match result {
-            crate::acp::types::DelegationResultSummary::Ok { text_preview, .. } => {
-                match text_preview.as_deref().map(one_line).filter(|t| !t.is_empty()) {
-                    Some(t) => format!("done: {t}"),
-                    None => "done".to_string(),
-                }
-            }
-            crate::acp::types::DelegationResultSummary::Err { error_code } => {
-                format!("ended: {error_code}")
-            }
+        let outcome = match completed.map(one_line) {
+            Some(said) if said.is_empty() => "done".to_string(),
+            Some(said) => format!("done: {said}"),
+            None => "ended without a result".to_string(),
         };
         let from = match &parent {
             Some(p) => format!(
@@ -193,5 +181,110 @@ impl AssistantLookup for DbAssistantLookup {
                 "[delegation] {uid}: log line not written: {e}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::service::personal_agent_service::{self as pa, AgentColumns, NewWorker};
+
+    fn codex(agent_instance: Option<&str>) -> AgentColumns {
+        AgentColumns {
+            agent_type: "codex".into(),
+            agent_instance: agent_instance.map(str::to_string),
+            agent_options_json: "{}".into(),
+            label_snapshot_json: r#"{"agent":"Codex CLI","mode":null,"options":[]}"#.into(),
+        }
+    }
+
+    /// An assistant is delegated to on the source fixed for its work, the
+    /// agent's own settings too, and one by the rules carries none.
+    #[tokio::test]
+    async fn an_assistant_is_delegated_to_on_the_source_fixed_for_its_work() {
+        let db = Arc::new(crate::db::test_helpers::fresh_in_memory_db().await);
+        let on_x = pa::create_worker(
+            &db.conn,
+            NewWorker::made(
+                "Dev".into(),
+                "{}".into(),
+                codex(None),
+                codex(Some("codex@x")),
+                "{}".into(),
+            ),
+        )
+        .await
+        .unwrap();
+        let own = pa::create_worker(
+            &db.conn,
+            NewWorker::made(
+                "Docs".into(),
+                "{}".into(),
+                codex(None),
+                codex(Some("codex")),
+                "{}".into(),
+            ),
+        )
+        .await
+        .unwrap();
+        let plain = pa::create_worker(
+            &db.conn,
+            NewWorker::made("Ops".into(), "{}".into(), codex(None), codex(None), "{}".into()),
+        )
+        .await
+        .unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let lookup = DbAssistantLookup {
+            db: db.clone(),
+            data_dir: data.path().to_path_buf(),
+        };
+
+        for (row, source) in [(&on_x, "codex@x"), (&own, "codex")] {
+            let found = lookup
+                .by_uid(row.uid.as_deref().unwrap())
+                .await
+                .expect("delegatable");
+            assert_eq!(found.agent_type, crate::models::AgentType::Codex);
+            assert_eq!(found.agent_instance, Some(source.parse().unwrap()));
+        }
+        let ops = lookup
+            .by_uid(plain.uid.as_deref().unwrap())
+            .await
+            .expect("delegatable");
+        assert_eq!(ops.agent_instance, None);
+    }
+
+    /// What an assistant was asked for elsewhere is a line in its own log: what
+    /// it said in the end, or that it came to nothing.
+    #[tokio::test]
+    async fn what_an_assistant_was_started_for_is_in_its_log() {
+        use crate::db::test_helpers::{fresh_in_memory_db, seed_conversation, seed_folder};
+
+        let db = Arc::new(fresh_in_memory_db().await);
+        // Its directory is made on the first line in it.
+        let new = NewWorker {
+            workdir_ready: false,
+            ..NewWorker::made("Dev".into(), "{}".into(), codex(None), codex(None), "{}".into())
+        };
+        let bot = pa::create_worker(&db.conn, new).await.unwrap();
+        let folder = seed_folder(&db, "/tmp/lookup-log").await;
+        let child = seed_conversation(&db, folder, crate::models::AgentType::Codex).await;
+        let data = tempfile::tempdir().unwrap();
+        let lookup = DbAssistantLookup {
+            db: db.clone(),
+            data_dir: data.path().to_path_buf(),
+        };
+        let uid = bot.uid.as_deref().unwrap();
+        lookup.record_delegation(uid, child, Some("All\n green")).await;
+        lookup.record_delegation(uid, child, None).await;
+
+        let row = pa::get_bot(&db.conn, bot.id).await.unwrap().unwrap();
+        let dir = crate::personal_agent::workdir::workdir_of_bot(data.path(), &row);
+        let written: String = std::fs::read_dir(dir.join(crate::personal_agent::workdir::LOG_DIR))
+            .unwrap()
+            .map(|day| std::fs::read_to_string(day.unwrap().path()).unwrap())
+            .collect();
+        assert!(written.contains("done: All green"), "{written}");
+        assert!(written.contains("ended without a result"), "{written}");
     }
 }

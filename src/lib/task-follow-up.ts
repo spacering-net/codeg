@@ -20,6 +20,7 @@ import {
   type LucideIcon,
 } from "lucide-react"
 
+import { agentPickKind } from "./agent-pick"
 import type { AgentType, FolderDetail, WorkTask } from "./types"
 
 export type FollowUpIntent = "revise" | "continue" | "question" | "verify"
@@ -141,10 +142,11 @@ export function followUpComposerTarget(args: {
     id == null ? undefined : folders.find((f) => f.id === id)
   const projectFolder = byId(task.folder_id)
   const worktreeFolder = byId(task.worktree_folder_id)
+  const override = task.config?.agent_type
   return {
     agentType:
       conversationAgentType ??
-      task.config?.agent_type ??
+      (override ? agentPickKind(override) : null) ??
       projectFolder?.default_agent_type ??
       "claude_code",
     folderPath: worktreeFolder?.path ?? projectFolder?.path ?? null,

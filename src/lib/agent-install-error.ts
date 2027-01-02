@@ -19,7 +19,9 @@
  */
 
 /** Translation keys (relative to the `AcpAgentSettings` namespace). */
-export type InstallErrorHintKey = "errors.windowsFileLocked"
+export type InstallErrorHintKey =
+  | "errors.windowsFileLocked"
+  | "errors.otherCopyStarted"
 
 type InstallErrorRule = {
   /** Tested against the lowercased raw error message. */
@@ -46,7 +48,21 @@ const INSTALL_ERROR_RULES: InstallErrorRule[] = [
         (m.includes("rmdir") || m.includes("unlink"))),
     key: "errors.windowsFileLocked",
   },
+  {
+    // The install went well and changed nothing: the backend
+    // (`prepare_npx_agent`) found that a launch still starts an older copy.
+    match: (m) => m.includes("which it finds first"),
+    key: "errors.otherCopyStarted",
+  },
 ]
+
+/**
+ * The user stopped the install: nothing failed, so there is nothing to show.
+ * The text is the backend's `readiness::INSTALL_CANCELLED`.
+ */
+export function isInstallCancelled(rawMessage: string): boolean {
+  return rawMessage.toLowerCase().includes("the install was cancelled")
+}
 
 /**
  * Returns the translation key for a recognized install error, or `undefined`

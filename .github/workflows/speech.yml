@@ -2,16 +2,23 @@ name: Speech engine
 
 # Builds `codeg-speech`, the speech recognition program, with its C++ engine
 # for the six platforms, runs each once on a real recording, and leaves them
-# as the artifacts `codeg-speech-<target>`. Publishes nothing and needs no
-# secret. release.yml calls it and puts the artifacts into what it ships.
+# as the artifacts `codeg-speech-<target>`. Needs no secret. release.yml calls
+# it and puts the artifacts into what it ships.
 #
-# The engine changes rarely and takes long to build, so a result is cached
-# under a hash of all it is made from (`build-speech.mjs --cache-key`), and
-# only after its tests passed: a release that finds it there repeats neither.
-# A tag's run sees its own caches and the default branch's, nothing else,
-# which is why a push to main builds too.
+# The engine changes rarely and takes long to build, so a result is kept under
+# a hash of all it is made from (`build-speech.mjs --cache-key`), and only
+# after its tests passed: a release that finds it there repeats neither. It is
+# kept as an asset of the pre-release `speech-engine`, not in the Actions
+# cache: that holds 10 GB, and the test runs push everything else out of it
+# within a day. A push to main builds too, so that a changed engine is there
+# before the release that ships it.
 on:
   workflow_call:
+    inputs:
+      # A rehearsed release publishes nothing: what it builds is not kept.
+      rehearsal:
+        type: boolean
+        default: false
   workflow_dispatch:
   push:
     branches:
@@ -29,6 +36,10 @@ on:
 
 permissions:
   contents: read
+
+env:
+  # The pre-release the built engines are kept in.
+  STORE: speech-engine
 
 jobs:
   key:
@@ -83,23 +94,39 @@ jobs:
 
       - id: built
         name: Look for this engine already built
-        uses: actions/cache/restore@v4
-        with:
-          path: dist/codeg-speech
-          key: codeg-speech-${{ matrix.target }}-${{ needs.key.outputs.key }}
+        shell: bash
+        env:
+          ASSET: codeg-speech-${{ matrix.target }}-${{ needs.key.outputs.key }}.tar.gz
+          PROGRAM: dist/codeg-speech/codeg-speech${{ contains(matrix.target, 'windows') && '.exe' || '' }}
+        run: |
+          set -euo pipefail
+          # Whatever goes wrong here, the engine is built instead.
+          mkdir -p dist/codeg-speech
+          if curl -fsSL --retry 3 -o engine.tar.gz \
+              "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${STORE}/${ASSET}" &&
+            tar -xzf engine.tar.gz -C dist/codeg-speech &&
+            test -s "$PROGRAM"; then
+            echo "Found ${ASSET}"
+            ls -la dist/codeg-speech
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No ${ASSET} to use: building it"
+            rm -rf dist/codeg-speech
+          fi
+          rm -f engine.tar.gz
 
       - name: Install Rust stable
-        if: steps.built.outputs.cache-hit != 'true'
+        if: steps.built.outputs.hit != 'true'
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
 
       # ── What the GPU backend is compiled with (Linux, Windows x64) ──
-      # As Handy builds the same engine. Vulkan is loaded at run time by a
+      # As the engine's authors build it. Vulkan is loaded at run time by a
       # library of its own: nothing here is needed on the user's machine.
 
       - name: Install the Vulkan SDK (Linux x64)
-        if: steps.built.outputs.cache-hit != 'true' && matrix.target == 'x86_64-unknown-linux-gnu'
+        if: steps.built.outputs.hit != 'true' && matrix.target == 'x86_64-unknown-linux-gnu'
         run: |
           set -euo pipefail
           wget -qO- https://packages.lunarg.com/lunarg-signing-key-pub.asc | sudo tee /etc/apt/trusted.gpg.d/lunarg.asc > /dev/null
@@ -108,20 +135,20 @@ jobs:
           sudo apt-get install -y vulkan-sdk
 
       - name: Install the Vulkan SDK (Linux arm64)
-        if: steps.built.outputs.cache-hit != 'true' && matrix.target == 'aarch64-unknown-linux-gnu'
+        if: steps.built.outputs.hit != 'true' && matrix.target == 'aarch64-unknown-linux-gnu'
         uses: jakoch/install-vulkan-sdk-action@v1
         with:
           vulkan_version: 1.4.335.0
           cache: true
 
       - name: Install the Vulkan loader (Linux arm64)
-        if: steps.built.outputs.cache-hit != 'true' && matrix.target == 'aarch64-unknown-linux-gnu'
+        if: steps.built.outputs.hit != 'true' && matrix.target == 'aarch64-unknown-linux-gnu'
         run: |
           sudo apt-get update
           sudo apt-get install -y libvulkan-dev
 
       - name: Install the Vulkan SDK (Windows x64)
-        if: steps.built.outputs.cache-hit != 'true' && matrix.target == 'x86_64-pc-windows-msvc'
+        if: steps.built.outputs.hit != 'true' && matrix.target == 'x86_64-pc-windows-msvc'
         uses: humbletim/install-vulkan-sdk@v1.2
         with:
           version: 1.4.309.0
@@ -130,7 +157,7 @@ jobs:
       # The SDK as installed above has no SPIRV-HeadersConfig.cmake, which
       # ggml-vulkan asks for.
       - name: Install SPIRV-Headers (Windows x64)
-        if: steps.built.outputs.cache-hit != 'true' && matrix.target == 'x86_64-pc-windows-msvc'
+        if: steps.built.outputs.hit != 'true' && matrix.target == 'x86_64-pc-windows-msvc'
         shell: pwsh
         run: |
           vcpkg install spirv-headers:x64-windows
@@ -145,7 +172,7 @@ jobs:
       # the one file, and so would the C runtime, which CMake links as a DLL
       # unless told what `.cargo/config.toml` tells Rust.
       - name: Configure clang-cl (Windows arm64)
-        if: steps.built.outputs.cache-hit != 'true' && matrix.target == 'aarch64-pc-windows-msvc'
+        if: steps.built.outputs.hit != 'true' && matrix.target == 'aarch64-pc-windows-msvc'
         shell: bash
         run: |
           {
@@ -163,20 +190,20 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Enable long paths (Windows)
-        if: steps.built.outputs.cache-hit != 'true' && runner.os == 'Windows'
+        if: steps.built.outputs.hit != 'true' && runner.os == 'Windows'
         shell: pwsh
         run: |
           New-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem" -Name "LongPathsEnabled" -Value 1 -PropertyType DWORD -Force
 
       - name: Build
-        if: steps.built.outputs.cache-hit != 'true'
+        if: steps.built.outputs.hit != 'true'
         shell: bash
         run: node src-tauri/scripts/build-speech.mjs --target ${{ matrix.target }} --out dist/codeg-speech
 
       # What the program and its libraries link must be the system's or lie
       # beside them; the build machine has more installed than a user does.
       - name: Check what it links
-        if: steps.built.outputs.cache-hit != 'true'
+        if: steps.built.outputs.hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -237,7 +264,7 @@ jobs:
 
       - id: models
         name: Restore the test's models
-        if: steps.built.outputs.cache-hit != 'true'
+        if: steps.built.outputs.hit != 'true'
         uses: actions/cache/restore@v4
         with:
           path: models
@@ -245,7 +272,7 @@ jobs:
           enableCrossOsArchive: true
 
       - name: Download the test's models
-        if: steps.built.outputs.cache-hit != 'true' && steps.models.outputs.cache-hit != 'true'
+        if: steps.built.outputs.hit != 'true' && steps.models.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -254,7 +281,7 @@ jobs:
           curl -fL --retry 5 --retry-all-errors -o models/vad.gguf "$VAD_URL"
 
       - name: Check the test's models
-        if: steps.built.outputs.cache-hit != 'true'
+        if: steps.built.outputs.hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -263,7 +290,7 @@ jobs:
           test "$(sum models/vad.gguf)" = "$VAD_SHA256"
 
       - name: Keep the test's models
-        if: steps.built.outputs.cache-hit != 'true' && steps.models.outputs.cache-hit != 'true'
+        if: steps.built.outputs.hit != 'true' && steps.models.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
@@ -274,7 +301,7 @@ jobs:
       # The time it prints is the reference for how fast a CPU of this kind
       # is: 4 threads, 3.9 seconds of speech.
       - name: Recognise a sentence (CPU)
-        if: steps.built.outputs.cache-hit != 'true'
+        if: steps.built.outputs.hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -287,7 +314,7 @@ jobs:
       # the Vulkan library does no harm there and the CPU takes over. Metal on
       # a virtual Mac is no fair test, so its failure is only shown.
       - name: Recognise a sentence (whatever backend it picks)
-        if: steps.built.outputs.cache-hit != 'true'
+        if: steps.built.outputs.hit != 'true'
         continue-on-error: ${{ matrix.target == 'aarch64-apple-darwin' }}
         shell: bash
         run: |
@@ -300,7 +327,7 @@ jobs:
       # Windows user names are often not ASCII, and both the program and its
       # models live under them.
       - name: Recognise a sentence from a Chinese path (Windows)
-        if: steps.built.outputs.cache-hit != 'true' && runner.os == 'Windows'
+        if: steps.built.outputs.hit != 'true' && runner.os == 'Windows'
         shell: pwsh
         run: |
           $dir = Join-Path $env:RUNNER_TEMP "语音 引擎"
@@ -316,13 +343,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "the self-test failed with $LASTEXITCODE" }
           if ($out -notmatch "(?im)^text: .*(warning|backend)") { throw "not the sentence that was spoken" }
 
-      - name: Keep this engine for the next release
-        if: steps.built.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: dist/codeg-speech
-          key: codeg-speech-${{ matrix.target }}-${{ needs.key.outputs.key }}
-
       # Artifacts lose the executable bit; whoever takes one sets it again
       # (prepare-sidecars.mjs, release.yml's packaging).
       - name: Upload
@@ -333,3 +353,47 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 7
+
+  # A job of its own, so that nothing the build runs can write to a release.
+  # An artifact exists only once its engine passed the tests, so those of a
+  # run where another platform failed are kept as well. A failure here costs
+  # the next run a build, never this one its release.
+  keep:
+    name: Keep what was built
+    needs: [key, build]
+    if: ${{ !cancelled() && needs.key.result == 'success' && !inputs.rehearsal }}
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: codeg-speech-*
+          path: engines
+
+      - name: Add the engines that are not there yet
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          KEY: ${{ needs.key.outputs.key }}
+        run: |
+          set -euo pipefail
+          if ! gh release view "$STORE" > /dev/null 2>&1; then
+            gh release create "$STORE" --prerelease --latest=false --target "$GITHUB_SHA" \
+              --title "Speech engine builds" \
+              --notes "The speech recognition engine as Codeg's releases pack it, kept by the Speech engine workflow so that a release does not build it again. Not a download for users: every Codeg installer already has it. A pre-release, never the latest release."
+          fi
+          # An upload that broke off holds the name but is not `uploaded`;
+          # `--clobber` replaces it.
+          kept="$(gh release view "$STORE" --json assets --jq '.assets[] | select(.state == "uploaded") | .name')"
+          for dir in engines/codeg-speech-*/; do
+            asset="$(basename "$dir")-${KEY}.tar.gz"
+            if grep -qxF "$asset" <<< "$kept"; then
+              echo "Already there: ${asset}"
+              continue
+            fi
+            tar -czf "$asset" -C "$dir" .
+            gh release upload "$STORE" "$asset" --clobber
+            echo "Kept ${asset}"
+          done

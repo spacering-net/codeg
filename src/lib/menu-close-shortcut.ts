@@ -5,6 +5,7 @@
 // another webview altogether. The menu is where those end up — and where its
 // "Close Window" used to close the whole workspace instead of a tab.
 
+import { isAskPanelElement } from "@/lib/ask-panel-focus"
 import type { WorkspaceMode, WorkspacePane } from "@/contexts/workspace-context"
 
 export const CLOSE_SHORTCUT_EVENT = "app://close-shortcut"
@@ -54,7 +55,8 @@ export function closeShortcutOrigin(
   // nested browsing contexts, and `activeElement` is then the iframe.
   if (!doc.hasFocus()) return { kind: "window" }
   const active = doc.activeElement
-  return active instanceof HTMLIFrameElement
+  return active &&
+    (active instanceof HTMLIFrameElement || isAskPanelElement(active))
     ? { kind: "element", element: active }
     : { kind: "page" }
 }

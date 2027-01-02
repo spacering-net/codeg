@@ -60,6 +60,14 @@ describe("PlainTextWithBadges", () => {
     expect(badge(commit, "commit")).not.toBeNull()
   })
 
+  it("shows what was picked for an agent, with nothing to pick any more", () => {
+    const { container } = render(
+      <PlainTextWithBadges text="[@Codex · High](codeg://agent/codex?effort=high)" />
+    )
+    expect(badge(container, "agent")).toHaveTextContent("Codex · High")
+    expect(container.querySelector("button")).toBeNull()
+  })
+
   it("badges a bare /command token the agent advertises, but not a path", () => {
     const { container: cmd } = render(
       <KnownInvocationsProvider value={new Set(["/review"])}>

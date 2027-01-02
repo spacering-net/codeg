@@ -43,7 +43,10 @@ vi.mock("@/lib/personal-agent-notify", () => ({
 }))
 
 import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
-import { useAskConversationDrawerStore } from "@/stores/ask-conversation-drawer-store"
+import {
+  selectedAsk,
+  useAskConversationStore,
+} from "@/stores/ask-conversation-store"
 import {
   CheckMarks,
   MessageChecksProvider,
@@ -99,13 +102,13 @@ function Probe({ text, quote }: { text: string; quote?: string }) {
 function renderIn(
   ui: React.ReactNode,
   conversationId = 42,
-  openInDrawer = false
+  openInPanel = false
 ) {
   return render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
       <MessageChecksProvider
         conversationId={conversationId}
-        openInDrawer={openInDrawer}
+        openInPanel={openInPanel}
       >
         {ui}
       </MessageChecksProvider>
@@ -121,7 +124,7 @@ beforeEach(() => {
   follow.mockReset()
   api.listChecks.mockReset()
   api.listChecks.mockResolvedValue([])
-  useAskConversationDrawerStore.setState({ target: null })
+  useAskConversationStore.getState().reset()
   bus.handlers = []
   roster.entries = [{ id: 7, kind: "primary" }]
 })
@@ -170,7 +173,7 @@ describe("MessageChecks (10.3)", () => {
     expect(follow).toHaveBeenCalledWith({ kind: "bot", bot_id: 7, row_id: 11 })
   })
 
-  it("shows how it was checked in a tab where there is no drawer beside it", async () => {
+  it("shows how it was checked in a tab where there is no panel beside it", async () => {
     api.checks.mockResolvedValue([check({})])
     renderIn(<Probe text={REPLY} />)
     const mark = await screen.findByText("Check: Not true")
@@ -188,7 +191,7 @@ describe("MessageChecks (10.3)", () => {
     expect(api.listChecks).not.toHaveBeenCalled()
   })
 
-  it("shows how it was checked in the drawer beside the conversation", async () => {
+  it("shows how it was checked in the panel beside the conversation", async () => {
     api.checks.mockResolvedValue([check({})])
     api.listChecks.mockResolvedValue([
       {
@@ -208,13 +211,15 @@ describe("MessageChecks (10.3)", () => {
       fireEvent.click(screen.getByRole("button", { name: "See the check" }))
     })
     await waitFor(() =>
-      expect(useAskConversationDrawerStore.getState().target).toMatchObject({
-        kind: "check",
-        parentConversationId: 42,
-        conversationId: 77,
-        agentType: "codex",
-        folderId: 3,
-      })
+      expect(selectedAsk(useAskConversationStore.getState(), 42)).toMatchObject(
+        {
+          kind: "check",
+          parentConversationId: 42,
+          conversationId: 77,
+          agentType: "codex",
+          folderId: 3,
+        }
+      )
     )
     expect(follow).not.toHaveBeenCalled()
   })

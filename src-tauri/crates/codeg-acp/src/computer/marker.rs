@@ -135,6 +135,8 @@ async fn follow(app: AppHandle, mut rx: watch::Receiver<Wanted>) {
                     shown = Some(mark.id);
                     place(&app, &window, mark.at);
                     overlay::show(&window);
+                    #[cfg(target_os = "linux")]
+                    pass_clicks_through(&window);
                     let _ = app.emit_to(
                         MARKER_LABEL,
                         MARKER_EVENT,
@@ -189,8 +191,8 @@ fn window(app: &AppHandle) -> Option<WebviewWindow> {
             .build();
     match built {
         Ok(window) => {
-            // Clicks pass through to whatever is under the mark.
-            let _ = window.set_ignore_cursor_events(true);
+            #[cfg(not(target_os = "linux"))]
+            pass_clicks_through(&window);
             Some(window)
         }
         Err(e) => {
@@ -198,6 +200,15 @@ fn window(app: &AppHandle) -> Option<WebviewWindow> {
             None
         }
     }
+}
+
+/// Let clicks through to whatever is under the mark.
+///
+/// On Linux only once the window has been shown: until then it has no window
+/// of the display's behind it, and tao (0.37.3) unwraps that one to set this —
+/// a panic on the main thread, which takes codeg down.
+fn pass_clicks_through(window: &WebviewWindow) {
+    let _ = window.set_ignore_cursor_events(true);
 }
 
 /// Put the window's middle on `at`.

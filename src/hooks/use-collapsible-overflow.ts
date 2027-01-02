@@ -28,6 +28,17 @@ function remember(contentKey: unknown, overflowing: boolean) {
 }
 
 /**
+ * Whether the block is as tall as its height cap lets it be. One that isn't
+ * hides nothing, though its content may reach past it: the drawing of an
+ * assistant's face is larger than the face, for it to move in (`FACE_ROOM`). A
+ * block clamped another way (`line-clamp-*`) has no such cap to go by.
+ */
+function isAtItsCap(el: HTMLElement): boolean {
+  const cap = parseFloat(getComputedStyle(el).maxHeight)
+  return Number.isNaN(cap) || el.offsetHeight >= Math.floor(cap) - 1
+}
+
+/**
  * Shared "clamp a block, reveal a Show more/Show less toggle once it's actually
  * clipped" plumbing. Used by the chat's user messages and by the git-log tab's
  * commit message body — the clamp height itself stays with each caller (a CSS
@@ -78,7 +89,8 @@ export function useCollapsibleOverflow<T extends HTMLElement>(
       // Both reads are on the same, currently clamped node: no numeric
       // threshold duplicated from CSS. clientHeight is capped by the caller's
       // class; scrollHeight always reports the untruncated height.
-      const overflowing = el.scrollHeight > el.clientHeight + 1
+      const overflowing =
+        el.scrollHeight > el.clientHeight + 1 && isAtItsCap(el)
       remember(contentKey, overflowing)
       setIsOverflowing(overflowing)
     })

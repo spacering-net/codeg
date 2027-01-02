@@ -47,6 +47,48 @@ use serde::{Deserialize, Serialize};
 /// so this is the backstop for a window that is not there at all.
 pub const EVAL_CONFIRM_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// The time an agent gives one call: the checks, the dialog and the code share
+/// it.
+#[derive(Debug, Clone, Copy)]
+pub struct CallTime {
+    /// `None`: as long as it takes.
+    until: Option<tokio::time::Instant>,
+}
+
+impl CallTime {
+    pub fn starting_now(max_wait: Option<Duration>) -> Self {
+        Self {
+            until: max_wait.map(|wait| tokio::time::Instant::now() + wait),
+        }
+    }
+
+    pub fn is_over(&self) -> bool {
+        self.at_most(Duration::MAX).is_zero()
+    }
+
+    /// `most`, or what is left when that is less.
+    pub fn at_most(&self, most: Duration) -> Duration {
+        let now = tokio::time::Instant::now();
+        let left = self.until.map(|until| until.saturating_duration_since(now));
+        left.map_or(most, |left| left.min(most))
+    }
+
+    /// How long the dialog stands: [`EVAL_CONFIRM_TIMEOUT`], or less where `run`
+    /// has to be left for the code.
+    pub fn for_dialog(&self, run: Duration) -> Duration {
+        self.at_most(EVAL_CONFIRM_TIMEOUT.saturating_add(run))
+            .saturating_sub(run)
+    }
+
+    /// What `work` comes to; `None` when the time is over first.
+    pub async fn finish<T>(&self, work: impl std::future::Future<Output = T>) -> Option<T> {
+        match self.until {
+            Some(until) => tokio::time::timeout_at(until, work).await.ok(),
+            None => Some(work.await),
+        }
+    }
+}
+
 /// How long a tab stays un-askable after a refusal.
 pub const EVAL_DECLINE_COOLDOWN: Duration = Duration::from_secs(15);
 
@@ -212,6 +254,31 @@ impl EvalConsent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn the_checks_the_dialog_and_the_code_share_the_calls_time() {
+        let secs = Duration::from_secs;
+        let run = secs(10);
+        let stands = |wait| CallTime::starting_now(Some(secs(wait))).for_dialog(run);
+        assert_eq!(stands(86_395), EVAL_CONFIRM_TIMEOUT);
+        assert_eq!(stands(5), Duration::ZERO);
+
+        let time = CallTime::starting_now(Some(secs(25)));
+        assert_eq!(time.for_dialog(run), secs(15));
+        assert_eq!(time.finish(tokio::time::sleep(secs(4))).await, Some(()));
+        assert_eq!(time.for_dialog(run), secs(11), "less what the check took");
+        assert_eq!(time.at_most(run), run);
+        tokio::time::advance(secs(16)).await;
+        assert_eq!(time.at_most(run), secs(5));
+        assert!(!time.is_over());
+        assert_eq!(time.finish(std::future::pending::<()>()).await, None);
+        assert!(time.is_over());
+
+        let time = CallTime::starting_now(None);
+        tokio::time::advance(secs(1_000)).await;
+        assert_eq!(time.for_dialog(run), EVAL_CONFIRM_TIMEOUT);
+        assert!(!time.is_over());
+    }
 
     #[tokio::test]
     async fn one_question_at_a_time_across_the_whole_app() {

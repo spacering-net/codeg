@@ -27,6 +27,7 @@ import type {
   ActivityItem,
   ActivityModel,
   ActivityStep,
+  NotePart,
 } from "@/lib/activity/types"
 import { ActivityRenderProvider, useActivityRender } from "./activity-context"
 import { GOAL_ICON, IMAGE_ICON, toolIcon } from "./step-visuals"
@@ -34,7 +35,14 @@ import { AskQuestionResultCard } from "../ask-question-result-card"
 import { CODEG_MCP_TOOL_ICONS, CodegMcpToolCard } from "../codeg-mcp-tool-card"
 import { GoalRunPart, GoalToolCallPart } from "../goal-tool-call"
 import { isCodegMcpWorkbenchTool } from "@/lib/codeg-mcp-tool"
+import { AgentMessageRow } from "./rows/agent-message-row"
 import { AgentRow } from "./rows/agent-row"
+import {
+  ListAgentsRow,
+  StartAgentRow,
+  StopAgentRow,
+  TellAgentRow,
+} from "./rows/agent-tool-rows"
 import { BackgroundTaskRows } from "./rows/background-task-rows"
 import { CollabAgentRow } from "./rows/collab-agent-row"
 import { CommandGroupRow, CommandRow } from "./rows/command-rows"
@@ -80,6 +88,8 @@ const AFTER = "window-after"
 const CARD_KINDS = new Set([
   "agent",
   "collab-agent",
+  "start-agent",
+  "tell-agent",
   "delegation",
   "delegation-resume",
   "question",
@@ -87,6 +97,25 @@ const CARD_KINDS = new Set([
   "workbench",
   "goal",
 ])
+
+/** The words a note step shows, for sizing it before it is drawn. */
+function noteText(part: NotePart): string {
+  switch (part.type) {
+    case "text":
+      return part.text
+    case "proposed-plan":
+      return part.markdown
+    case "turn-error":
+      return part.message
+    case "notice":
+      return part.detail ? `${part.text}\n${part.detail}` : part.text
+    case "segment-boundary":
+      // One short line, whatever the instances are called.
+      return part.toInstance
+    case "continuation":
+      return ""
+  }
+}
 
 /**
  * How tall a row is before it has been drawn (see `useTimelineWindow`): a step
@@ -104,12 +133,7 @@ function estimateItemHeight(
   const { step } = item
   switch (step.type) {
     case "note": {
-      const text =
-        step.part.type === "text"
-          ? step.part.text
-          : step.part.type === "proposed-plan"
-            ? step.part.markdown
-            : step.part.message
+      const text = noteText(step.part)
       // text-sm: 1.25rem lines, glyphs about 0.45rem wide (CJK twice that),
       // in the column past the rail.
       const perLine = Math.max(1, (width - 2 * rem) / (0.45 * rem))
@@ -485,6 +509,8 @@ function StepView({
       )
     case "tool-result":
       return <ToolResultRow step={step} />
+    case "agent-message":
+      return <AgentMessageRow step={step} />
     case "tool":
       return <ToolStepView step={step} />
     case "plan":
@@ -497,7 +523,7 @@ function StepView({
           status={
             step.part.status === "failed"
               ? "failed"
-              : step.part.image
+              : step.part.image || step.part.status === "completed"
                 ? "succeeded"
                 : "running"
           }
@@ -610,6 +636,14 @@ function CodegToolStepView({ step }: { step: ToolStep }) {
       return <AgentRow step={step} />
     case "collab-agent":
       return <CollabAgentRow step={step} />
+    case "start-agent":
+      return <StartAgentRow step={step} />
+    case "tell-agent":
+      return <TellAgentRow step={step} />
+    case "list-agents":
+      return <ListAgentsRow step={step} />
+    case "stop-agent":
+      return <StopAgentRow step={step} />
     case "delegation":
       return <DelegationRow step={step} />
     case "delegation-resume":
@@ -723,6 +757,10 @@ function CodegToolStepView({ step }: { step: ToolStep }) {
 function hostedKindKey(kind: string) {
   switch (kind) {
     case "agent":
+    case "start-agent":
+    case "tell-agent":
+    case "list-agents":
+    case "stop-agent":
       return "kind.agent" as const
     case "delegation":
     case "delegation-status":

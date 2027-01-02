@@ -1,5 +1,9 @@
-import { render, screen } from "@testing-library/react"
+import { fireEvent, render, screen, within } from "@testing-library/react"
+import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+
+import enMessages from "@/i18n/messages/en.json"
+import { CompactDiff } from "./compact-diff"
 
 // Shared recorder for the fake Monaco pair below. Declared through
 // `vi.hoisted` so the module factory (which runs before this file's body) can
@@ -62,8 +66,10 @@ vi.mock("@monaco-editor/react", async () => {
 
   const DiffEditor = ({
     onMount,
+    options,
   }: {
     onMount?: (editor: ReturnType<typeof makeDiffEditor>) => void
+    options?: { renderSideBySide: boolean }
   }) => {
     useEffect(() => {
       const editor = makeDiffEditor()
@@ -78,7 +84,10 @@ vi.mock("@monaco-editor/react", async () => {
       }
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [])
-    return createElement("div", { "data-testid": "mock-diff-editor" })
+    return createElement("div", {
+      "data-testid": "mock-diff-editor",
+      "data-layout": options?.renderSideBySide ? "split" : "unified",
+    })
   }
 
   return {
@@ -117,7 +126,11 @@ describe("DiffViewer teardown", () => {
   })
 
   it("disposes the diff models only after detaching them from the widget", async () => {
-    const { unmount } = render(<DiffViewer original="a" modified="b" />)
+    const { unmount } = render(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <DiffViewer original="a" modified="b" />
+      </NextIntlClientProvider>
+    )
     expect(await screen.findByTestId("mock-diff-editor")).toBeInTheDocument()
 
     unmount()
@@ -149,4 +162,34 @@ describe("DiffViewer teardown", () => {
       "editor:dispose",
     ])
   })
+})
+
+it("switches layouts in place and shares the saved preference with compact diffs", async () => {
+  const { container } = render(
+    <NextIntlClientProvider locale="en" messages={enMessages}>
+      <section aria-label="Full file">
+        <DiffViewer original="a" modified="b" />
+      </section>
+      <section aria-label="Patch">
+        <CompactDiff diffText={"--- a/file\n+++ b/file\n@@ -1 +1 @@\n-a\n+b"} />
+      </section>
+    </NextIntlClientProvider>
+  )
+  const fullFile = within(screen.getByRole("region", { name: "Full file" }))
+  const patch = within(screen.getByRole("region", { name: "Patch" }))
+  const editor = await fullFile.findByTestId("mock-diff-editor")
+  expect(editor).toHaveAttribute("data-layout", "unified")
+  expect(container.querySelector("[data-diff-row]")).toBeInTheDocument()
+
+  fireEvent.click(
+    fullFile.getByRole("button", { name: "Switch to side-by-side view" })
+  )
+  expect(fullFile.getByTestId("mock-diff-editor")).toBe(editor)
+  expect(editor).toHaveAttribute("data-layout", "split")
+  expect(container.querySelector("[data-diff-cell]")).toBeInTheDocument()
+  expect(localStorage.getItem("workspace:diff-view-mode")).toBe("split")
+
+  fireEvent.click(patch.getByRole("button", { name: "Switch to inline view" }))
+  expect(editor).toHaveAttribute("data-layout", "unified")
+  expect(container.querySelector("[data-diff-row]")).toBeInTheDocument()
 })

@@ -1,5 +1,6 @@
 "use client"
 
+import { StatusBarAgentUpdates } from "@/components/layout/status-bar-agent-updates"
 import { StatusBarStats } from "@/components/layout/status-bar-stats"
 import { StatusBarTasks } from "@/components/layout/status-bar-tasks"
 import { StatusBarAlerts } from "@/components/layout/status-bar-alerts"
@@ -45,6 +46,7 @@ export function StatusBar() {
               keep the edge. Nothing while extensions are off. */}
           <StatusBarExtensions compact />
           <StatusBarUpdate autoOpen />
+          <StatusBarAgentUpdates />
           <CommandDropdown />
           {/* Narrow is a viewport width, not a browser: a desktop window
               shrunk below the breakpoint must still say whether remote
@@ -106,6 +108,7 @@ export function StatusBar() {
             items, which keep the edge. Nothing while extensions are off. */}
         <StatusBarExtensions />
         <StatusBarUpdate autoOpen />
+        <StatusBarAgentUpdates />
         <StatusBarTasks />
         {/* Command launcher (moved from the aux "session details" tab), taking
             the slot the old static branch label (StatusBarSessionInfo) held. */}

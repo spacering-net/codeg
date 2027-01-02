@@ -2,35 +2,18 @@
  * Shared parsing + state-resolution helpers for `delegate_to_agent`
  * delegation cards.
  *
- * Shared so the timeline's delegation row AND the top-right sub-agent overlay
- * resolve the same agent type / task / status / child ids from the exact same
- * logic — one source of truth, no drift.
- *
- * Everything here is pure (no React). The React-specific binding/permission
- * lookups live in `useDelegationCardModel`.
+ * Of conversations from before agents started agents with `start_agent`:
+ * nothing here runs any more, it is read back and shown. Shared so that every
+ * surface that lists a delegation resolves the same agent type / task / status
+ * / child from the same logic.
  */
 
 import { extractEmbeddedJsonObject } from "@/lib/embedded-json"
 import { peelMcpResultEnvelope } from "@/lib/mcp-result-envelope"
 import { ALL_AGENT_TYPES, isCustomAgentType, type AgentType } from "@/lib/types"
-import {
-  type DelegationBinding,
-  type DelegationStatus,
-} from "@/contexts/delegation-context"
 import type { ToolCallState } from "@/lib/adapters/ai-elements-adapter"
 
-/**
- * The full status a delegation card can render. Extends the wire-level
- * `DelegationStatus` ("running" | "ok" | "err") with UI-only "starting"
- * (binding not yet arrived) and "waiting" (child blocked on a permission
- * decision).
- */
-export type DelegationCardStatus =
-  | "starting"
-  | "running"
-  | "waiting"
-  | "ok"
-  | "err"
+export type DelegationCardStatus = "starting" | "running" | "ok" | "err"
 
 export type ParsedInput = {
   agentType: AgentType | null
@@ -102,23 +85,17 @@ export function coerceAgentType(value: unknown): AgentType | null {
 }
 
 export type ParsedMeta = {
-  status: DelegationStatus
-  childConnectionId: string | null
+  status: "running" | "ok" | "err"
   childConversationId: number | null
   errorCode: string | null
   /** Bounded task text the broker stamped onto the meta — the label source
-   *  when `raw_input` never carried the arguments (Cursor) and the live
-   *  binding is gone (refresh / persisted transcript). */
+   *  when `raw_input` never carried the arguments (Cursor). */
   task: string | null
   /** Broker-minted task id, mirrored on every meta write. */
   taskId: string | null
   /**
-   * The child's agent type. Supplied only by the HISTORICAL injection
-   * (`commands::conversations::build_historical_delegation_meta`, which reads
-   * it off the child's DB row) — the live broker writes never carry it,
-   * because the live binding already does. It is the only agent-type source
-   * for a reloaded `resume_delegation` card, whose arguments are just
-   * `{task_id, reason}`.
+   * The child's agent type, read off its row. The only agent-type source for
+   * a `resume_delegation` card, whose arguments are just `{task_id, reason}`.
    */
   agentType: AgentType | null
   /** The assistant the task ran as, and its name when it started — on every
@@ -133,11 +110,10 @@ export type ParsedMeta = {
 /**
  * Extract delegation state from a `ToolCallState.meta` value. Returns
  * `null` when the meta doesn't carry the `codeg.delegation` sub-object —
- * caller falls back to the live binding / `parseInput` chain.
+ * caller falls back to `parseInput`.
  *
- * The shape mirrors what the broker writes via `DelegationMetaWriter`:
- *   `{ "codeg.delegation": { status, child_connection_id?,
- *     child_conversation_id?, error_code?, task_preview?, task_id? } }`
+ * The shape: `{ "codeg.delegation": { status, child_conversation_id?,
+ *   error_code?, task_preview?, task_id? } }`
  */
 export function parseDelegationMeta(
   meta: Record<string, unknown> | null | undefined
@@ -147,7 +123,7 @@ export function parseDelegationMeta(
   if (!inner || typeof inner !== "object" || Array.isArray(inner)) return null
   const obj = inner as Record<string, unknown>
   const rawStatus = obj["status"]
-  let status: DelegationStatus
+  let status: ParsedMeta["status"]
   switch (rawStatus) {
     case "running":
     case "pending":
@@ -164,15 +140,12 @@ export function parseDelegationMeta(
     default:
       return null
   }
-  const child_connection_id = obj["child_connection_id"]
   const child_conversation_id = obj["child_conversation_id"]
   const error_code = obj["error_code"]
   const task_preview = obj["task_preview"]
   const task_id = obj["task_id"]
   return {
     status,
-    childConnectionId:
-      typeof child_connection_id === "string" ? child_connection_id : null,
     childConversationId:
       typeof child_conversation_id === "number" ? child_conversation_id : null,
     errorCode: typeof error_code === "string" ? error_code : null,
@@ -1169,7 +1142,7 @@ export function parseInput(raw: string | null | undefined): ParsedInput {
  * Parsed form of the parent `delegate_to_agent` tool output.
  *
  * Under ASYNC delegation the tool output is a *running ack* — the result
- * arrives later via the `delegation_completed` event / meta, NOT on the tool
+ * arrived later, in the meta or a check, NOT on the tool
  * output. So we must distinguish:
  *   - `ack`     — a running (or otherwise non-terminal) task: there is NO
  *                 result to render on the card yet.
@@ -1212,21 +1185,11 @@ type ReportedAssistant = {
 export const NOT_RESUMABLE_CODE = "not_resumable"
 
 /**
- * Opening words of the two `resume_delegation` messages that must stay
- * readable when the structured report is gone. `companion.rs::render_task_report`
- * puts the whole report — `error_code`, `child_conversation_id`, everything —
- * in `structuredContent` and renders only `message` as content text, and some
- * hosts keep only the text: OpenCode "drops the MCP `structuredContent`
- * entirely, so the human-readable lines ARE the whole record"
- * (`acp/connection.rs`, verified against opencode 1.18.23).
- *
- * The backend writes these prefixes deliberately for that case — see
- * `broker.rs::not_resumable_report` ("a message that opens with 'Not resumed'
- * — unambiguous against the ack even on hosts that only surface the content
- * text") and `resume_ack`. Both sides must keep spelling them the same way.
+ * How a refused `resume_delegation` opens. Some hosts keep only a result's
+ * content text (OpenCode drops `structuredContent`), so it is all there is to
+ * tell a refusal by.
  */
 const REFUSED_RESUME_TEXT = "Not resumed:"
-const RESUMED_ACK_TEXT = "Delegation resumed"
 
 /**
  * Whether a real `DelegationTaskReport` was recovered, as opposed to opaque
@@ -1290,34 +1253,6 @@ export function isRefusedResume(
   return (
     opensWith(parsed, output, REFUSED_RESUME_TEXT) ||
     opensWith(parsed, errorText, REFUSED_RESUME_TEXT)
-  )
-}
-
-/**
- * Whether a `resume_delegation` result is the broker CONFIRMING the resume —
- * as opposed to refusing it, or reporting an unknown task
- * (`broker.rs::unknown_report`, which a foreign task id lands on).
- *
- * Used to corroborate a task-id binding lookup when the report itself named no
- * child conversation: on a host that drops `structuredContent` the ack's
- * `child_conversation_id` is gone, so the confirmation text is the only thing
- * left that distinguishes "this call really did revive that task" from "the
- * model named somebody else's task id".
- */
-export function isAffirmedResume(
-  output?: string | null,
-  errorText?: string | null
-): boolean {
-  if (isRefusedResume(output, errorText)) return false
-  const parsed = parseResumeResult(output, errorText)
-  // With the report intact, naming a child IS the confirmation — and its
-  // absence is what marks `unknown_report`. No need to read prose for it.
-  if (isStructuredReport(parsed)) {
-    return parsed?.childConversationId != null
-  }
-  return (
-    opensWith(parsed, output, RESUMED_ACK_TEXT) ||
-    opensWith(parsed, errorText, RESUMED_ACK_TEXT)
   )
 }
 
@@ -1704,50 +1639,33 @@ export function isDelegateToAgentToolName(name: string): boolean {
 }
 
 /**
- * Resolve the card status from the live binding / persisted meta / parsed tool
- * output, in priority order.
- *
- *   waiting (child blocked on permission) > live binding > snapshot meta
- *   > error channel > a later check's outcome > running ack > terminal outcome
- *   > output-available > starting
+ * Resolve the card status, in priority order: snapshot meta > error channel >
+ * a later check's outcome > running ack > terminal outcome > output-available
+ * > starting.
  */
 export function resolveDelegationStatus({
-  binding,
   parsedMeta,
   toolOutput,
   state,
   errorText,
-  childAwaitingUser,
   ended = null,
 }: {
-  binding: DelegationBinding | undefined
   parsedMeta: ParsedMeta | null
   toolOutput: ParsedToolOutput | null
   state: ToolCallState | undefined
   errorText: string | null | undefined
-  /** The child is parked on a permission, a question or a plan approval. */
-  childAwaitingUser: boolean
   /** How the task ended, as a `get_delegation_status` check made after the
    *  call reported it (`taskEnding`). */
   ended?: { status: "ok" | "err" } | null
 }): DelegationCardStatus {
-  // A child awaiting a decision is blocked until the user acts; surface it
-  // over the plain running state so the card cues opening "查看会话".
-  if (childAwaitingUser) return "waiting"
-  if (binding) return binding.status
   if (parsedMeta) return parsedMeta.status
   if (state === "output-error" || errorText) return "err"
   // A check that came back after the hand-over is newer than the ack: with no
-  // binding or meta to go by (the child's record gone, a transcript from
-  // elsewhere), the card would otherwise run forever.
+  // meta to go by (the child's record gone, a transcript from elsewhere), the
+  // card would otherwise run forever.
   if (ended) return ended.status
-  // Async: the parent output is a running ack while the child runs — keep
-  // "running" rather than letting output-available flip the badge to "ok".
   if (toolOutput?.kind === "ack") return "running"
   if (toolOutput?.kind === "outcome") return toolOutput.isError ? "err" : "ok"
   if (state === "output-available") return "ok"
-  // No binding, no meta, parent tool call not yet terminal: the sub-agent
-  // connection is still being set up. Flips the instant a binding, meta, or
-  // terminal output arrives.
   return "starting"
 }

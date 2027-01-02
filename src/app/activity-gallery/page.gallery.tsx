@@ -4,7 +4,7 @@
  * Activity timeline gallery — a development page, built only with
  * CODEG_GALLERY=1 (see `pageExtensions` in next.config.ts).
  *
- * Renders fixture replies through the real pipeline (`adaptMessageTurn` →
+ * Renders fixture replies through the real pipeline (`adaptLegacyTurn` →
  * `CompletedTurnContent`), outside any workspace, so every step kind and state
  * can be looked at and screenshotted side by side: `?view=` picks a scenario
  * (default: all), `?lang=` sets the interface language.
@@ -14,6 +14,10 @@ import { useEffect, useMemo, useState } from "react"
 
 import { Message, MessageContent } from "@/components/ai-elements/message"
 import { SessionDetailsCard } from "@/components/conversations/session-details-content"
+import {
+  TurnAgentProvider,
+  type TurnAgent,
+} from "@/components/message/turn-agent-context"
 import { SessionDetailsInsights } from "@/components/layout/session-details-insights"
 import { SESSION_DETAILS_COLUMN } from "@/components/layout/session-details-layout"
 import { CompletedTurnContent } from "@/components/message/completed-turn-content"
@@ -21,10 +25,9 @@ import { ContentPartsRenderer } from "@/components/message/content-parts-rendere
 import {
   LiveRunsChip,
   LiveRunsGroups,
-  type LiveRunsList,
 } from "@/components/message/live-runs-chip"
 import { LiveTurnStats } from "@/components/message/live-turn-stats"
-import { extractDelegationSources } from "@/components/message/message-list-view"
+import { extractSubAgentSources } from "@/components/message/message-list-view"
 import { buildMessageNavEntries } from "@/components/message/message-nav-entries"
 import { MessageNavScrollContext } from "@/components/message/message-nav-scroll-context"
 import { ScrollArea } from "@/components/ui/scroll-area"
@@ -38,14 +41,10 @@ import {
 } from "@/contexts/acp-connections-context"
 import { EMPTY_ATTENTION_INDEX } from "@/lib/conversation-attention"
 import {
-  StaticDelegationProvider,
-  type DelegationContextValue,
-} from "@/contexts/delegation-context"
-import {
   StaticWorkspaceActionsProvider,
   type WorkspaceActionsValue,
 } from "@/contexts/workspace-context"
-import { adaptMessageTurn } from "@/lib/adapters/ai-elements-adapter"
+import { adaptLegacyTurn } from "@/lib/adapters/__fixtures__/legacy-turn"
 import {
   EMPTY_TOOL_APPROVALS,
   type ToolApprovalMap,
@@ -60,6 +59,8 @@ import {
   toolResult,
   toolUse,
 } from "@/lib/activity/__fixtures__/mockup-turn"
+import type { CollabTree } from "@/lib/collab"
+import type { LiveRuns } from "@/lib/live-runs"
 import type {
   AsyncTaskRecord,
   DbConversationSummary,
@@ -81,9 +82,93 @@ if (typeof window !== "undefined") {
     if (url.endsWith("/api/get_system_language_settings")) {
       return new Response(JSON.stringify({ mode: "manual", language: lang }))
     }
+    if (url.endsWith("/api/get_collab_tree")) {
+      return new Response(JSON.stringify(COLLAB_TREE))
+    }
     if (url.includes("/api/")) return new Response(JSON.stringify(null))
     return original(input, init)
   }
+}
+
+/** The conversation whose agents the "agents" scenario shows. */
+const COLLAB_ROOT_ID = 200
+const COLLAB_AGENTS = (
+  [
+    ["completed", "Run the tests", "Run the test suite and say what fails."],
+    [
+      "waiting_for_user",
+      "Fix the CSV export",
+      "Fix the CSV export of empty rows.",
+    ],
+    ["running", "Update the manual", "Update the export page of the manual."],
+    [
+      "waiting_for_limit",
+      "Review the change",
+      "Review the change once it is in.",
+    ],
+    [
+      "waiting_for_agents",
+      "Find other callers",
+      "Look for other callers of the export.",
+    ],
+    ["stopped", "", "Try the export with the previous schema."],
+  ] as const
+).map(([status, title, task], index) => ({
+  conversation_id: COLLAB_ROOT_ID + index + 1,
+  parent_id: COLLAB_ROOT_ID,
+  agent_type: index % 2 === 0 ? ("codex" as const) : ("claude_code" as const),
+  bot_uid: null,
+  title,
+  task,
+  options: index === 0 ? "model=gpt-6.3-astra&effort=high" : null,
+  status,
+  since: "2026-12-31T08:00:00Z",
+  deleted: false,
+  run_id: `run-${index}`,
+  connection_id: null,
+}))
+const COLLAB_LIST = `You are session ${COLLAB_ROOT_ID}, in /Users/dev/work/codeg.
+
+Agents you started:
+  201 · Run the tests · codex · completed 2m ago
+  202 · Fix the CSV export · claude_code · waiting 1m for the user: Run \`pnpm test\`
+      last asked: Keep the header row as it is.
+  203 · Update the manual · codex · running for 4m
+      in /Users/dev/work/codeg-agent-manual-203, branch agent/manual-203
+
+Other sessions at work:
+  150 · New landing page · claude_code · running for 5m
+
+3 more ended earlier: call list_agents with cursor "1767312000000-180".`
+const COLLAB_TREE: CollabTree = {
+  root_id: COLLAB_ROOT_ID,
+  root_paused: false,
+  agents: COLLAB_AGENTS,
+  runs: COLLAB_AGENTS.map((agent) => ({
+    id: agent.run_id,
+    conversation_id: agent.conversation_id,
+    state:
+      agent.status === "completed" || agent.status === "stopped"
+        ? agent.status
+        : agent.status === "waiting_for_agents"
+          ? agent.status
+          : "running",
+    request: agent.task,
+    steps: 12,
+    reply:
+      agent.status === "completed"
+        ? "Two tests fail, both in `export.test.ts`: an empty row is dropped."
+        : null,
+    error: null,
+    stopped_by: agent.status === "stopped" ? "user" : null,
+    denied: [],
+    created_at: "2026-12-31T07:58:00Z",
+    ended_at:
+      agent.status === "completed" || agent.status === "stopped"
+        ? "2026-12-31T08:00:00Z"
+        : null,
+  })),
+  messages: [],
 }
 
 const STORE: ConnectionStoreApi = {
@@ -95,13 +180,6 @@ const STORE: ConnectionStoreApi = {
   subscribeActiveKey: () => () => {},
   getAttention: () => EMPTY_ATTENTION_INDEX,
   subscribeAttention: () => () => {},
-}
-
-const DELEGATION: DelegationContextValue = {
-  findByParentToolUseId: () => undefined,
-  findByChildConversationId: () => undefined,
-  findByTaskId: () => undefined,
-  bindingsForParent: () => [],
 }
 
 const WORKSPACE = new Proxy(
@@ -215,7 +293,7 @@ const EXITS_TURN: MessageTurn = {
 }
 
 /** A reply that is all process: prose first, then a call that failed, and no
- *  answer after it — the header cannot fold it away. */
+ *  answer after it — it folds to its header alone. */
 const NO_ANSWER_TURN: MessageTurn = {
   id: "turn-no-answer",
   role: "assistant",
@@ -680,6 +758,60 @@ const RUNNING_TASK =
 const RESUMED_TASK_ID = "4df5d544-8b1e-4c2a-9f3d-1a2b3c4d5e6f"
 const RESUMED_TASK =
   "Perform an independent security-focused review of the completed implementation and report every finding with its file and line."
+
+/** Agents started, written to, listed and stopped. */
+const AGENTS_TURN: MessageTurn = {
+  id: "turn-agents",
+  role: "assistant",
+  timestamp: "2026-12-31T08:00:00Z",
+  duration_ms: 34000,
+  blocks: [
+    ...COLLAB_AGENTS.flatMap((agent) => [
+      toolUse(`start-${agent.conversation_id}`, "mcp__codeg-mcp__start_agent", {
+        agent_type: agent.agent_type,
+        title: agent.title,
+        task: agent.task,
+      }),
+      toolResult(
+        `start-${agent.conversation_id}`,
+        JSON.stringify({
+          session_id: agent.conversation_id,
+          message: "Starting. Its report will wake you.",
+        })
+      ),
+    ]),
+    toolUse("tell", "mcp__codeg-mcp__tell_agent", {
+      session_id: 202,
+      message: "Keep the header row as it is.",
+    }),
+    toolResult(
+      "tell",
+      JSON.stringify({ session_id: 202, message_id: 1, message: "Delivered." })
+    ),
+    toolUse("tell-other", "mcp__codeg-mcp__tell_agent", {
+      session_id: 150,
+      message: "The export moved to lib/csv.ts.",
+    }),
+    toolResult(
+      "tell-other",
+      JSON.stringify({
+        session_id: 150,
+        message: "Not delivered: the user stopped it.",
+      })
+    ),
+    toolUse("list", "mcp__codeg-mcp__list_agents", {}),
+    toolResult("list", COLLAB_LIST),
+    toolUse("stop", "mcp__codeg-mcp__stop_agent", { session_id: 206 }),
+    toolResult(
+      "stop",
+      JSON.stringify({
+        session_id: 206,
+        message: "Stopped. It sends no report. A message sets it going again.",
+      })
+    ),
+    { type: "text", text: "Their reports come back by themselves." },
+  ],
+}
 
 const DELEGATION_TURN: MessageTurn = {
   id: "turn-delegation",
@@ -1242,12 +1374,12 @@ function AsyncTasksScenario() {
     [count]
   )
   const reply = useMemo(
-    () => adaptMessageTurn(MOCKUP_ASSISTANT_TURN, MOCKUP_ADAPTER_TEXT),
+    () => adaptLegacyTurn(MOCKUP_ASSISTANT_TURN, MOCKUP_ADAPTER_TEXT),
     []
   )
   const [roundOpen, setRoundOpen] = useState(false)
   const [startedAt] = useState(() => Date.now() - 95_000)
-  const runs = useMemo<LiveRunsList>(() => {
+  const runs = useMemo<LiveRuns>(() => {
     const subagents = [
       {
         key: "bg:gallery-sub",
@@ -1257,12 +1389,12 @@ function AsyncTasksScenario() {
         startedAt,
       },
     ]
-    const delegations = [{ childConnectionId: "gallery-child", binding: null }]
+    const agents = COLLAB_AGENTS.slice(1, 5)
     return {
       tasks,
       subagents,
-      delegations,
-      count: tasks.length + subagents.length + delegations.length,
+      agents,
+      count: tasks.length + subagents.length + agents.length,
     }
   }, [tasks, startedAt])
   const showList = params.get("list") === "1"
@@ -1293,13 +1425,14 @@ function AsyncTasksScenario() {
             runs={runs}
             onStop={() => {}}
             stopping={new Set()}
+            onStopAgent={() => {}}
             agentName="Claude Code"
             onNavigate={() => {}}
           />
         </div>
       )}
       <LiveTurnStats
-        message={null}
+        turn={null}
         trailing={
           <LiveRunsChip
             runs={runs}
@@ -1385,7 +1518,7 @@ function navInsights() {
     )
   )
   const entries = buildMessageNavEntries({
-    earlierTurns: null,
+    earlier: null,
     earlierUserCount: 0,
     loadedTurns: NAV_TURNS,
     threadIndexByTurnId,
@@ -1393,8 +1526,9 @@ function navInsights() {
       byUserTurnId: new Map([
         [
           "nav-4",
-          extractDelegationSources(
-            adaptMessageTurn(DELEGATION_TURN, MOCKUP_ADAPTER_TEXT).content
+          extractSubAgentSources(
+            adaptLegacyTurn(DELEGATION_TURN, MOCKUP_ADAPTER_TEXT).content,
+            null
           ),
         ],
       ]),
@@ -1512,7 +1646,12 @@ const SCENARIOS: Scenario[] = [
     inProgress: ["a2"],
   },
   { id: "workflow", title: "Plans, questions and tasks", turn: WORKFLOW_TURN },
-  { id: "delegation", title: "Delegation checks", turn: DELEGATION_TURN },
+  { id: "agents", title: "Agents it started", turn: AGENTS_TURN },
+  {
+    id: "delegation",
+    title: "Delegations of earlier versions",
+    turn: DELEGATION_TURN,
+  },
   { id: "files", title: "Files: match, read, write, edit", turn: FILES_TURN },
   { id: "long-edit", title: "A long edit", turn: LONG_EDIT_TURN },
   { id: "codex-script", title: "Codex scripts", turn: CODEX_SCRIPT_TURN },
@@ -1553,6 +1692,11 @@ const SCENARIOS: Scenario[] = [
   },
 ]
 
+const SCENARIO_THREAD: TurnAgent = {
+  agentType: null,
+  conversationId: COLLAB_ROOT_ID,
+}
+
 function ScenarioView({
   scenario,
   pending = false,
@@ -1564,7 +1708,7 @@ function ScenarioView({
   const [roundOpen, setRoundOpen] = useState(true)
   const adapted = useMemo(
     () =>
-      adaptMessageTurn(
+      adaptLegacyTurn(
         scenario.turn,
         MOCKUP_ADAPTER_TEXT,
         scenario.live ?? false,
@@ -1586,19 +1730,21 @@ function ScenarioView({
         {scenario.title}
       </h2>
       <ActivityLiveProvider value={live}>
-        <Message from="assistant">
-          <MessageContent>
-            <CompletedTurnContent
-              parts={adapted.content}
-              durationMs={scenario.turn.duration_ms}
-              completed={!scenario.live}
-              currentRound
-              roundOpen={roundOpen}
-              onRoundOpenChange={setRoundOpen}
-              pending={pending}
-            />
-          </MessageContent>
-        </Message>
+        <TurnAgentProvider value={SCENARIO_THREAD}>
+          <Message from="assistant">
+            <MessageContent>
+              <CompletedTurnContent
+                parts={adapted.content}
+                durationMs={scenario.turn.duration_ms}
+                completed={!scenario.live}
+                currentRound
+                roundOpen={roundOpen}
+                onRoundOpenChange={setRoundOpen}
+                pending={pending}
+              />
+            </MessageContent>
+          </Message>
+        </TurnAgentProvider>
       </ActivityLiveProvider>
     </section>
   )
@@ -1607,42 +1753,40 @@ function ScenarioView({
 export default function ActivityGalleryPage() {
   const view = params.get("view") ?? "all"
   const user = useMemo(
-    () => adaptMessageTurn(MOCKUP_USER_TURN, MOCKUP_ADAPTER_TEXT),
+    () => adaptLegacyTurn(MOCKUP_USER_TURN, MOCKUP_ADAPTER_TEXT),
     []
   )
   const scenarios =
     view === "all" ? SCENARIOS : SCENARIOS.filter((s) => s.id === view)
   return (
     <StaticConnectionStoreProvider store={STORE}>
-      <StaticDelegationProvider value={DELEGATION}>
-        <StaticWorkspaceActionsProvider value={WORKSPACE}>
-          <div className="chat-motion-scope min-h-screen bg-background text-foreground">
-            {view === "nav" ? (
-              <NavScenario />
-            ) : view === "async-tasks" ? (
-              <AsyncTasksScenario />
-            ) : (
-              <div
-                id="gallery-root"
-                className="mx-auto flex w-full max-w-[48rem] flex-col gap-8 px-6 py-8"
-              >
-                <Message from="user">
-                  <MessageContent>
-                    <ContentPartsRenderer parts={user.content} role="user" />
-                  </MessageContent>
-                </Message>
-                {view === "stream" ? (
-                  <StreamScenario />
-                ) : (
-                  scenarios.map((scenario) => (
-                    <ScenarioView key={scenario.id} scenario={scenario} />
-                  ))
-                )}
-              </div>
-            )}
-          </div>
-        </StaticWorkspaceActionsProvider>
-      </StaticDelegationProvider>
+      <StaticWorkspaceActionsProvider value={WORKSPACE}>
+        <div className="chat-motion-scope min-h-screen bg-background text-foreground">
+          {view === "nav" ? (
+            <NavScenario />
+          ) : view === "async-tasks" ? (
+            <AsyncTasksScenario />
+          ) : (
+            <div
+              id="gallery-root"
+              className="mx-auto flex w-full max-w-[48rem] flex-col gap-8 px-6 py-8"
+            >
+              <Message from="user">
+                <MessageContent>
+                  <ContentPartsRenderer parts={user.content} role="user" />
+                </MessageContent>
+              </Message>
+              {view === "stream" ? (
+                <StreamScenario />
+              ) : (
+                scenarios.map((scenario) => (
+                  <ScenarioView key={scenario.id} scenario={scenario} />
+                ))
+              )}
+            </div>
+          )}
+        </div>
+      </StaticWorkspaceActionsProvider>
     </StaticConnectionStoreProvider>
   )
 }

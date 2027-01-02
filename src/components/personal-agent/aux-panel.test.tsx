@@ -1854,15 +1854,21 @@ describe("the stats tab's status", () => {
       marker(2, { marker: "reconnected" }),
       marker(3, { marker: "turn_interrupted", why: "preempted" }),
       marker(4, { marker: "turn_interrupted", why: "restart" }),
+      marker(5, { marker: "options_changed", after_turn: false }),
+      marker(6, { marker: "options_changed", after_turn: true }),
+      marker(7, { marker: "options_refused", error: "no such model" }),
     ]
     draw()
     const button = screen.getByRole("button", { name: /Run log/ })
-    expect(button.textContent).toBe("Run log4")
+    expect(button.textContent).toBe("Run log7")
     fireEvent.click(button)
     const dialog = await screen.findByRole("dialog")
     // Newest first, a line each and when — no icon before it.
     const lines = within(dialog).getAllByRole("listitem")
     expect(lines.map((li) => li.firstElementChild!.textContent)).toEqual([
+      "An option could not be changed: no such model",
+      "Its options changed, from its next turn on",
+      "Its options changed",
       "A reply did not finish",
       "A reply made way for your message",
       "Reconnected to the same session",

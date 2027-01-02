@@ -8,12 +8,16 @@ vi.mock("@/components/ai-elements/message", () => ({
     <div data-testid="markdown-response">{children}</div>
   ),
 }))
+vi.mock("@/stores/conversation-runtime/store", () => ({
+  useConversationRuntimeStore: (select: (state: unknown) => unknown) =>
+    select({}),
+}))
+vi.mock("@/stores/conversation-runtime/selectors", () => ({
+  selectTranscriptItem: () => null,
+}))
 
 import enMessages from "@/i18n/messages/en.json"
-import type {
-  PendingPermission,
-  PendingQuestion,
-} from "@/contexts/acp-connections-context"
+import type { ApprovalRequest, QuestionRequest } from "@/lib/permission-request"
 import type { PendingPlanApprovalState } from "@/lib/types"
 
 import { PermissionAnswerRefusedError } from "@/lib/extensions/acp-compat"
@@ -116,12 +120,23 @@ describe("firstNonEmptyLine", () => {
   })
 })
 
-const permission = (id: string): PendingPermission => ({
+const permission = (id: string): ApprovalRequest => ({
   request_id: id,
-  tool_call: { title: `run ${id}`, kind: "execute" },
+  response_route: "live",
+  type: "approval",
+  subject: "tool",
+  title: `run ${id}`,
   options: [
-    { option_id: "allow", name: "Allow once", kind: "allow_once" },
-    { option_id: "reject", name: "Reject", kind: "reject_once" },
+    {
+      option_id: "allow",
+      label: "Allow once",
+      intent: { action: "allow", scope: "once" },
+    },
+    {
+      option_id: "reject",
+      label: "Reject",
+      intent: { action: "reject", scope: "once" },
+    },
   ],
 })
 
@@ -129,7 +144,7 @@ describe("PermissionDialog expand / collapse", () => {
   it("folds to its header with no option offered, and opens again", () => {
     render(
       withIntl(
-        <PermissionDialog permission={permission("r1")} onRespond={vi.fn()} />
+        <PermissionDialog request={permission("r1")} onRespond={vi.fn()} />
       )
     )
     fireEvent.click(screen.getByRole("button", { name: COLLAPSE }))
@@ -144,13 +159,13 @@ describe("PermissionDialog expand / collapse", () => {
   it("opens for the next request", () => {
     const { rerender } = render(
       withIntl(
-        <PermissionDialog permission={permission("r1")} onRespond={vi.fn()} />
+        <PermissionDialog request={permission("r1")} onRespond={vi.fn()} />
       )
     )
     fireEvent.click(screen.getByRole("button", { name: COLLAPSE }))
     rerender(
       withIntl(
-        <PermissionDialog permission={permission("r2")} onRespond={vi.fn()} />
+        <PermissionDialog request={permission("r2")} onRespond={vi.fn()} />
       )
     )
     expect(screen.getByRole("button", { name: "Allow once" })).toBeVisible()
@@ -160,11 +175,14 @@ describe("PermissionDialog expand / collapse", () => {
     const onRespond = vi.fn()
     render(
       withIntl(
-        <PermissionDialog permission={permission("r1")} onRespond={onRespond} />
+        <PermissionDialog request={permission("r1")} onRespond={onRespond} />
       )
     )
     fireEvent.click(screen.getByRole("button", { name: "Allow once" }))
-    expect(onRespond).toHaveBeenCalledWith("r1", "allow")
+    expect(onRespond).toHaveBeenCalledWith({
+      type: "option",
+      option_id: "allow",
+    })
     expect(screen.getByRole("button", { name: "Allow once" })).toBeEnabled()
     expect(screen.getByRole("button", { name: COLLAPSE })).toBeEnabled()
   })
@@ -174,7 +192,7 @@ describe("PermissionDialog expand / collapse", () => {
     render(
       withIntl(
         <PermissionDialog
-          permission={permission("r1")}
+          request={permission("r1")}
           onRespond={() => send.promise}
         />
       )
@@ -195,7 +213,7 @@ describe("PermissionDialog expand / collapse", () => {
     render(
       withIntl(
         <PermissionDialog
-          permission={permission("r1")}
+          request={permission("r1")}
           onRespond={() => send.promise}
         />
       )
@@ -217,13 +235,13 @@ describe("PermissionDialog expand / collapse", () => {
     const onRespond = () => send.promise
     const { rerender } = render(
       withIntl(
-        <PermissionDialog permission={permission("r1")} onRespond={onRespond} />
+        <PermissionDialog request={permission("r1")} onRespond={onRespond} />
       )
     )
     fireEvent.click(screen.getByRole("button", { name: "Allow once" }))
     rerender(
       withIntl(
-        <PermissionDialog permission={permission("r2")} onRespond={onRespond} />
+        <PermissionDialog request={permission("r2")} onRespond={onRespond} />
       )
     )
     await act(async () => send.reject(new Error("late")))
@@ -232,9 +250,19 @@ describe("PermissionDialog expand / collapse", () => {
   })
 })
 
-const question = (id: string, text = "Which file?"): PendingQuestion => ({
-  tool_call_id: id,
-  question: text,
+const question = (id: string, text = "Which file?"): QuestionRequest => ({
+  request_id: id,
+  response_route: "live",
+  type: "question",
+  questions: [
+    {
+      id: `${id}-q`,
+      question: text,
+      header: "",
+      multi_select: false,
+      options: [],
+    },
+  ],
 })
 const answerBox = () =>
   screen.getByPlaceholderText(
@@ -246,8 +274,8 @@ describe("QuestionDialog expand / collapse", () => {
     render(
       withIntl(
         <QuestionDialog
-          question={question("q1", "\nWhich file?\nmore")}
-          onAnswer={vi.fn()}
+          request={question("q1", "\nWhich file?\nmore")}
+          onRespond={vi.fn()}
         />
       )
     )
@@ -259,24 +287,13 @@ describe("QuestionDialog expand / collapse", () => {
     expect(answerBox().value).toBe("draft")
   })
 
-  it("keeps a void host as before: the box empties at once", () => {
-    const onAnswer = vi.fn()
-    render(
-      withIntl(<QuestionDialog question={question("q1")} onAnswer={onAnswer} />)
-    )
-    fireEvent.change(answerBox(), { target: { value: "yes" } })
-    fireEvent.click(screen.getByRole("button", { name: /Send/ }))
-    expect(onAnswer).toHaveBeenCalledWith("yes")
-    expect(answerBox().value).toBe("")
-  })
-
-  it("keeps the answer until the host resolves, then clears it", async () => {
+  it("keeps the answer, locked, once the host resolves — the card goes with the request", async () => {
     const send = deferred()
     render(
       withIntl(
         <QuestionDialog
-          question={question("q1")}
-          onAnswer={() => send.promise}
+          request={question("q1")}
+          onRespond={() => send.promise}
         />
       )
     )
@@ -285,8 +302,9 @@ describe("QuestionDialog expand / collapse", () => {
     expect(answerBox().value).toBe("yes")
     expect(screen.getByRole("button", { name: COLLAPSE })).toBeDisabled()
     await act(async () => send.resolve())
-    await waitFor(() => expect(answerBox().value).toBe(""))
-    expect(screen.getByRole("button", { name: COLLAPSE })).toBeEnabled()
+    expect(answerBox().value).toBe("yes")
+    expect(screen.getByRole("button", { name: /Send/ })).toBeDisabled()
+    expect(screen.queryByRole("alert")).toBeNull()
   })
 
   it("keeps the answer and says so when the host rejects", async () => {
@@ -294,8 +312,8 @@ describe("QuestionDialog expand / collapse", () => {
     render(
       withIntl(
         <QuestionDialog
-          question={question("q1")}
-          onAnswer={() => send.promise}
+          request={question("q1")}
+          onRespond={() => send.promise}
         />
       )
     )
@@ -312,14 +330,18 @@ describe("QuestionDialog expand / collapse", () => {
 
   it("drops a settlement for a question no longer on the card", async () => {
     const send = deferred()
-    const onAnswer = () => send.promise
+    const onRespond = () => send.promise
     const { rerender } = render(
-      withIntl(<QuestionDialog question={question("q1")} onAnswer={onAnswer} />)
+      withIntl(
+        <QuestionDialog request={question("q1")} onRespond={onRespond} />
+      )
     )
     fireEvent.change(answerBox(), { target: { value: "old" } })
     fireEvent.click(screen.getByRole("button", { name: /Send/ }))
     rerender(
-      withIntl(<QuestionDialog question={question("q2")} onAnswer={onAnswer} />)
+      withIntl(
+        <QuestionDialog request={question("q2")} onRespond={onRespond} />
+      )
     )
     fireEvent.change(answerBox(), { target: { value: "new" } })
     await act(async () => send.reject(new Error("late")))

@@ -6,7 +6,7 @@
  * the conversation in the workbench. Every "查看会话" affordance on the board
  * (card secondary button, detail-sheet action zone) lands here.
  *
- * Unlike delegation children (attached by the delegation provider), a
+ * Unlike an agent of a conversation (attached with it), a
  * headless work-task connection is invisible to the frontend until attached:
  * on desktop the global acp://event router drops envelopes with no reverse-map
  * entry, and on web there is no per-connection stream at all. So while the
@@ -49,6 +49,7 @@ import {
 } from "@/components/ui/drawer"
 import { useAcpActions } from "@/contexts/acp-connections-context"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
+import { agentPickKind } from "@/lib/agent-pick"
 import { getFolderConversation, workTaskEvents } from "@/lib/api"
 import { FOLLOW_UP_SCENARIOS } from "@/lib/task-follow-up"
 import {
@@ -138,7 +139,10 @@ function TaskAgentResolver({
   headerActions?: ReactNode
 }) {
   const folders = useAppWorkspaceStore((s) => s.folders)
-  const override = task.config?.agent_type ?? null
+  // The agent alone: its source chooses no renderer.
+  const override = task.config?.agent_type
+    ? agentPickKind(task.config.agent_type)
+    : null
   const folderDefault =
     folders.find((f) => f.id === task.folder_id)?.default_agent_type ?? null
   const conversationId = task.conversation_id as number // gated by the host
@@ -146,7 +150,7 @@ function TaskAgentResolver({
   useEffect(() => {
     if (override != null) return
     let cancelled = false
-    getFolderConversation(conversationId)
+    getFolderConversation(conversationId, { tailTurns: 1 })
       .then((detail) => {
         if (cancelled) return
         setResolved(detail.summary.agent_type ?? folderDefault ?? "claude_code")
@@ -290,32 +294,19 @@ function TaskTranscriptBody({
     // one commit later.
     setAttachId(liveConnectionId)
   }
-  const taskId = task.id
   useEffect(() => {
     if (attachId == null) return
     attachDelegationChild({
       connectionId: attachId,
       parentConnectionId: attachId,
-      parentToolUseId: `work-task-${taskId}`,
       // Agent as resolved before this body mounted. It is a per-task setting,
       // stable across generations, so re-attaching never needs a fresh read.
       agentType,
-      // Unlike a real delegation child (attached the moment it spawns), this
-      // viewer opens onto a turn already in progress — hydrate its state
-      // before routing or the desktop firehose would only show whatever the
-      // agent happens to emit next.
-      hydrate: true,
     })
     // Detaches the PREVIOUS connection when the id moves to a new generation,
     // and the current one when the viewer closes.
     return () => detachDelegationChild(attachId)
-  }, [
-    attachId,
-    taskId,
-    agentType,
-    attachDelegationChild,
-    detachDelegationChild,
-  ])
+  }, [attachId, agentType, attachDelegationChild, detachDelegationChild])
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -350,7 +341,6 @@ function TaskTranscriptBody({
         conversationId={task.conversation_id as number}
         connectionId={attachId}
         agentType={agentType}
-        kickoffText={task.config?.display_text ?? null}
         userTurnHeader={userTurnHeader}
       />
       {/* Unfolded on demand rather than always there: the composer probes the

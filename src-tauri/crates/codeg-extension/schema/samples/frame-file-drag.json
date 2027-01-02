@@ -1,0 +1,10 @@
+{
+  "jsonrpc": "2.0",
+  "method": "frame/fileDrag",
+  "params": {
+    "kind": "drop",
+    "x": 120,
+    "y": 48,
+    "paths": ["/Users/me/notes/plan.md"]
+  }
+}

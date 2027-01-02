@@ -14,17 +14,11 @@ import {
 } from "@/contexts/acp-connections-context"
 import { EMPTY_ATTENTION_INDEX } from "@/lib/conversation-attention"
 import {
-  StaticDelegationProvider,
-  type DelegationContextValue,
-} from "@/contexts/delegation-context"
-import {
   StaticWorkspaceActionsProvider,
   type WorkspaceActionsValue,
 } from "@/contexts/workspace-context"
-import {
-  adaptMessageTurn,
-  type AdaptedContentPart,
-} from "@/lib/adapters/ai-elements-adapter"
+import { type AdaptedContentPart } from "@/lib/adapters/ai-elements-adapter"
+import { adaptLegacyTurn } from "@/lib/adapters/__fixtures__/legacy-turn"
 import {
   fixtureLines,
   MOCKUP_ADAPTER_TEXT,
@@ -49,12 +43,6 @@ const STORE: ConnectionStoreApi = {
   getAttention: () => EMPTY_ATTENTION_INDEX,
   subscribeAttention: () => () => {},
 }
-const DELEGATION: DelegationContextValue = {
-  findByParentToolUseId: () => undefined,
-  findByChildConversationId: () => undefined,
-  findByTaskId: () => undefined,
-  bindingsForParent: () => [],
-}
 const WORKSPACE = new Proxy(
   {},
   { get: () => () => {} }
@@ -64,18 +52,16 @@ function renderTurn(ui: ReactElement, workspace = WORKSPACE) {
   return render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
       <StaticConnectionStoreProvider store={STORE}>
-        <StaticDelegationProvider value={DELEGATION}>
-          <StaticWorkspaceActionsProvider value={workspace}>
-            {ui}
-          </StaticWorkspaceActionsProvider>
-        </StaticDelegationProvider>
+        <StaticWorkspaceActionsProvider value={workspace}>
+          {ui}
+        </StaticWorkspaceActionsProvider>
       </StaticConnectionStoreProvider>
     </NextIntlClientProvider>
   )
 }
 
 function partsOf(turn: MessageTurn, live = false, inProgress?: string[]) {
-  return adaptMessageTurn(
+  return adaptLegacyTurn(
     turn,
     MOCKUP_ADAPTER_TEXT,
     live,
@@ -129,7 +115,7 @@ function rowOf(text: string | RegExp): HTMLElement {
 }
 
 /** A reply that is all process: prose, then a call that failed, and no answer
- *  after it — so its header has nothing to fold away. */
+ *  after it. */
 const STOPPED_ON_FAILURE: MessageTurn = {
   id: "turn-stopped",
   role: "assistant",
@@ -142,6 +128,18 @@ const STOPPED_ON_FAILURE: MessageTurn = {
       "Failed to compile.\n[terminal exited: exit code: 1]",
       true
     ),
+  ],
+}
+
+/** A reply that is only the card that is its answer: its header has nothing to
+ *  fold away. */
+const ANSWER_CARD: MessageTurn = {
+  id: "turn-card",
+  role: "assistant",
+  timestamp: "2026-10-22T09:02:00Z",
+  blocks: [
+    toolUse("k1", "attempt_completion", { result: "All done." }),
+    toolResult("k1", "ok"),
   ],
 }
 
@@ -489,7 +487,7 @@ describe("activity timeline: the reference turn", () => {
     expect(
       tokens.get('[data-workspace-bg="on"] --activity-capsule-hover')
     ).toBe(
-      "color-mix(in oklab, color-mix(in oklab, var(--muted), var(--foreground) 12%) calc(var(--ws-msg-alpha) * 100%), transparent)"
+      "color-mix(in srgb, color-mix(in oklab, var(--muted), var(--foreground) 12%) calc(var(--ws-msg-alpha) * 100%), transparent)"
     )
     expect(
       flat(
@@ -793,7 +791,7 @@ describe("activity timeline: failures", () => {
     expect(foldControl()).toHaveAttribute("aria-expanded", "false")
   })
 
-  it("brings the failure into view in a reply that cannot fold", () => {
+  it("brings the failure into view in a reply that stopped on it", () => {
     // Stopped on the failed call, with no answer after it: the header's red
     // count is still the way to the row.
     renderSettled(partsOf(STOPPED_ON_FAILURE), 9000)
@@ -1012,7 +1010,11 @@ describe("activity timeline: where the rail ends", () => {
     })
     renderTurn(
       <MessageScrollProvider
-        value={{ scrollToIndex: vi.fn(), revealFromAbove }}
+        value={{
+          scrollToIndex: vi.fn(),
+          alignRow: () => true,
+          revealFromAbove,
+        }}
       >
         <CurrentRound
           parts={partsOf(MOCKUP_ASSISTANT_TURN)}
@@ -1038,7 +1040,7 @@ describe("activity timeline: where the rail ends", () => {
   })
 
   it("draws no foot under a reply that cannot fold", () => {
-    renderSettled(partsOf(STOPPED_ON_FAILURE), 9000)
+    renderSettled(partsOf(ANSWER_CARD), 9000)
     expect(screen.queryByRole("button", { name: "Activity" })).toBeNull()
     expect(footOf(list())).toBeNull()
     expect(workingOf(list())).toBeNull()
@@ -1087,14 +1089,10 @@ describe("activity timeline: where the rail ends", () => {
     expect(globalsDecl(rail, "inset-inline-start")).toBe(column)
   })
 
-  it("hangs the rows of a reply that cannot fold the same way, prose first", () => {
-    renderSettled(partsOf(STOPPED_ON_FAILURE), 9000)
+  it("hangs the rows of a reply that cannot fold the same way", () => {
+    renderSettled(partsOf(ANSWER_CARD), 9000)
     expect(screen.queryByRole("button", { name: "Activity" })).toBeNull()
     expect(list()).toHaveAttribute("data-headed")
-    expect(list().querySelector(":scope > li")).toHaveAttribute(
-      "data-marker",
-      "dot"
-    )
     expect(spacingBetween(activityHeader(), list())).toEqual([])
   })
 
@@ -1235,11 +1233,9 @@ describe("activity timeline: where the rail ends", () => {
     const live = (parts: AdaptedContentPart[]) => (
       <NextIntlClientProvider locale="en" messages={enMessages}>
         <StaticConnectionStoreProvider store={STORE}>
-          <StaticDelegationProvider value={DELEGATION}>
-            <StaticWorkspaceActionsProvider value={WORKSPACE}>
-              <CurrentRound parts={parts} completed={false} />
-            </StaticWorkspaceActionsProvider>
-          </StaticDelegationProvider>
+          <StaticWorkspaceActionsProvider value={WORKSPACE}>
+            <CurrentRound parts={parts} completed={false} />
+          </StaticWorkspaceActionsProvider>
         </StaticConnectionStoreProvider>
       </NextIntlClientProvider>
     )
@@ -1276,11 +1272,9 @@ describe("activity timeline: where the rail ends", () => {
     const live = (parts: AdaptedContentPart[]) => (
       <NextIntlClientProvider locale="en" messages={enMessages}>
         <StaticConnectionStoreProvider store={STORE}>
-          <StaticDelegationProvider value={DELEGATION}>
-            <StaticWorkspaceActionsProvider value={WORKSPACE}>
-              <CurrentRound parts={parts} completed={false} />
-            </StaticWorkspaceActionsProvider>
-          </StaticDelegationProvider>
+          <StaticWorkspaceActionsProvider value={WORKSPACE}>
+            <CurrentRound parts={parts} completed={false} />
+          </StaticWorkspaceActionsProvider>
         </StaticConnectionStoreProvider>
       </NextIntlClientProvider>
     )
@@ -1369,11 +1363,9 @@ describe("activity timeline: where the rail ends", () => {
     view.rerender(
       <NextIntlClientProvider locale="en" messages={enMessages}>
         <StaticConnectionStoreProvider store={STORE}>
-          <StaticDelegationProvider value={DELEGATION}>
-            <StaticWorkspaceActionsProvider value={WORKSPACE}>
-              <CurrentRound parts={[goal(false)]} completed />
-            </StaticWorkspaceActionsProvider>
-          </StaticDelegationProvider>
+          <StaticWorkspaceActionsProvider value={WORKSPACE}>
+            <CurrentRound parts={[goal(false)]} completed />
+          </StaticWorkspaceActionsProvider>
         </StaticConnectionStoreProvider>
       </NextIntlClientProvider>
     )
@@ -1395,14 +1387,18 @@ describe("activity timeline: where the rail ends", () => {
 
   it("runs the rail past the last row only beside a body under its line", () => {
     // A list with no foot under it — a reply that cannot fold.
-    renderSettled(partsOf(STOPPED_ON_FAILURE), 9000)
+    renderSettled(partsOf(ANSWER_CARD), 9000)
     const rows = list().querySelectorAll(":scope > li")
     const last = rows[rows.length - 1] as HTMLElement
+    // The card stands open: a body under its line.
+    expect(last).toHaveAttribute("data-body")
+    fireEvent.click(within(last).getAllByRole("button")[0]!)
     // Folded, the last row ends the rail at its ring: no segment.
     expect(last).not.toHaveAttribute("data-body")
-    fireEvent.click(within(last).getAllByRole("button")[0]!)
-    expect(last).toHaveAttribute("data-body")
-    // Prose is a body under its line, open or not.
+  })
+
+  it("runs the rail beside prose, a body under its line, open or not", () => {
+    renderSettled(partsOf(STOPPED_ON_FAILURE), 9000)
     expect(
       list().querySelector(':scope > li[data-marker="dot"]')
     ).toHaveAttribute("data-body")

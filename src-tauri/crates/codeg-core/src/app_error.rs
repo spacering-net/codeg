@@ -145,6 +145,18 @@ pub enum AppErrorCode {
     /// connection (a second, concurrent send). Maps to HTTP 409 — an expected,
     /// recoverable condition in multi-client co-control, not a server fault.
     TurnInProgress,
+    /// What the conversation's agent runs on is the user's to choose before
+    /// anything goes on; `params` say what about it. All map to HTTP 409.
+    /// The conversation's own can't be used any more: `instance`, `because`.
+    SourceGone,
+    /// Some could be used, but none without the user: `candidates`.
+    SourceAsk,
+    /// There is none for a new conversation: `why`.
+    NoSource,
+    /// The one picked couldn't be opened: `to`, `message`.
+    SourceNotSwitched,
+    /// Switching would stop work that runs in the background: `tasks`.
+    SourceBusy,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, thiserror::Error)]
@@ -162,7 +174,10 @@ pub struct AppCommandError {
     /// Optional named parameters substituted into the localized template.
     /// All values are pre-stringified so the wire format stays JSON-safe.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub i18n_params: Option<BTreeMap<String, String>>,
+    pub i18n_params: Option<Box<BTreeMap<String, String>>>,
+    /// What a client goes by beside the code, as JSON.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub params: Option<Box<serde_json::Value>>,
 }
 
 impl AppCommandError {
@@ -173,6 +188,7 @@ impl AppCommandError {
             detail: None,
             i18n_key: None,
             i18n_params: None,
+            params: None,
         }
     }
 
@@ -186,8 +202,13 @@ impl AppCommandError {
     pub fn with_i18n(mut self, key: impl Into<String>, params: BTreeMap<String, String>) -> Self {
         self.i18n_key = Some(key.into());
         if !params.is_empty() {
-            self.i18n_params = Some(params);
+            self.i18n_params = Some(Box::new(params));
         }
+        self
+    }
+
+    pub fn with_params(mut self, params: serde_json::Value) -> Self {
+        self.params = Some(Box::new(params));
         self
     }
 
@@ -291,7 +312,13 @@ fn status_for_app_error_code(code: AppErrorCode) -> StatusCode {
     match code {
         AppErrorCode::InvalidInput => StatusCode::BAD_REQUEST,
         AppErrorCode::NotFound => StatusCode::NOT_FOUND,
-        AppErrorCode::AlreadyExists | AppErrorCode::TurnInProgress => StatusCode::CONFLICT,
+        AppErrorCode::AlreadyExists
+        | AppErrorCode::TurnInProgress
+        | AppErrorCode::SourceGone
+        | AppErrorCode::SourceAsk
+        | AppErrorCode::NoSource
+        | AppErrorCode::SourceNotSwitched
+        | AppErrorCode::SourceBusy => StatusCode::CONFLICT,
         AppErrorCode::PermissionDenied => StatusCode::FORBIDDEN,
         AppErrorCode::ConfigurationMissing
         | AppErrorCode::ConfigurationInvalid
@@ -472,5 +499,18 @@ mod tests {
             status_for_app_error_code(AppErrorCode::AuthenticationFailed),
             StatusCode::UNPROCESSABLE_ENTITY
         );
+    }
+
+    #[test]
+    fn a_source_to_choose_is_no_fault() {
+        for code in [
+            AppErrorCode::SourceGone,
+            AppErrorCode::SourceAsk,
+            AppErrorCode::NoSource,
+            AppErrorCode::SourceNotSwitched,
+            AppErrorCode::SourceBusy,
+        ] {
+            assert_eq!(status_for_app_error_code(code), StatusCode::CONFLICT);
+        }
     }
 }

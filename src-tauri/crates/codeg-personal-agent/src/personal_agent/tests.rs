@@ -14,7 +14,7 @@ use crate::db::entities::personal_agent_timeline::{OwnerStatus, TimelineKind};
 use crate::db::service::personal_agent_service as svc;
 use crate::db::service::personal_agent_service::{DispatchWrite, NewDispatch, NewRow};
 use crate::models::personal_agent::{PersonalAgentDraft, PersonalAgentSettings};
-use crate::models::{AgentType, AssistantAgentConfig, AssistantLabelSnapshot};
+use crate::models::{AgentPick, AgentType, AssistantAgentConfig, AssistantLabelSnapshot};
 
 use crate::acp::types::AcpEvent;
 
@@ -25,6 +25,7 @@ use super::workdir;
 fn brain(agent_type: AgentType) -> AssistantAgentConfig {
     AssistantAgentConfig {
         agent_type,
+        agent_instance: None,
         agent_options: Default::default(),
         label_snapshot: AssistantLabelSnapshot {
             agent: format!("{agent_type:?}"),
@@ -34,10 +35,21 @@ fn brain(agent_type: AgentType) -> AssistantAgentConfig {
     }
 }
 
+/// With a connection for each agent the tests use: `<kind>@test`.
 async fn engine() -> (std::sync::Arc<PersonalAgentEngine>, tempfile::TempDir) {
     let db = crate::db::test_helpers::fresh_in_memory_db().await;
+    for kind in [AgentType::ClaudeCode, AgentType::Codex] {
+        codeg_acp::sources::testing::add(&db, kind, "test").await;
+    }
     let tmp = tempfile::tempdir().unwrap();
     (PersonalAgentEngine::new_for_test(db, tmp.path().to_path_buf()), tmp)
+}
+
+/// Further connections of Claude Code, for a brain fixed to one.
+async fn add_sources(engine: &PersonalAgentEngine, slugs: &[&str]) {
+    for slug in slugs {
+        codeg_acp::sources::testing::add(&engine.db, AgentType::ClaudeCode, slug).await;
+    }
 }
 
 async fn configured() -> (std::sync::Arc<PersonalAgentEngine>, tempfile::TempDir) {
@@ -149,6 +161,209 @@ async fn switching_the_brain_marks_the_open_segment_for_replacement() {
     // The skill moves with the brain: no copy is left for the old one (18 #6).
     assert!(workdir::skill_dir(&workdir, AgentType::Codex).unwrap().join("SKILL.md").is_file());
     assert!(!claude.exists());
+}
+
+/// `brain(agent_type)` fixed to `instance`, one of its sources.
+fn brain_on(agent_type: AgentType, instance: &str) -> AssistantAgentConfig {
+    AssistantAgentConfig {
+        agent_instance: Some(instance.parse().expect("a valid instance id")),
+        ..brain(agent_type)
+    }
+}
+
+/// `config` with a mode picked: an option change within the same agent.
+fn with_plan_mode(mut config: AssistantAgentConfig) -> AssistantAgentConfig {
+    config.agent_options.mode_id = Some("plan".into());
+    config.label_snapshot.mode = Some("Plan".into());
+    config
+}
+
+/// A selection that does not say what it runs on: a change of its options.
+fn options_only(config: &AssistantAgentConfig) -> serde_json::Value {
+    let mut value = serde_json::to_value(config).unwrap();
+    value.as_object_mut().unwrap().remove("agent_instance");
+    value
+}
+
+/// Another source of the same agent is a switch, as another agent is: a new
+/// session at the next delivery — with the options changed or not — and the
+/// open segment's snapshot stays the one it ran on.
+#[tokio::test]
+async fn another_source_of_the_same_agent_marks_the_open_segment_for_replacement() {
+    for options_changed in [false, true] {
+        let (engine, _tmp) = configured().await;
+        add_sources(&engine, &["team"]).await;
+        let snapshot = serde_json::to_string(&brain(AgentType::ClaudeCode)).unwrap();
+        let seg = svc::create_segment(
+            &engine.db.conn,
+            engine.bot().await,
+            "claude_code",
+            snapshot.clone(),
+            SegmentReason::First,
+        )
+        .await
+        .unwrap();
+        let mut moved = brain_on(AgentType::ClaudeCode, "claude_code@team");
+        if options_changed {
+            moved = with_plan_mode(moved);
+        }
+        let info = engine
+            .save(PersonalAgentDraft {
+                agent_config: Some(moved),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            info.agent_instance.map(|i| i.to_string()).as_deref(),
+            Some("claude_code@team")
+        );
+        let seg = svc::get_segment(&engine.db.conn, seg.id).await.unwrap().unwrap();
+        assert_eq!(
+            seg.pending_reason,
+            Some(SegmentReason::Switch),
+            "options changed: {options_changed}"
+        );
+        assert!(seg.ended_at.is_none(), "only at the next delivery");
+        assert_eq!(seg.agent_options, snapshot, "the snapshot it ran on");
+    }
+}
+
+/// The open session goes on where it runs when the brain is set to be picked
+/// by the rules, and when it is fixed to that very source: no switch, and an
+/// option changed along applies within it.
+#[tokio::test]
+async fn the_session_goes_on_when_the_brain_stays_where_it_runs() {
+    let on_team = brain_on(AgentType::ClaudeCode, "claude_code@team");
+    let by_rules = brain(AgentType::ClaudeCode);
+    for (before, after) in [(&on_team, &by_rules), (&by_rules, &on_team)] {
+        let (engine, _tmp) = configured().await;
+        add_sources(&engine, &["team"]).await;
+        engine
+            .save(PersonalAgentDraft {
+                agent_config: Some(before.clone()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let seg = svc::create_segment(
+            &engine.db.conn,
+            engine.bot().await,
+            "claude_code@team",
+            serde_json::to_string(before).unwrap(),
+            SegmentReason::First,
+        )
+        .await
+        .unwrap();
+
+        let info = engine
+            .save(PersonalAgentDraft {
+                agent_config: Some(with_plan_mode(after.clone())),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(info.agent_instance, after.agent_instance);
+        let open = svc::get_segment(&engine.db.conn, seg.id).await.unwrap().unwrap();
+        assert_eq!(open.pending_reason, None, "no switch");
+        assert!(open.agent_options.contains("plan"), "applied within the session");
+        assert_eq!(open.agent_instance.as_deref(), Some("claude_code@team"));
+    }
+}
+
+/// A save says what the brain and the work run on: nothing said is by the
+/// rules, and the bare kind is fixed to the agent's own settings.
+#[tokio::test]
+async fn a_save_says_what_the_brain_and_the_work_run_on() {
+    use crate::models::personal_agent::WorkChoice;
+    let (engine, _tmp) = configured().await;
+    add_sources(&engine, &["team", "gone"]).await;
+    codeg_acp::sources::testing::own(&engine.db, AgentType::ClaudeCode).await;
+    for source in [Some("claude_code@team"), Some("claude_code"), None] {
+        let mut config = brain(AgentType::ClaudeCode);
+        config.agent_instance = source.map(|id| id.parse().expect("a valid instance id"));
+        let info = engine
+            .save(PersonalAgentDraft {
+                agent_config: Some(config.clone()),
+                work: Some(WorkChoice::Config {
+                    config: config.clone(),
+                }),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(info.agent_instance, config.agent_instance);
+        assert_eq!(info.work.expect("its work").agent_instance, config.agent_instance);
+    }
+    // One that was removed while the editor was open.
+    let config = brain_on(AgentType::ClaudeCode, "claude_code@gone");
+    codeg_acp::sources::testing::remove(&engine.db, config.agent_instance.as_ref().unwrap()).await;
+    let info = engine
+        .save(PersonalAgentDraft {
+            agent_config: Some(config.clone()),
+            work: Some(WorkChoice::Config { config }),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(info.agent_instance, None);
+    assert_eq!(info.work.expect("its work").agent_instance, None);
+}
+
+/// A switch to another source saved, then the options edited before the next
+/// delivery: the open segment is still the old source's — its snapshot stays,
+/// nothing reaches its live connection, and the switch stays pending.
+#[tokio::test]
+async fn a_second_save_before_the_switch_leaves_the_old_sources_segment_alone() {
+    let (engine, _tmp) = configured().await;
+    add_sources(&engine, &["team"]).await;
+    let snapshot = serde_json::to_string(&brain(AgentType::ClaudeCode)).unwrap();
+    let seg = svc::create_segment(
+        &engine.db.conn,
+        engine.bot().await,
+        "claude_code",
+        snapshot.clone(),
+        SegmentReason::First,
+    )
+    .await
+    .unwrap();
+    let (mut rx, _state) = live_connection(&engine, seg.id, "pa-old").await;
+
+    engine
+        .save(PersonalAgentDraft {
+            agent_config: Some(brain_on(AgentType::ClaudeCode, "claude_code@team")),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let info = engine
+        .save(PersonalAgentDraft {
+            agent_config: Some(with_plan_mode(brain_on(
+                AgentType::ClaudeCode,
+                "claude_code@team",
+            ))),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        info.agent_instance.map(|i| i.to_string()).as_deref(),
+        Some("claude_code@team")
+    );
+
+    let open = svc::get_segment(&engine.db.conn, seg.id).await.unwrap().unwrap();
+    assert_eq!(open.pending_reason, Some(SegmentReason::Switch), "still pending");
+    assert!(open.ended_at.is_none());
+    assert_eq!(open.agent_options, snapshot, "the old source's snapshot stays");
+    while let Ok(cmd) = rx.try_recv() {
+        assert!(
+            !matches!(
+                cmd,
+                ConnectionCommand::SetMode { .. } | ConnectionCommand::SetConfigOption { .. }
+            ),
+            "nothing is sent to the old source's session"
+        );
+    }
 }
 
 #[tokio::test]
@@ -529,6 +744,8 @@ async fn open_segment(engine: &PersonalAgentEngine) -> i32 {
 fn turn_complete(stop_reason: &str) -> AcpEvent {
     AcpEvent::TurnComplete {
         origin: Default::default(),
+        agents_at_work: false,
+        failure: None,
         session_id: "s".into(),
         stop_reason: stop_reason.into(),
         agent_type: "claude_code".into(),
@@ -1535,6 +1752,7 @@ fn text(t: &str) -> AcpEvent {
     AcpEvent::ContentDelta {
         text: t.into(),
         parent_tool_use_id: None,
+        message_id: None,
     }
 }
 
@@ -3323,14 +3541,11 @@ async fn the_agents_own_record_proves_a_send_and_codegs_own_copy_does_not() {
     )
     .await
     .unwrap();
-    crate::db::service::agent_setting_service::update(
+    crate::db::service::agent_setting_service::update_preferences(
         &engine.db.conn,
         AgentType::ClaudeCode,
-        crate::db::service::agent_setting_service::AgentSettingsUpdate {
-            enabled: true,
-            env_json: Some(json!({ "CLAUDE_CONFIG_DIR": claude }).to_string()),
-            binding: crate::db::service::agent_setting_service::ProviderBindingColumns::none(),
-        },
+        true,
+        Some(json!({ "CLAUDE_CONFIG_DIR": claude }).to_string()),
     )
     .await
     .unwrap();
@@ -3340,9 +3555,9 @@ async fn the_agents_own_record_proves_a_send_and_codegs_own_copy_does_not() {
     assert!(entry.observed.unwrap().contains("own_record"));
     assert!(notice_rows(&again).await.is_empty(), "nothing to ask the owner");
     // codeg's own transcript of a custom agent answers nothing.
-    let env = crate::db::service::agent_setting_service::load_agent_env(&again.db.conn, AgentType::ZCode).await;
+    let env = crate::db::service::agent_setting_service::load_agent_env(&again.db.conn, AgentType::Trae).await;
     assert_eq!(
-        crate::parsers::build_agent_parser(AgentType::ZCode, &env).own_record_contains(session, &op_id),
+        crate::parsers::build_agent_parser(AgentType::Trae, &env).own_record_contains(session, &op_id),
         None
     );
 }
@@ -3977,6 +4192,8 @@ async fn a_second_primary_is_refused_by_the_database() {
         workdir_ready: Set(true),
         legacy_assistant_id: Set(None),
         legacy_assistant_uid: Set(None),
+        agent_instance: Set(None),
+        work_agent_instance: Set(None),
     }
     .insert(&engine.db.conn)
     .await;
@@ -4720,7 +4937,6 @@ async fn a_message_folds_into_a_turn_carrying_an_earlier_one_when_the_agent_take
         let mut s = state.write().await;
         s.native_steering = Some(crate::acp::feedback::NativeSteering::SessionSteering);
         s.turn_in_flight = true;
-        s.agent_info = Some(("claude-agent-acp".into(), "0.101.0".into()));
     }
     engine.begin_turn_for_test("c", seg, batch, BatchKind::Delivery, false, false).await;
     engine.set_turn_owner_rows_for_test(vec![first.id]).await;
@@ -4738,7 +4954,7 @@ async fn a_message_folds_into_a_turn_carrying_an_earlier_one_when_the_agent_take
         .send_owner_message("second".into(), Vec::new(), Some(first.id))
         .await
         .unwrap();
-    let (blocks, mut rx) = taken.await.unwrap();
+    let (blocks, _rx) = taken.await.unwrap();
     let text = blocks
         .iter()
         .find_map(|b| match b {
@@ -4766,39 +4982,280 @@ async fn a_message_folds_into_a_turn_carrying_an_earlier_one_when_the_agent_take
     engine.feed_for_test("c", 1, turn_complete("end_turn")).await;
     let r2 = svc::get_row(&engine.db.conn, second.id).await.unwrap().unwrap();
     assert_eq!(r2.status, Some(OwnerStatus::Answered));
+}
 
-    // An adapter that never answers a folded prompt: the message waits.
-    let batch2 = svc::create_batch(&engine.db.conn, engine.bot().await, seg, BatchKind::Delivery, None)
+/// Antigravity gives no receipt for a message sent into its turn, which it
+/// keeps open while a background task runs (#1615): the message goes in all
+/// the same, and only one it refuses waits for the turn to end.
+#[tokio::test]
+async fn a_message_folds_into_an_antigravity_turn_unless_it_is_refused() {
+    use crate::acp::feedback::{MidTurnAdapter, NativeSteering};
+    for refused in [false, true] {
+        let (engine, _tmp) = configured().await;
+        let seg = open_segment(&engine).await;
+        let batch = svc::create_batch(&engine.db.conn, engine.bot().await, seg, BatchKind::Delivery, None)
+            .await
+            .unwrap()
+            .id;
+        let first = engine.send_owner_message("first".into(), Vec::new(), None).await.unwrap();
+        svc::move_owner_rows(
+            &engine.db.conn,
+            &[first.id],
+            &[OwnerStatus::Queued],
+            OwnerStatus::Delivered,
+            Some(batch),
+            Some(seg),
+            svc::ReadMark::Read,
+        )
+        .await
+        .unwrap();
+        let mut rx = engine
+            .manager
+            .insert_test_connection_live("c", AgentType::Antigravity, None, EventEmitter::Noop)
+            .await;
+        let state = engine.manager.get_state("c").await.unwrap();
+        {
+            let mut s = state.write().await;
+            s.native_steering = Some(NativeSteering::MidTurnPrompt(MidTurnAdapter::AntigravityCli));
+            s.turn_in_flight = true;
+        }
+        engine.begin_turn_for_test("c", seg, batch, BatchKind::Delivery, false, false).await;
+        engine.set_turn_owner_rows_for_test(vec![first.id]).await;
+        // The connection loop's part: on the wire at once, a refusal after it.
+        let agent = tokio::spawn(async move {
+            let Some(ConnectionCommand::Steer { reply, recorded, .. }) = rx.recv().await else {
+                panic!("expected a steer");
+            };
+            let _ = reply.send(Ok(SteerOutcome::Submitted));
+            let id = recorded.await.unwrap();
+            if refused {
+                state.write().await.apply_event(&AcpEvent::FeedbackFailed {
+                    id,
+                    message: "the running prompt is being cancelled".into(),
+                });
+            }
+            rx
+        });
+        let second = engine.send_owner_message("second".into(), Vec::new(), None).await.unwrap();
+        let _rx = tokio::time::timeout(std::time::Duration::from_secs(10), agent)
+            .await
+            .expect("the message was sent into the turn")
+            .unwrap();
+        let merged = second.data.as_ref().and_then(|d| d.get("merged")).is_some();
+        if refused {
+            assert_eq!(second.status, Some(OwnerStatus::Queued), "goes after the turn");
+            assert!(!merged);
+        } else {
+            assert_eq!(second.status, Some(OwnerStatus::Delivered), "the turn's now");
+            assert!(merged);
+        }
+        engine.feed_for_test("c", 1, turn_complete("end_turn")).await;
+        let r2 = svc::get_row(&engine.db.conn, second.id).await.unwrap().unwrap();
+        let ended = if refused { OwnerStatus::Queued } else { OwnerStatus::Answered };
+        assert_eq!(r2.status, Some(ended));
+    }
+}
+
+/// An Antigravity turn in flight on "c" that carries the message "first".
+async fn an_antigravity_turn(
+    engine: &std::sync::Arc<super::engine::PersonalAgentEngine>,
+) -> tokio::sync::mpsc::Receiver<ConnectionCommand> {
+    use crate::acp::feedback::{MidTurnAdapter, NativeSteering};
+    let seg = open_segment(engine).await;
+    let batch = svc::create_batch(&engine.db.conn, engine.bot().await, seg, BatchKind::Delivery, None)
         .await
         .unwrap()
         .id;
+    let first = engine.send_owner_message("first".into(), Vec::new(), None).await.unwrap();
+    svc::move_owner_rows(
+        &engine.db.conn,
+        &[first.id],
+        &[OwnerStatus::Queued],
+        OwnerStatus::Delivered,
+        Some(batch),
+        Some(seg),
+        svc::ReadMark::Read,
+    )
+    .await
+    .unwrap();
+    let rx = engine
+        .manager
+        .insert_test_connection_live("c", AgentType::Antigravity, None, EventEmitter::Noop)
+        .await;
     {
         let state = engine.manager.get_state("c").await.unwrap();
         let mut s = state.write().await;
+        s.native_steering = Some(NativeSteering::MidTurnPrompt(MidTurnAdapter::AntigravityCli));
         s.turn_in_flight = true;
-        s.agent_info = Some(("claude-agent-acp".into(), "0.86.0".into()));
     }
-    engine.begin_turn_for_test("c", seg, batch2, BatchKind::Delivery, false, false).await;
+    engine.begin_turn_for_test("c", seg, batch, BatchKind::Delivery, false, false).await;
     engine.set_turn_owner_rows_for_test(vec![first.id]).await;
-    let third = engine.send_owner_message("third".into(), Vec::new(), None).await.unwrap();
-    assert_eq!(third.status, Some(OwnerStatus::Queued));
-    assert!(rx.try_recv().is_err(), "no steer went out");
+    rx
 }
 
-#[test]
-fn only_adapters_that_answer_a_folded_prompt_take_one() {
-    use super::engine::steering_answers_folded_input;
-    let claude = |v: &str| Some(("claude-agent-acp".to_string(), v.to_string()));
-    assert!(!steering_answers_folded_input(claude("0.86.0").as_ref()));
-    assert!(!steering_answers_folded_input(claude("0.65.0").as_ref()));
-    assert!(steering_answers_folded_input(claude("0.87.0").as_ref()));
-    assert!(steering_answers_folded_input(claude("0.101.0").as_ref()));
-    assert!(!steering_answers_folded_input(claude("not a version").as_ref()));
-    let scoped = Some(("@agentclientprotocol/claude-agent-acp".to_string(), "0.80.0".to_string()));
-    assert!(!steering_answers_folded_input(scoped.as_ref()));
-    let codex = Some(("codex-acp".to_string(), "2.4.0".to_string()));
-    assert!(steering_answers_folded_input(codex.as_ref()));
-    assert!(steering_answers_folded_input(None));
+/// The connection loop's part for the next `answers.len()` messages: each
+/// goes out (`true`) or is not let in yet. What each said, in order.
+fn takes_steers(
+    mut rx: tokio::sync::mpsc::Receiver<ConnectionCommand>,
+    answers: Vec<bool>,
+) -> tokio::task::JoinHandle<(Vec<String>, tokio::sync::mpsc::Receiver<ConnectionCommand>)> {
+    tokio::spawn(async move {
+        let mut said = Vec::new();
+        for goes_out in answers {
+            let Some(ConnectionCommand::Steer { blocks, reply, .. }) = rx.recv().await else {
+                panic!("expected a steer");
+            };
+            said.extend(blocks.iter().find_map(|b| match b {
+                crate::acp::types::PromptInputBlock::Text { text } => {
+                    text.split_whitespace().last().map(str::to_string)
+                }
+                _ => None,
+            }));
+            let _ = reply.send(if goes_out {
+                Ok(SteerOutcome::Submitted)
+            } else {
+                Err(crate::acp::error::AcpError::NoActiveTurn)
+            });
+        }
+        (said, rx)
+    })
+}
+
+/// A message an Antigravity turn did not take at first goes into it later —
+/// ahead of the next one, or by itself — not after the turn's end, which a
+/// background task can put off for hours.
+#[tokio::test]
+async fn a_message_not_let_in_at_first_goes_into_the_turn_in_order() {
+    let (engine, _tmp) = configured().await;
+    let rx = an_antigravity_turn(&engine).await;
+    let status = |id: i32| {
+        let engine = engine.clone();
+        async move { svc::get_row(&engine.db.conn, id).await.unwrap().unwrap().status }
+    };
+    let agent = takes_steers(rx, vec![false, true, true, false, true]);
+    let a = engine.send_owner_message("aaa".into(), Vec::new(), None).await.unwrap();
+    assert_eq!(a.status, Some(OwnerStatus::Queued));
+    let b = engine.send_owner_message("bbb".into(), Vec::new(), None).await.unwrap();
+    assert_eq!((status(a.id).await, b.status), (Some(OwnerStatus::Delivered), Some(OwnerStatus::Delivered)));
+    let c = engine.send_owner_message("ccc".into(), Vec::new(), None).await.unwrap();
+    assert_eq!(c.status, Some(OwnerStatus::Queued));
+    engine.steer_tick().await;
+    assert_eq!(status(c.id).await, Some(OwnerStatus::Delivered), "with nothing more written");
+    let (said, _rx) = tokio::time::timeout(std::time::Duration::from_secs(10), agent)
+        .await
+        .expect("every message was sent")
+        .unwrap();
+    assert_eq!(said, ["aaa", "aaa", "bbb", "ccc", "ccc"]);
+}
+
+/// A refusal later than the wait for one: the message is not answered with
+/// the turn, but goes after it.
+#[tokio::test]
+async fn a_message_refused_late_is_not_lost() {
+    use crate::acp::feedback::FeedbackStatus;
+    let (engine, _tmp) = configured().await;
+    let rx = an_antigravity_turn(&engine).await;
+    let agent = takes_steers(rx, vec![true]);
+    let second = engine.send_owner_message("second".into(), Vec::new(), None).await.unwrap();
+    assert_eq!(second.status, Some(OwnerStatus::Delivered));
+    let (_said, _rx) = tokio::time::timeout(std::time::Duration::from_secs(10), agent)
+        .await
+        .expect("the message was sent")
+        .unwrap();
+    {
+        let state = engine.manager.get_state("c").await.unwrap();
+        let mut s = state.write().await;
+        assert_eq!(s.feedback.len(), 1);
+        s.feedback[0].status = FeedbackStatus::Failed;
+    }
+    engine.feed_for_test("c", 1, turn_complete("end_turn")).await;
+    let r = svc::get_row(&engine.db.conn, second.id).await.unwrap().unwrap();
+    assert_eq!(r.status, Some(OwnerStatus::Queued));
+    assert!(data_of(&r).get("merged").is_none());
+}
+
+/// A message the agent keeps refusing (an attachment it cannot read) stops
+/// holding up those written after it.
+#[tokio::test]
+async fn a_message_refused_for_good_holds_up_no_other() {
+    let (engine, _tmp) = configured().await;
+    let mut rx = an_antigravity_turn(&engine).await;
+    let state = engine.manager.get_state("c").await.unwrap();
+    let agent = tokio::spawn(async move {
+        let mut said = Vec::new();
+        while said.last().is_none_or(|s| s != "good") {
+            let Some(ConnectionCommand::Steer { blocks, reply, recorded, .. }) = rx.recv().await else {
+                panic!("expected a steer");
+            };
+            let crate::acp::types::PromptInputBlock::Text { text } = &blocks[0] else {
+                panic!("expected text");
+            };
+            let word = text.split_whitespace().last().unwrap().to_string();
+            let _ = reply.send(Ok(SteerOutcome::Submitted));
+            let id = recorded.await.unwrap();
+            if word == "bad" {
+                state.write().await.apply_event(&AcpEvent::FeedbackFailed {
+                    id,
+                    message: "cannot read the attachment".into(),
+                });
+            }
+            said.push(word);
+        }
+        said
+    });
+    let bad = engine.send_owner_message("bad".into(), Vec::new(), None).await.unwrap();
+    assert_eq!(bad.status, Some(OwnerStatus::Queued));
+    engine.steer_tick().await;
+    engine.steer_tick().await;
+    let good = engine.send_owner_message("good".into(), Vec::new(), None).await.unwrap();
+    assert_eq!(good.status, Some(OwnerStatus::Delivered));
+    let said = tokio::time::timeout(std::time::Duration::from_secs(10), agent)
+        .await
+        .expect("the good one was sent")
+        .unwrap();
+    assert_eq!(said, ["bad", "bad", "bad", "good"]);
+}
+
+/// The owner asked for a new session with the next message: it is not sent
+/// into the turn the old one still runs.
+#[tokio::test]
+async fn the_message_after_a_new_session_was_asked_for_waits_for_it() {
+    let (engine, _tmp) = configured().await;
+    let mut rx = an_antigravity_turn(&engine).await;
+    engine.new_session().await.unwrap();
+    let second = engine.send_owner_message("second".into(), Vec::new(), None).await.unwrap();
+    engine.steer_tick().await;
+    assert_eq!(second.status, Some(OwnerStatus::Queued));
+    assert!(rx.try_recv().is_err(), "nothing steered in");
+}
+
+/// A turn that has said its say and stays open for a background task says
+/// that it waits, not that it is writing a reply.
+#[tokio::test]
+async fn a_turn_kept_open_by_a_background_task_says_it_waits() {
+    use super::live::waits_for_background;
+    use crate::acp::types::{BackgroundOutstandingTask, BackgroundTaskKind};
+    let (engine, _tmp) = configured().await;
+    let seg = open_segment(&engine).await;
+    let (_rx, state) = live_connection(&engine, seg, "pa-bg").await;
+    start_prompt(&state, Some("tok")).await;
+    emit(&engine, &state, "pa-bg", text("Started it."), false).await;
+    let later = chrono::Utc::now() + chrono::Duration::seconds(10);
+    assert!(!waits_for_background(&*state.read().await, "tok", later), "nothing runs");
+    state.write().await.background_outstanding_tasks = vec![BackgroundOutstandingTask {
+        task_id: "s/1".into(),
+        kind: BackgroundTaskKind::Shell,
+        tool_use_id: None,
+        description: Some("sleep 600".into()),
+        started_at_ms: 0,
+    }];
+    assert!(waits_for_background(&*state.read().await, "tok", later));
+    assert!(
+        !waits_for_background(&*state.read().await, "tok", chrono::Utc::now()),
+        "it may still be writing"
+    );
+    emit(&engine, &state, "pa-bg", tool("t1", "Read a.rs"), false).await;
+    assert!(!waits_for_background(&*state.read().await, "tok", later), "it works on");
 }
 
 /// The owner writes while the brain's turn is parked on its own question.
@@ -4848,6 +5305,43 @@ async fn a_message_sent_while_the_brain_waits_on_its_question_skips_it() {
     assert_eq!(second.status, Some(OwnerStatus::Queued), "it goes after the turn");
 }
 
+/// One asked with codeg-mcp's tool is kept: its call returns, so that the agent
+/// reads the message, and the owner may still answer.
+#[tokio::test]
+async fn a_message_sent_past_a_kept_question_leaves_it() {
+    use crate::db::service::pending_question_service::{self as kept, QuestionState};
+
+    let (engine, _tmp) = configured().await;
+    let (db, bot) = (&engine.db.conn, engine.bot().await);
+    engine.manager.install_selection_db(db.clone());
+    engine.manager.install_collab(crate::acp::collab::testing::idle(db));
+    let seg = open_segment(&engine).await;
+    let first = engine.send_owner_message("first".into(), Vec::new(), None).await.unwrap();
+    let batch = turn_with(&engine, seg, "pa-kept", &[first.id], &[]).await;
+    let (_rx, state) = live_connection(&engine, seg, "pa-kept").await;
+    let conversation = a_conversation(&engine).await;
+    {
+        let mut s = state.write().await;
+        s.turn_in_flight = true;
+        s.conversation_id = Some(conversation);
+    }
+    engine.begin_turn_for_test("pa-kept", seg, batch, BatchKind::Delivery, false, false).await;
+    engine.set_turn_owner_rows_for_test(vec![first.id]).await;
+    let spec = ask_spec("q1", "Scope", &["A", "B"]);
+    let asked = kept_question(&engine, conversation, spec.clone(), None).await;
+    emit(&engine, &state, "pa-kept", asks(&asked, spec), true).await;
+
+    let second = engine
+        .send_owner_message("only the parser, not the UI".into(), Vec::new(), None)
+        .await
+        .unwrap();
+    assert_eq!(second.status, Some(OwnerStatus::Queued), "it goes after the turn");
+    let question = kept::get(db, &asked).await.unwrap().unwrap();
+    assert_eq!(question.state, QuestionState::Detached, "its call returns");
+    let row = svc::row_by_ref(db, bot, TimelineKind::Question, &asked).await.unwrap().unwrap();
+    assert_eq!(data_of(&row)["state"], "pending");
+}
+
 /// With attachments, the blocks are the whole of what goes over the wire:
 /// the message's text leads them.
 #[tokio::test]
@@ -4868,7 +5362,6 @@ async fn a_folded_message_with_attachments_leads_with_its_text() {
         let mut s = state.write().await;
         s.native_steering = Some(crate::acp::feedback::NativeSteering::SessionSteering);
         s.turn_in_flight = true;
-        s.agent_info = Some(("codex-acp".into(), "2.5.0".into()));
     }
     engine.begin_turn_for_test("c", seg, batch, BatchKind::Delivery, false, false).await;
     engine.set_turn_owner_rows_for_test(vec![first.id]).await;
@@ -4937,7 +5430,6 @@ async fn a_message_claimed_by_a_turn_that_ends_during_the_hand_over_is_settled_o
             let mut s = state.write().await;
             s.native_steering = Some(crate::acp::feedback::NativeSteering::SessionSteering);
             s.turn_in_flight = true;
-            s.agent_info = Some(("codex-acp".into(), "2.5.0".into()));
         }
         engine.begin_turn_for_test("c", seg, batch, BatchKind::Delivery, false, false).await;
         engine.set_turn_owner_rows_for_test(vec![first.id]).await;
@@ -5943,6 +6435,31 @@ async fn a_question_asked_for_another_assistants_request_shows_where_it_began() 
     assert_eq!(data_of(&mirror)["state"], "resolved");
 }
 
+/// A conversation of `engine`'s, for its session.
+async fn a_conversation(engine: &PersonalAgentEngine) -> i32 {
+    use crate::db::test_helpers::{seed_conversation, seed_folder};
+    let folder = seed_folder(&engine.db, "/work/kept").await;
+    seed_conversation(&engine.db, folder, AgentType::ClaudeCode).await
+}
+
+/// One the agent asked with codeg-mcp's `ask_user_question`; its call waits.
+async fn kept_question(
+    engine: &PersonalAgentEngine,
+    conversation: i32,
+    spec: crate::acp::question::QuestionSpec,
+    for_input: Option<String>,
+) -> String {
+    use crate::db::service::pending_question_service as kept;
+    let id = kept::new_id();
+    let asked = json!([spec]).to_string();
+    kept::ask(&engine.db.conn, &id, conversation, asked, for_input).await.unwrap();
+    id
+}
+
+fn asks(id: &str, spec: crate::acp::question::QuestionSpec) -> AcpEvent {
+    AcpEvent::QuestionRequest { question_id: id.to_string(), questions: vec![spec] }
+}
+
 #[tokio::test]
 async fn a_question_of_a_turn_with_several_sources_lists_them_and_mirrors_nothing() {
     let (host, w1, _tmp) = hosted().await;
@@ -5957,22 +6474,21 @@ async fn a_question_of_a_turn_with_several_sources_lists_them_and_mirrors_nothin
     let ev: Vec<i32> = pending_message_events(&review, w2).await.iter().map(|e| e.id).collect();
     assert_eq!(ev.len(), 2);
     turn_with(&review, seg, "rv-1", &[], &ev).await;
-    review.note_ask_for("rv-1", None).await;
-    review
-        .feed_for_test("rv-1", 1, AcpEvent::QuestionRequest { question_id: "q2".into(), questions: vec![question("a")] })
-        .await;
-    let own = svc::row_by_ref(&review.db.conn, w2, TimelineKind::Question, "q2").await.unwrap().unwrap();
+    // Two are asked at the same time, one of them for an input it names: each
+    // goes by its own, whichever is told first.
+    let conversation = a_conversation(&review).await;
+    let unnamed = kept_question(&review, conversation, question("a"), None).await;
+    let named = kept_question(&review, conversation, question("b"), Some("m1".into())).await;
+    review.feed_for_test("rv-1", 1, asks(&named, question("b"))).await;
+    review.feed_for_test("rv-1", 2, asks(&unnamed, question("a"))).await;
+    let own = svc::row_by_ref(&review.db.conn, w2, TimelineKind::Question, &unnamed).await.unwrap().unwrap();
     assert_eq!(data_of(&own)["inputs"].as_array().unwrap().len(), 2);
     assert!(data_of(&own).get("mirrors").is_none());
     for bot in [primary.bot().await, w1] {
-        assert!(svc::row_by_ref(&review.db.conn, bot, TimelineKind::Question, "q2").await.unwrap().is_none());
+        assert!(svc::row_by_ref(&review.db.conn, bot, TimelineKind::Question, &unnamed).await.unwrap().is_none());
     }
     // Named: it shows where that one began.
-    review.note_ask_for("rv-1", Some(format!("m{}", 1))).await;
-    review
-        .feed_for_test("rv-1", 2, AcpEvent::QuestionRequest { question_id: "q3".into(), questions: vec![question("b")] })
-        .await;
-    assert!(svc::row_by_ref(&review.db.conn, primary.bot().await, TimelineKind::Question, "q3")
+    assert!(svc::row_by_ref(&review.db.conn, primary.bot().await, TimelineKind::Question, &named)
         .await
         .unwrap()
         .is_some());
@@ -6387,6 +6903,125 @@ async fn the_owners_words_change_a_setting_at_once_and_the_card_undoes_it() {
     assert!(!out.ok && out.text.contains("quote"), "{}", out.text);
     let out = call_tool(&engine, "prefs_update", json!({ "changes": [{ "key": "colour", "value": "red" }], "quote": "x" })).await;
     assert!(!out.ok && out.text.contains("reply_length"), "the keys are listed: {}", out.text);
+}
+
+/// A change of options alone keeps the source fixed for the brain, and
+/// records it on both sides: the card's Undo finds the brain still what the
+/// change made it and takes the options back, on the same source.
+#[tokio::test]
+async fn undoing_an_option_edit_on_a_fixed_source_takes_it_back() {
+    let (engine, _tmp) = configured().await;
+    add_sources(&engine, &["team"]).await;
+    engine
+        .save(PersonalAgentDraft {
+            agent_config: Some(brain_on(AgentType::ClaudeCode, "claude_code@team")),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let edited = with_plan_mode(brain(AgentType::ClaudeCode));
+    let out = call_tool(&engine, "prefs_update", json!({
+        "changes": [{ "key": "brain", "value": options_only(&edited) }],
+        "quote": "use plan mode",
+    }))
+    .await;
+    assert!(out.ok, "{}", out.text);
+    assert_eq!(out.data["state"], "applied");
+    let now = engine.snapshot().await.agent.unwrap();
+    assert_eq!(now.agent_instance.map(|i| i.to_string()).as_deref(), Some("claude_code@team"));
+    assert_eq!(now.agent_options.unwrap().mode_id.as_deref(), Some("plan"));
+    let card = last_card(&engine, "changed").await;
+    let to = &data_of(&card)["changes"][0]["to"];
+    assert_eq!(to["agent_instance"], "claude_code@team", "the source it came to");
+
+    let row = engine.act_on_notice(card_id(&card), "undo").await.unwrap();
+    let d = row.data.unwrap();
+    assert_eq!(d["state"], "undone");
+    assert_eq!(d["kept"], json!([]), "nothing changed since");
+    let back = engine.snapshot().await.agent.unwrap();
+    assert_eq!(back.agent_instance.map(|i| i.to_string()).as_deref(), Some("claude_code@team"));
+    assert_eq!(back.agent_options.unwrap().mode_id, None, "the options are back");
+}
+
+/// A card from before an agent had several sources does not say what its
+/// selections run on: its Undo still finds the brain what the change made it
+/// and takes the change back.
+#[tokio::test]
+async fn a_card_that_names_no_source_can_still_be_undone() {
+    use sea_orm::{ActiveModelTrait, Set};
+    let (engine, _tmp) = configured().await;
+    let edited = with_plan_mode(brain(AgentType::ClaudeCode));
+    let out = call_tool(&engine, "prefs_update", json!({
+        "changes": [{ "key": "brain", "value": serde_json::to_value(&edited).unwrap() }],
+        "quote": "use plan mode",
+    }))
+    .await;
+    assert!(out.ok && out.data["state"] == "applied", "{}", out.text);
+    // As an older build wrote it: no source on either side.
+    let card = last_card(&engine, "changed").await;
+    let mut data = data_of(&card);
+    for side in ["from", "to"] {
+        data["changes"][0][side]
+            .as_object_mut()
+            .expect("a selection")
+            .remove("agent_instance");
+    }
+    let mut old: crate::db::entities::personal_agent_timeline::ActiveModel = card.clone().into();
+    old.data = Set(Some(data.to_string()));
+    old.update(&engine.db.conn).await.unwrap();
+
+    let row = engine.act_on_notice(card_id(&card), "undo").await.unwrap();
+    let d = row.data.unwrap();
+    assert_eq!(d["state"], "undone");
+    assert_eq!(d["kept"], json!([]), "still what the change made it");
+    let back = engine.snapshot().await.agent.unwrap();
+    assert_eq!(back.agent_options.unwrap().mode_id, None, "the change is taken back");
+    assert_eq!(back.agent_instance, None);
+}
+
+/// A proposal of options alone, made while the brain is on one source and
+/// accepted after the owner moved it to another: it lands on the source the
+/// brain is on now — accepting never switches back — and the card records
+/// that one for its Undo.
+#[tokio::test]
+async fn accepting_an_option_proposal_lands_on_the_source_the_brain_is_on_now() {
+    let (engine, _tmp) = configured().await;
+    add_sources(&engine, &["team", "other"]).await;
+    engine
+        .save(PersonalAgentDraft {
+            agent_config: Some(brain_on(AgentType::ClaudeCode, "claude_code@team")),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let edited = with_plan_mode(brain(AgentType::ClaudeCode));
+    let out = call_tool(&engine, "prefs_update", json!({
+        "changes": [{ "key": "brain", "value": options_only(&edited) }],
+        "suggest": true,
+        "reason": "you keep asking it to plan first",
+    }))
+    .await;
+    assert_eq!(out.data["state"], "open", "{}", out.text);
+    let card = last_card(&engine, "changed").await;
+
+    engine
+        .save(PersonalAgentDraft {
+            agent_config: Some(brain_on(AgentType::ClaudeCode, "claude_code@other")),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    engine.act_on_notice(card_id(&card), "accept").await.unwrap();
+    let now = engine.snapshot().await.agent.unwrap();
+    assert_eq!(
+        now.agent_instance.map(|i| i.to_string()).as_deref(),
+        Some("claude_code@other"),
+        "still on the source it was moved to"
+    );
+    assert_eq!(now.agent_options.unwrap().mode_id.as_deref(), Some("plan"), "the options landed");
+    let applied = data_of(&last_card(&engine, "changed").await);
+    assert_eq!(applied["state"], "applied");
+    assert_eq!(applied["changes"][0]["to"]["agent_instance"], "claude_code@other");
 }
 
 #[tokio::test]
@@ -7648,8 +8283,8 @@ async fn a_hand_over_and_a_round_opening_take_turns_on_the_route() {
 /// Antigravity tells a dead executor (a spent quota, a refused location) as
 /// its whole reply and ends `end_turn`; codeg takes those words out of the
 /// reply and marks the record `echoed_in_reply`. The dispatch's round failed,
-/// in those words — not a success with an empty excerpt. A record the reply
-/// did not carry leaves a round that ended well a success.
+/// in those words — not a success with an empty excerpt. So did one whose end
+/// names a failure; a record alone leaves a round that ended well a success.
 #[tokio::test]
 async fn a_round_the_agent_told_failed_as_its_reply_fails_the_dispatch() {
     let (engine, _tmp) = ready().await;
@@ -7689,6 +8324,19 @@ async fn a_round_the_agent_told_failed_as_its_reply_fails_the_dispatch() {
     engine.on_event(&event("c-fine", 2, turn_complete("end_turn"))).await;
     assert_eq!(dispatch_state(&engine, fine).await.state, DispatchState::Completed);
 
+    let named = session_dispatch(&engine, DispatchState::Running, "c-named").await;
+    engine.track_conn("c-named", named).await;
+    engine.open_round("c-named", named).await;
+    engine.on_event(&event("c-named", 1, failure(false))).await;
+    let mut end = turn_complete("end_turn");
+    if let AcpEvent::TurnComplete { failure, .. } = &mut end {
+        *failure = Some("You have exhausted your quota.".into());
+    }
+    engine.on_event(&event("c-named", 2, end)).await;
+    let d = dispatch_state(&engine, named).await;
+    assert_eq!(d.state, DispatchState::Failed);
+    assert_eq!(d.error.as_deref(), Some("You have exhausted your quota."));
+
     // A failure a round told that nothing settled is not the next round's.
     let again = session_dispatch(&engine, DispatchState::Running, "c-again").await;
     engine.track_conn("c-again", again).await;
@@ -7697,6 +8345,65 @@ async fn a_round_the_agent_told_failed_as_its_reply_fails_the_dispatch() {
     engine.open_round("c-again", again).await;
     engine.on_event(&event("c-again", 2, turn_complete("end_turn"))).await;
     assert_eq!(dispatch_state(&engine, again).await.state, DispatchState::Completed);
+}
+
+/// The owner writes into work that waits for its limit: the turn that stopped
+/// gives way, and what the next one ends with is the work's end. However the
+/// agent told the limit: as its turn's failure, or by refusing the prompt.
+#[tokio::test]
+async fn the_owners_message_is_the_next_turn_of_work_that_waits() {
+    for told in [("end_turn", Some("You've hit your limit")), ("rejected", None)] {
+        the_next_turn_after(told).await;
+    }
+}
+
+async fn the_next_turn_after((stop_reason, said): (&str, Option<&str>)) {
+    use crate::db::service::conversation_stop_service::{self, NewStop, StopState};
+
+    let (engine, tmp) = ready().await;
+    let conn = "c-waits";
+    let id = session_dispatch(&engine, DispatchState::Running, conn).await;
+    let folder = crate::db::test_helpers::seed_folder(&engine.db, &tmp.path().join("work").to_string_lossy()).await;
+    let conversation =
+        crate::db::test_helpers::seed_conversation(&engine.db, folder, AgentType::ClaudeCode).await;
+    let linked = DispatchWrite {
+        conversation_id: Some(conversation),
+        ..Default::default()
+    };
+    svc::update_dispatch(&engine.db.conn, id, None, linked).await.unwrap();
+    engine.track_conn(conn, id).await;
+    engine.open_round(conn, id).await;
+    let stop = NewStop {
+        conversation_id: conversation,
+        attempt_id: "turn/1".into(),
+        instance: "claude_code@work".parse().unwrap(),
+        reason: codeg_protocol::agent::OutReason::UsageLimit,
+        until: None,
+        state: StopState::Waiting,
+        failure: None,
+        input: None,
+        evidence: None,
+        owner: None,
+        unattended: true,
+    };
+    conversation_stop_service::put(&engine.db.conn, stop).await.unwrap();
+
+    let event = |seq, payload| crate::acp::types::EventEnvelope {
+        seq,
+        connection_id: conn.into(),
+        payload,
+    };
+    let mut stopped = turn_complete(stop_reason);
+    if let AcpEvent::TurnComplete { failure, .. } = &mut stopped {
+        *failure = said.map(str::to_owned);
+    }
+    engine.on_event(&event(1, stopped)).await;
+    assert_eq!(dispatch_state(&engine, id).await.state, DispatchState::Running, "{stop_reason}");
+
+    conversation_stop_service::clear(&engine.db.conn, conversation, None).await.unwrap();
+    engine.on_event(&event(2, turn_complete("end_turn"))).await;
+    let d = dispatch_state(&engine, id).await;
+    assert_eq!((d.state, d.error), (DispatchState::Completed, None), "{stop_reason}");
 }
 
 #[tokio::test]
@@ -7721,6 +8428,53 @@ async fn a_detached_turn_end_does_not_settle_the_dispatched_follow_up() {
 
     engine.on_event(&event(2, turn_complete("end_turn"))).await;
     assert_eq!(dispatch_state(&engine, id).await.state, DispatchState::Completed);
+}
+
+/// #1629: a connection that ends saying why (its agent listed no model)
+/// fails its round in those words; one whose agent merely exited was lost.
+#[tokio::test]
+async fn a_connection_that_says_why_it_ends_fails_its_round_in_those_words() {
+    super::options::test_support::install(AgentType::ClaudeCode);
+    let (host, _w, _tmp) = hosted().await;
+    let engine = host.primary();
+    for (conn, code, message, error, cause) in [
+        ("c-no-model", "no_model_listed", "It listed no models.", "It listed no models.", "turn"),
+        (
+            "c-exited",
+            "process_exited",
+            "agent process exited unexpectedly",
+            "the session's connection was lost",
+            "lost",
+        ),
+    ] {
+        let d = session_dispatch(&engine, DispatchState::Running, conn).await;
+        engine.track_conn(conn, d).await;
+        engine.open_round(conn, d).await;
+        for (seq, payload) in [
+            (
+                1,
+                AcpEvent::Error {
+                    message: message.into(),
+                    agent_type: "Google Antigravity".into(),
+                    code: Some(code.into()),
+                    details: None,
+                    terminal: true,
+                },
+            ),
+            (2, AcpEvent::StatusChanged { status: ConnectionStatus::Error }),
+        ] {
+            host.route(&crate::acp::types::EventEnvelope {
+                seq,
+                connection_id: conn.into(),
+                payload,
+            })
+            .await;
+        }
+        let row = dispatch_state(&engine, d).await;
+        assert_eq!((row.state, row.error.as_deref()), (DispatchState::Failed, Some(error)));
+        let card = svc::latest_result_row(&engine.db.conn, d).await.unwrap().expect("its card");
+        assert_eq!(data_of(&card)["cause"], cause);
+    }
 }
 
 /// A round's told failure goes with its route: the worker deleted with its
@@ -9094,6 +9848,163 @@ async fn one_wait_is_one_card_and_a_dropped_one_is_found() {
     engine.manager.disconnect("c-2").await.ok();
     engine.ask_tick().await;
     assert_eq!(ask_cards(&engine).await[1].state, "withdrawn");
+}
+
+/// A kept question outlives the connection it was asked on, and so does its
+/// card, until it is settled.
+#[tokio::test]
+async fn a_kept_question_keeps_its_card_without_its_connection() {
+    use crate::db::service::pending_question_service as kept;
+
+    let (engine, tmp) = configured().await;
+    let db = &engine.db.conn;
+    let (id, _rx, _state, conversation) =
+        live_session_dispatch(&engine, &tmp, "c-kq", DispatchState::Running).await;
+    engine.open_round("c-kq", id).await;
+    let questions = vec![ask_spec("k", "Which", &["A", "B"])];
+    let question_id = kept::new_id();
+    let asked = json!(questions).to_string();
+    kept::ask(db, &question_id, conversation, asked, None).await.unwrap();
+    let request = AcpEvent::QuestionRequest {
+        question_id: question_id.clone(),
+        questions,
+    };
+    engine.feed_for_test("c-kq", 1, request).await;
+    // Nothing of it is on the connection, as on one that is gone.
+    engine.sweep_asks().await;
+    assert_eq!(ask_cards(&engine).await[0].state, "asking");
+    assert!(kept::close(db, &question_id).await.unwrap());
+    engine.sweep_asks().await;
+    assert_eq!(ask_cards(&engine).await[0].state, "withdrawn");
+}
+
+/// The assistant's own question waits through a restart. The owner answers it
+/// on the page with no session there, and what they said is in the assistant's
+/// next delivery, once.
+#[tokio::test]
+async fn the_owners_late_answer_comes_with_the_next_delivery() {
+    use crate::acp::question::{QuestionAnswer, QuestionAnswerItem};
+    use crate::acp::types::AnswerOutcome;
+    use crate::db::service::collab_service;
+    use crate::db::service::pending_question_service as kept;
+
+    let (engine, _tmp, conversation, question_id) = asked_and_gone().await;
+    let (db, bot) = (&engine.db.conn, engine.bot().await);
+    let row = svc::row_by_ref(db, bot, TimelineKind::Question, &question_id).await;
+    let row = row.unwrap().expect("its row").id;
+
+    engine.boot_for_test().await;
+    kept::detach(db, &question_id).await.unwrap();
+    let now = svc::get_row(db, row).await.unwrap().unwrap();
+    assert_eq!(data_of(&now)["state"], "pending");
+
+    let answer = |label: &str| QuestionAnswer {
+        answers: vec![QuestionAnswerItem {
+            question_id: "k".into(),
+            labels: vec![label.into()],
+        }],
+        declined: false,
+    };
+    let first = engine.answer_question(&question_id, answer("A")).await;
+    assert!(matches!(first, Ok(AnswerOutcome::Answered(_))), "{first:?}");
+    let second = engine.answer_question(&question_id, answer("B")).await;
+    assert!(matches!(second, Ok(AnswerOutcome::AlreadyAnswered(_))), "{second:?}");
+    let now = svc::get_row(db, row).await.unwrap().unwrap();
+    assert_eq!(data_of(&now)["state"], "answered");
+    let told = svc::pending_events(db, bot).await.unwrap();
+    let told: Vec<_> = told.iter().filter(|e| e.kind == "owner_answer").collect();
+    assert_eq!(told.len(), 1);
+    assert!(told[0].wake && told[0].summary.contains("Answer: A"), "{}", told[0].summary);
+    assert!(collab_service::inbox(db, conversation).await.unwrap().is_empty());
+}
+
+/// The owner's stop closes what the assistant still asks, though its session is
+/// gone; what the engine calls off by itself doesn't.
+#[tokio::test]
+async fn the_owners_stop_closes_what_the_assistant_asks() {
+    use crate::db::service::pending_question_service::{self as kept, QuestionState};
+
+    let (engine, _tmp, _conversation, question_id) = asked_and_gone().await;
+    let (db, bot) = (&engine.db.conn, engine.bot().await);
+    engine.cancel_turn().await.unwrap();
+    let question = kept::get(db, &question_id).await.unwrap().unwrap();
+    assert!(QuestionState::OPEN.contains(&question.state));
+
+    engine.stop().await.unwrap();
+    let question = kept::get(db, &question_id).await.unwrap().unwrap();
+    assert_eq!(question.state, QuestionState::Closed);
+    let row = svc::row_by_ref(db, bot, TimelineKind::Question, &question_id).await;
+    assert_eq!(data_of(&row.unwrap().unwrap())["state"], "withdrawn");
+}
+
+/// A question outlives the session it was asked in, also when the assistant goes
+/// on in another: its answer reaches it there, and its owner's stop closes it.
+#[tokio::test]
+async fn a_question_of_an_earlier_session_is_still_the_assistants() {
+    use crate::acp::question::{QuestionAnswer, QuestionAnswerItem};
+    use crate::acp::types::AnswerOutcome;
+    use crate::db::service::collab_service;
+    use crate::db::service::pending_question_service::{self as kept, QuestionState};
+
+    let (engine, _tmp, conversation, question_id) = asked_and_gone().await;
+    let (db, bot) = (&engine.db.conn, engine.bot().await);
+    let left = kept_question(&engine, conversation, ask_spec("l", "Left", &["A"]), None).await;
+    let earlier = svc::open_segment(db, bot).await.unwrap().unwrap().id;
+    let (_rx, state) = live_connection(&engine, earlier, "pa-kq2").await;
+    state.write().await.conversation_id = Some(conversation);
+    emit(&engine, &state, "pa-kq2", asks(&left, ask_spec("l", "Left", &["A"])), true).await;
+    engine.end_segment_for_test(earlier, SegmentReason::Manual).await;
+    for id in [&question_id, &left] {
+        kept::detach(db, id).await.unwrap();
+        let question = kept::get(db, id).await.unwrap().unwrap();
+        assert_eq!(question.state, QuestionState::Detached, "it isn't closed");
+        let row = svc::row_by_ref(db, bot, TimelineKind::Question, id).await.unwrap().unwrap();
+        assert_eq!(data_of(&row)["state"], "pending");
+    }
+    let now = open_segment(&engine).await;
+    let there = {
+        use crate::db::test_helpers::{seed_conversation, seed_folder};
+        let folder = seed_folder(&engine.db, "/work/next").await;
+        seed_conversation(&engine.db, folder, AgentType::ClaudeCode).await
+    };
+    svc::set_segment_session(db, now, Some(there), None).await.unwrap();
+
+    let answer = QuestionAnswer {
+        answers: vec![QuestionAnswerItem {
+            question_id: "k".into(),
+            labels: vec!["A".into()],
+        }],
+        declined: false,
+    };
+    let answered = engine.answer_question(&question_id, answer).await;
+    assert!(matches!(answered, Ok(AnswerOutcome::Answered(_))), "{answered:?}");
+    engine.look_at_kept_questions().await;
+    let told = svc::pending_events(db, bot).await.unwrap();
+    assert_eq!(told.iter().filter(|e| e.kind == "owner_answer").count(), 1);
+    assert!(collab_service::inbox(db, conversation).await.unwrap().is_empty());
+
+    engine.stop().await.unwrap();
+    let question = kept::get(db, &left).await.unwrap().unwrap();
+    assert_eq!(question.state, QuestionState::Closed);
+}
+
+/// An assistant that asked its owner something with codeg-mcp's tool, and whose
+/// session is gone: also its conversation, and the question.
+async fn asked_and_gone() -> (Arc<PersonalAgentEngine>, tempfile::TempDir, i32, String) {
+    let (engine, tmp) = configured().await;
+    let db = &engine.db.conn;
+    engine.manager.install_selection_db(db.clone());
+    engine.manager.install_collab(crate::acp::collab::testing::idle(db));
+    let segment = open_segment(&engine).await;
+    let conversation = a_conversation(&engine).await;
+    svc::set_segment_session(db, segment, Some(conversation), None).await.unwrap();
+    let (_rx, state) = live_connection(&engine, segment, "pa-kq").await;
+    let spec = ask_spec("k", "Which", &["A", "B"]);
+    let question_id = kept_question(&engine, conversation, spec.clone(), None).await;
+    emit(&engine, &state, "pa-kq", asks(&question_id, spec), true).await;
+    engine.manager.connections.lock().await.remove("pa-kq");
+    engine.state.lock().await.connection_id = None;
+    (engine, tmp, conversation, question_id)
 }
 
 /// 1.9 ⑨ ⑪ ⑫: the owner's setting, a secret, a taken-over session — the
@@ -15921,8 +16832,25 @@ mod against_a_forge {
         .await;
     }
 
-    #[tokio::test]
-    async fn review_feedback_from_writers_goes_to_the_task_and_the_rest_to_the_assistant() {
+    #[test]
+    fn review_feedback_from_writers_goes_to_the_task_and_the_rest_to_the_assistant() {
+        // A thread of its own with room: in a debug build the steps' poll keeps
+        // a slot for every future it starts, more than a test thread's stack.
+        std::thread::Builder::new()
+            .stack_size(16 << 20)
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(review_feedback_goes_to_the_task_steps())
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    async fn review_feedback_goes_to_the_task_steps() {
         use crate::db::service::personal_agent_watch_service as wsvc;
         let (host, _w, tmp) = hosted().await;
         let primary = host.primary();
@@ -19369,59 +20297,123 @@ async fn the_menu_bar_shows_who_works_and_who_has_unread_and_its_switches_put_it
 
 // ── 2.10: the time machine ──────────────────────────────────────────────────
 
-/// A conversation in `folder` as parsed: the owner asks, the agent answers.
-async fn parsed_session(
-    engine: &PersonalAgentEngine,
-    folder: i32,
-    title: &str,
-    asked: &str,
-    answered: &str,
-) -> (i32, crate::models::DbConversationDetail) {
-    let conn = &engine.db.conn;
-    let c = crate::db::service::conversation_service::create(
-        conn,
+/// Conversation `id` as the search over conversations keeps it once it is
+/// read: each message the owner's (`true`) or the agent's, its words and its
+/// time. No agent has a transcript of it.
+async fn keep_said(
+    conn: &sea_orm::DatabaseConnection,
+    id: i32,
+    said: &[(bool, &str, chrono::DateTime<chrono::Utc>)],
+) {
+    use crate::db::service::conversation_search_service::{
+        self as search, NewMessage, Said, Stored,
+    };
+    let messages = said
+        .iter()
+        .enumerate()
+        .map(|(i, (from_user, body, at))| NewMessage {
+            item_id: format!("s0:{i}"),
+            from_user: *from_user,
+            body: body.to_string(),
+            at: *at,
+            turn_at: *at,
+        })
+        .collect();
+    let said = Said {
+        messages,
+        ..Default::default()
+    };
+    let ticket = search::begin_read(conn, id)
+        .await
+        .unwrap()
+        .expect("a conversation that is searched");
+    assert_eq!(
+        search::store(conn, &ticket, &said).await.unwrap(),
+        Stored::Kept
+    );
+}
+
+/// A conversation in `folder`.
+async fn titled(engine: &PersonalAgentEngine, folder: i32, title: &str) -> i32 {
+    crate::db::service::conversation_service::create(
+        &engine.db.conn,
         folder,
         AgentType::ClaudeCode,
         Some(title.into()),
         None,
     )
     .await
-    .unwrap();
-    let summary = crate::db::service::conversation_service::get_by_id(conn, c.id)
+    .unwrap()
+    .id
+}
+
+/// A conversation in `folder` that was read: the owner asks, the agent
+/// answers.
+async fn kept_session(
+    engine: &PersonalAgentEngine,
+    folder: i32,
+    title: &str,
+    asked: &str,
+    answered: &str,
+) -> i32 {
+    let id = titled(engine, folder, title).await;
+    let now = chrono::Utc::now();
+    keep_said(
+        &engine.db.conn,
+        id,
+        &[(true, asked, now), (false, answered, now)],
+    )
+    .await;
+    id
+}
+
+async fn hits_for(db: &crate::db::AppDatabase, text: &str) -> Vec<super::history::Hit> {
+    let q = super::history::Query {
+        text: text.into(),
+        ..Default::default()
+    };
+    super::history::search(db, None, &q).await.unwrap().hits
+}
+
+/// A Codeg from before the conversations had an index of their own may still
+/// run on this database, and go on writing them to the assistants'.
+#[tokio::test]
+async fn conversations_are_searched_only_where_they_are_kept_now() {
+    use super::history::{search, Query, Scope};
+    use crate::db::service::personal_agent_history_service::{self as store, NewDoc};
+    let (host, ..) = hosted().await;
+    let engine = host.primary();
+    let folder = crate::db::test_helpers::seed_folder(&host.db, "/tmp/pa-older").await;
+    let id = titled(&engine, folder, "Packaging").await;
+    let written = NewDoc {
+        source: store::SESSION,
+        ref_id: id,
+        part: "0:turn-0".into(),
+        role: "owner",
+        bot_id: None,
+        peer_bot_id: None,
+        folder_id: Some(folder),
+        agent_type: None,
+        title: None,
+        body: "an axolotl".into(),
+        weight: 2,
+        at: chrono::Utc::now(),
+        row_id: None,
+        conversation_id: Some(id),
+    };
+    store::replace(&host.db.conn, store::SESSION, id, vec![written])
         .await
         .unwrap();
-    let turn =
-        |id: &str, role: &str, blocks: serde_json::Value| -> crate::models::message::MessageTurn {
-            serde_json::from_value(
-            json!({ "id": id, "role": role, "blocks": blocks, "timestamp": chrono::Utc::now() }),
-        )
-        .unwrap()
-        };
-    let detail = crate::models::DbConversationDetail {
-        summary,
-        turns: vec![
-            turn("turn-0", "user", json!([{ "type": "text", "text": asked }])),
-            turn(
-                "turn-1",
-                "assistant",
-                json!([
-                    { "type": "text", "text": "Let me look." },
-                    { "type": "tool_use", "tool_name": "Bash", "tool_use_id": null, "input_preview": null },
-                    { "type": "text", "text": answered }
-                ]),
-            ),
-        ],
-        session_stats: None,
-        transcript_watermark: None,
-        in_flight_user_turn_id: None,
-        turns_offset: None,
-        turns_total: None,
-        assistant_turns_before_offset: None,
-        user_turns_before_offset: None,
-        prefix_hash: None,
-        uncovered_prefix_max_ts: None,
-    };
-    (c.id, detail)
+    for scope in [Scope::All, Scope::Sessions] {
+        for text in ["axolotl", "ax"] {
+            let q = Query {
+                text: text.into(),
+                scope,
+                ..Default::default()
+            };
+            assert!(search(&host.db, None, &q).await.unwrap().hits.is_empty());
+        }
+    }
 }
 
 #[test]
@@ -19443,7 +20435,8 @@ fn the_time_machine_finds_what_was_said_and_done_and_leaves_out_what_the_owner_t
 }
 
 async fn time_machine_steps() {
-    use super::history::{self, Makers};
+    use super::history;
+    use crate::db::service::conversation_search_service as search;
     use crate::db::service::personal_agent_history_service as store;
     let (host, w, _tmp) = hosted().await;
     let engine = host.primary();
@@ -19486,7 +20479,7 @@ async fn time_machine_steps() {
     )
     .await;
     // Two conversations: the owner's own, and one a dispatch made.
-    let (own, own_detail) = parsed_session(
+    let own = kept_session(
         &engine,
         folder,
         "Windows packaging",
@@ -19494,7 +20487,7 @@ async fn time_machine_steps() {
         "Fixed: quote the path.",
     )
     .await;
-    let (made, made_detail) = parsed_session(
+    let made = kept_session(
         &engine,
         folder,
         "Dispatched packaging",
@@ -19528,18 +20521,6 @@ async fn time_machine_steps() {
         let mut am: crate::db::entities::personal_agent_dispatch::ActiveModel = d.into();
         am.conversation_id = Set(Some(made));
         am.update(conn).await.unwrap();
-    }
-    let makers = Makers::load(&host.db).await;
-    for (id, detail) in [(own, &own_detail), (made, &made_detail)] {
-        history::index_session(
-            &host.db,
-            &host.history,
-            &makers,
-            id,
-            detail.summary.updated_at,
-            detail,
-        )
-        .await;
     }
 
     // Found everywhere, the owner's own conversation once, above the
@@ -19649,7 +20630,7 @@ async fn time_machine_steps() {
     let out = call_tool(&engine, "history_search", json!({ "query": "写完了" })).await;
     assert_eq!(out.data["hits"][0]["row_id"], writing.id, "{}", out.text);
 
-    // The owner turns the conversations and the tasks off: they leave.
+    // The owner turns the conversations and the tasks off: they are left out.
     engine
         .apply_settings(&[
             change("prefs.history_sessions", json!("off")),
@@ -19658,14 +20639,11 @@ async fn time_machine_steps() {
         .await
         .unwrap();
     for _ in 0..100 {
-        if !store::has_source(conn, "session").await.unwrap()
-            && !store::has_source(conn, "task").await.unwrap()
-        {
+        if !store::has_source(conn, "task").await.unwrap() {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
-    assert!(!store::has_source(conn, "session").await.unwrap());
     assert!(!store::has_source(conn, "task").await.unwrap());
     let out = call_tool(&engine, "history_search", json!({ "query": "PowerShell" })).await;
     let sources: Vec<&str> = out.data["hits"]
@@ -19679,28 +20657,24 @@ async fn time_machine_steps() {
         "{sources:?}"
     );
     assert!(
-        out.text.contains("all conversations left out"),
+        out.text.contains("What conversations say is left out"),
         "{}",
         out.text
     );
-    // A conversation parsed meanwhile — before the switch, written after
-    // the clearing — is not taken in, nor its stamp.
-    history::index_session(
-        &host.db,
-        &host.history,
-        &makers,
-        own,
-        own_detail.summary.updated_at,
-        &own_detail,
-    )
-    .await;
-    assert!(!store::has_source(conn, "session").await.unwrap());
-    assert!(!history::read_sessions(&host.db, &host.history, None).await);
-    assert!(!store::has_source(conn, "session").await.unwrap());
     let st = history::status(&host.db, Some(&host.history)).await;
-    assert!(!st.sessions_on && !st.tasks_on);
+    assert!(!st.sessions_on && !st.tasks_on && !st.reading);
+    // What the conversations say is not the assistants' to drop.
+    let kept = search::candidates(conn, &Default::default(), &["PowerShell".into()], 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        kept.iter()
+            .filter(|m| m.conversation_id == own || m.conversation_id == made)
+            .count(),
+        3
+    );
 
-    // On again: read anew.
+    // On again: the tasks are read anew, the conversations are there.
     engine
         .apply_settings(&[
             change("prefs.history_sessions", json!("on")),
@@ -19722,24 +20696,9 @@ async fn time_machine_steps() {
         out.text
     );
     let st = history::status(&host.db, Some(&host.history)).await;
+    assert!(st.sessions_on);
     assert_eq!(st.sessions_total, 2);
-    // A deleted conversation leaves the index.
-    history::index_session(
-        &host.db,
-        &host.history,
-        &makers,
-        made,
-        made_detail.summary.updated_at,
-        &made_detail,
-    )
-    .await;
-    async fn hits_for(db: &crate::db::AppDatabase, text: &str) -> Vec<super::history::Hit> {
-        let q = super::history::Query {
-            text: text.into(),
-            ..Default::default()
-        };
-        super::history::search(db, None, &q).await.unwrap().hits
-    }
+    // A deleted conversation is not found from then on.
     assert!(hits_for(&host.db, "green")
         .await
         .iter()
@@ -19747,7 +20706,6 @@ async fn time_machine_steps() {
     crate::db::service::conversation_service::soft_delete(conn, made)
         .await
         .unwrap();
-    history::tidy(&host.db, &host.history).await;
     assert!(!hits_for(&host.db, "green")
         .await
         .iter()
@@ -19814,14 +20772,219 @@ async fn time_machine_steps() {
         hits_for(&host.db, "narwhal").await.is_empty(),
         "not before the tidying either"
     );
-    store::clear_all(conn).await.unwrap();
-    history::read_rows(&host.db, &host.history).await;
-    assert!(!store::has_docs(conn, "timeline", said.id).await.unwrap());
+    history::rebuild(&host.db, &host.history).await;
+    {
+        use crate::db::entities::personal_agent_history_doc as doc;
+        use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+        let of_theirs = doc::Entity::find()
+            .filter(doc::Column::Source.eq("timeline"))
+            .filter(doc::Column::RefId.eq(said.id))
+            .one(conn)
+            .await
+            .unwrap();
+        assert_eq!(of_theirs, None);
+    }
     assert!(hits_for(&host.db, "narwhal").await.is_empty());
     assert!(
         !hits_for(&host.db, "zebrafish").await.is_empty(),
         "the rest read again"
     );
+}
+
+/// What an assistant was told, what assistants wrote each other, a task and
+/// the conversations are one list: whose words they are and how old, equals
+/// by the clock.
+#[tokio::test]
+async fn the_four_sources_of_the_time_machine_come_in_one_order() {
+    use super::history;
+    use sea_orm::Set;
+    let (host, w, _tmp) = hosted().await;
+    let engine = host.primary();
+    let conn = &host.db.conn;
+    let folder = crate::db::test_helpers::seed_folder(&host.db, "/tmp/pa-order").await;
+    let now = chrono::Utc::now();
+
+    let old = titled(&engine, folder, "Last spring").await;
+    let then = now - chrono::Duration::days(90);
+    keep_said(conn, old, &[(true, "where did the walrus go?", then)]).await;
+    let told = svc::insert_row(
+        conn,
+        engine.bot().await,
+        NewRow::new(TimelineKind::Owner, "remember the walrus"),
+    )
+    .await
+    .unwrap();
+    let sent = sent_id(
+        &say(
+            &engine,
+            json!({ "to": w.to_string(), "text": "Look after the walrus." }),
+        )
+        .await,
+    );
+    let made = titled(&engine, folder, "Chores").await;
+    let prompt = [(true, "feed the walrus", chrono::Utc::now())];
+    keep_said(conn, made, &prompt).await;
+    let task = board_task(&engine, folder, "Walrus chores", WorkTaskStatus::Done, |am| {
+        am.conversation_id = Set(Some(made));
+    })
+    .await;
+    let own = titled(&engine, folder, "Today").await;
+    // Times of what is said are kept to the millisecond only.
+    let last = chrono::Utc::now() + chrono::Duration::seconds(1);
+    keep_said(conn, own, &[(false, "The walrus is fine.", last)]).await;
+
+    history::read_rows(&host.db, &host.history).await;
+    let hits = hits_for(&host.db, "walrus").await;
+    assert_eq!(
+        hits.iter()
+            .map(|h| (h.source.as_str(), h.ref_id, h.role.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("timeline", told.id, "owner"),
+            ("session", own, "agent"),
+            ("task", task.id, "task"),
+            ("message", sent, "message"),
+            ("session", made, "prompt"),
+            ("session", old, "owner"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_conversation_is_one_hit_its_title_counted_with_what_it_says() {
+    let (host, _w, _tmp) = hosted().await;
+    let engine = host.primary();
+    let conn = &host.db.conn;
+    let folder = crate::db::test_helpers::seed_folder(&host.db, "/tmp/pa-titles").await;
+    let both = titled(&engine, folder, "Walrus plan").await;
+    let now = chrono::Utc::now();
+    let later = now + chrono::Duration::seconds(1);
+    keep_said(
+        conn,
+        both,
+        &[
+            (true, "where is the walrus?", now),
+            (false, "The walrus is in the tank.", later),
+            (true, "thanks", later),
+        ],
+    )
+    .await;
+    // Not read yet: found by its title.
+    let only_title = titled(&engine, folder, "Octopus plan").await;
+
+    let hits = hits_for(&host.db, "walrus").await;
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    let hit = &hits[0];
+    assert_eq!((hit.source.as_str(), hit.ref_id), ("session", both));
+    assert_eq!(
+        (hit.role.as_str(), hit.excerpt.as_str(), hit.matches),
+        ("agent", "The \u{2}walrus\u{3} is in the tank.", 3)
+    );
+    assert_eq!(hit.title.as_deref(), Some("Walrus plan"));
+    assert_eq!(
+        (hit.project_id, hit.agent_type.as_deref()),
+        (Some(folder), Some("claude_code"))
+    );
+    assert_eq!(hit.conversation_id, Some(both));
+
+    let hits = hits_for(&host.db, "octopus").await;
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    let hit = &hits[0];
+    assert_eq!((hit.source.as_str(), hit.ref_id), ("session", only_title));
+    assert_eq!(
+        (hit.role.as_str(), hit.excerpt.as_str(), hit.matches),
+        ("title", "\u{2}Octopus\u{3} plan", 1)
+    );
+}
+
+/// An agent's CLI deletes its transcripts after a while: what a rebuild
+/// dropped of a conversation could not be read again.
+#[tokio::test]
+async fn a_rebuild_reads_the_rest_anew_and_keeps_what_conversations_said() {
+    use super::history;
+    use crate::db::entities::personal_agent_history_doc as doc;
+    use sea_orm::sea_query::Expr;
+    use sea_orm::EntityTrait;
+    let (host, _w, _tmp) = hosted().await;
+    let engine = host.primary();
+    let conn = &host.db.conn;
+    let folder = crate::db::test_helpers::seed_folder(&host.db, "/tmp/pa-rebuild").await;
+    let gone = kept_session(
+        &engine,
+        folder,
+        "Old work",
+        "why the walrus?",
+        "It was asked for.",
+    )
+    .await;
+    let told = svc::insert_row(
+        conn,
+        engine.bot().await,
+        NewRow::new(TimelineKind::Owner, "remember the walrus"),
+    )
+    .await
+    .unwrap();
+    history::read_rows(&host.db, &host.history).await;
+    let st = history::status(&host.db, Some(&host.history)).await;
+    assert_eq!((st.sessions_done, st.sessions_total), (1, 1));
+    assert!(!st.reading);
+    // An index that no longer says what the timeline does.
+    doc::Entity::update_many()
+        .col_expr(doc::Column::Body, Expr::value("something else"))
+        .exec(conn)
+        .await
+        .unwrap();
+    let found = |hits: Vec<history::Hit>| -> Vec<(String, i32)> {
+        hits.into_iter().map(|h| (h.source, h.ref_id)).collect()
+    };
+    let session = ("session".to_string(), gone);
+    assert_eq!(
+        found(hits_for(&host.db, "walrus").await),
+        std::slice::from_ref(&session)
+    );
+
+    history::rebuild(&host.db, &host.history).await;
+    assert_eq!(
+        found(hits_for(&host.db, "walrus").await),
+        [("timeline".to_string(), told.id), session]
+    );
+    // The conversation is due to be read again.
+    let st = history::status(&host.db, Some(&host.history)).await;
+    assert_eq!((st.sessions_done, st.sessions_total), (0, 1));
+}
+
+#[tokio::test]
+async fn with_what_conversations_say_turned_off_their_titles_are_found_and_it_is_told() {
+    use super::history;
+    let (host, _w, _tmp) = hosted().await;
+    let engine = host.primary();
+    let conn = &host.db.conn;
+    let folder = crate::db::test_helpers::seed_folder(&host.db, "/tmp/pa-off").await;
+    let c = kept_session(
+        &engine,
+        folder,
+        "Walrus plan",
+        "where is the otter?",
+        "In the tank.",
+    )
+    .await;
+    assert_eq!(hits_for(&host.db, "otter").await.len(), 1);
+    crate::db::service::conversation_search_service::set_enabled(conn, false)
+        .await
+        .unwrap();
+    assert!(hits_for(&host.db, "otter").await.is_empty());
+    let out = call_tool(&engine, "history_search", json!({ "query": "walrus" })).await;
+    assert_eq!(out.data["hits"][0]["ref_id"], c, "{}", out.text);
+    assert_eq!(out.data["hits"][0]["role"], "title");
+    assert!(
+        out.text.contains("What conversations say is left out"),
+        "{}",
+        out.text
+    );
+    assert!(!out.text.contains("still being read"), "{}", out.text);
+    let st = history::status(&host.db, Some(&host.history)).await;
+    assert!(!st.sessions_on && !st.reading);
+    assert!(st.tasks_on);
 }
 
 #[test]
@@ -19841,7 +21004,7 @@ fn unconfigured_personal_agent_skips_history_indexing_until_assistant_is_set_up(
 }
 
 async fn unconfigured_history_steps() {
-    use super::history::{self, Makers};
+    use super::history;
     use crate::db::service::personal_agent_history_service as store;
 
     let db = crate::db::test_helpers::fresh_in_memory_db().await;
@@ -19853,12 +21016,12 @@ async fn unconfigured_history_steps() {
     assert_eq!(engine.bot().await, 0);
 
     let folder = crate::db::test_helpers::seed_folder(&host.db, "/tmp/pa-unconfigured").await;
-    let (cid, detail) = parsed_session(
+    let cid = kept_session(
         &engine,
         folder,
         "Unconfigured session",
         "search for dormant trigram index",
-        "Nothing should be indexed yet.",
+        "Nothing of the assistants' is indexed yet.",
     )
     .await;
     board_task(
@@ -19870,18 +21033,7 @@ async fn unconfigured_history_steps() {
     )
     .await;
 
-    let makers = Makers::load(&host.db).await;
     history::read_rows(&host.db, &host.history).await;
-    history::index_session(
-        &host.db,
-        &host.history,
-        &makers,
-        cid,
-        detail.summary.updated_at,
-        &detail,
-    )
-    .await;
-    assert!(!history::read_sessions(&host.db, &host.history, None).await);
     {
         // The usage sync is process-wide: not alongside the usage page's tests.
         let _serial = crate::commands::token_usage::SYNC_TESTS_SERIAL.lock().await;
@@ -19893,7 +21045,6 @@ async fn unconfigured_history_steps() {
         0,
         "no FTS docs should be written before a primary assistant is set up"
     );
-    assert!(!store::has_docs(conn, "session", cid).await.unwrap());
     assert!(!store::has_source(conn, "task").await.unwrap());
 
     // Once the owner sets up a primary assistant, indexing activates immediately.
@@ -19909,32 +21060,13 @@ async fn unconfigured_history_steps() {
     assert!(engine.bot().await > 0);
 
     history::read_rows(&host.db, &host.history).await;
-    history::index_session(
-        &host.db,
-        &host.history,
-        &makers,
-        cid,
-        detail.summary.updated_at,
-        &detail,
-    )
-    .await;
-    assert!(store::has_docs(conn, "session", cid).await.unwrap());
     assert!(store::has_source(conn, "task").await.unwrap());
 
-    let found = history::search(
-        &host.db,
-        None,
-        &history::Query {
-            text: "dormant trigram".into(),
-            ..Default::default()
-        },
-    )
-    .await
-    .unwrap();
-    assert!(found.hits.iter().any(|h| h.source == "session" && h.ref_id == cid));
+    let said = hits_for(&host.db, "dormant trigram").await;
+    assert!(said.iter().any(|h| h.source == "session" && h.ref_id == cid));
 
-    // Deleting the primary assistant clears the session/task index on tidy
-    // and returns background indexing to dormant.
+    // Deleting the primary assistant clears the task index on tidy and
+    // returns background indexing to dormant.
     let primary_id = engine.bot().await;
     engine
         .delete_bot(primary_id, &BotDeleteOptions::default(), None)
@@ -19944,8 +21076,9 @@ async fn unconfigured_history_steps() {
     assert_eq!(engine.bot().await, 0);
     history::tidy(&host.db, &host.history).await;
     assert_eq!(store::doc_count(conn).await.unwrap(), 0);
-    assert!(!store::has_source(conn, "session").await.unwrap());
     assert!(!store::has_source(conn, "task").await.unwrap());
+    // What the conversation says is not the assistants' to drop.
+    assert_eq!(hits_for(&host.db, "dormant trigram").await, said);
 }
 
 // ── 2.11 the profile and the weekly review ──────────────────────────────────
@@ -25249,7 +26382,6 @@ async fn a_folded_answer_says_whether_its_question_closes() {
         let mut s = state.write().await;
         s.native_steering = Some(crate::acp::feedback::NativeSteering::SessionSteering);
         s.turn_in_flight = true;
-        s.agent_info = Some(("codex-acp".into(), "2.5.0".into()));
     }
     engine.begin_turn_for_test("c", seg, batch, BatchKind::Delivery, false, false).await;
     engine.set_turn_owner_rows_for_test(vec![first.id]).await;
@@ -25298,7 +26430,6 @@ async fn a_message_not_claimed_for_the_turn_in_flight_is_not_folded_into_it() {
         let mut s = state.write().await;
         s.native_steering = Some(crate::acp::feedback::NativeSteering::SessionSteering);
         s.turn_in_flight = true;
-        s.agent_info = Some(("codex-acp".into(), "2.5.0".into()));
     }
     engine.begin_turn_for_test("c", seg, batch, BatchKind::Delivery, false, false).await;
     engine.set_turn_owner_rows_for_test(vec![first.id, held.id]).await;
@@ -26353,6 +27484,18 @@ async fn a_dispatch_hands_over_the_owners_words_as_they_wrote_them() {
     let at = |needle: &str| d2.prompt.find(needle).unwrap();
     assert!(at("首页加载太慢") < at("如果可以的话就做一下。"), "in the order they were written");
 
+    // Adding sources still succeeds with an explicit intent, but it cannot select a round.
+    let added = call_tool(
+        &engine,
+        "dispatch_followup",
+        json!({ "dispatch_id": d.id, "sources": [format!("#{}", earlier.id)], "intent": "verify" }),
+    )
+    .await;
+    assert!(added.ok, "{}", added.text);
+    assert_eq!(added.data["dispatch_id"], d.id);
+    assert!(added.text.contains("precedence over intent"));
+    assert!(added.text.contains("revise"));
+
     // Not one of its inputs: refused, saying which are.
     let out = call_tool(
         &engine,
@@ -26575,6 +27718,14 @@ fn an_id_is_read_with_its_own_mark_only() {
 #[path = "tests_guide.rs"]
 mod guide_tests;
 
+/// A turn that waits for a usage limit to reset.
+#[path = "tests_limit.rs"]
+mod limit_tests;
+
+/// The brain's options, changed while its session is open.
+#[path = "tests_options.rs"]
+mod options_tests;
+
 /// The state of the brain's own permission request `id`.
 async fn own_request_state(engine: &PersonalAgentEngine, id: &str) -> String {
     let row = svc::row_by_ref(&engine.db.conn, engine.bot().await, TimelineKind::Permission, id)
@@ -26660,4 +27811,143 @@ async fn the_brains_own_request_goes_with_its_segment_or_connection() {
         .await;
     assert_eq!(own_request_state(&engine, "p2").await, "withdrawn");
     assert!(super::live::needs_for_test(&engine.db, engine.bot().await).await.is_empty());
+}
+
+/// A dispatch's work runs on what is set for its assistant's work while that is
+/// the agent the work was frozen with; else on that agent by the rules.
+#[tokio::test]
+async fn a_dispatch_runs_on_what_is_set_for_its_assistants_work() {
+    let (engine, _tmp) = configured().await;
+    let mut owner = svc::get_bot_any(&engine.db.conn, engine.bot().await)
+        .await
+        .unwrap()
+        .unwrap();
+    owner.work_agent_type = "codex".into();
+    for source in ["codex@work", "codex"] {
+        owner.work_agent_instance = Some(source.into());
+        assert_eq!(
+            super::dispatch::dispatch_work_pick(Some(&owner), AgentType::Codex).fixed,
+            Some(source.parse().unwrap())
+        );
+    }
+    // Frozen with another agent.
+    assert_eq!(
+        super::dispatch::dispatch_work_pick(Some(&owner), AgentType::ClaudeCode),
+        AgentPick::by_rules(AgentType::ClaudeCode)
+    );
+    // Nothing fixed, and no assistant at all.
+    owner.work_agent_instance = None;
+    for owner in [Some(&owner), None] {
+        assert_eq!(
+            super::dispatch::dispatch_work_pick(owner, AgentType::Codex),
+            AgentPick::by_rules(AgentType::Codex)
+        );
+    }
+}
+
+/// The brain's session runs on the source its segment was made on, never the
+/// brain's current one; NULL is the agent's own settings.
+#[tokio::test]
+async fn a_segments_session_runs_on_the_source_it_was_made_on() {
+    use codeg_protocol::agent::AgentInstanceId;
+    let (engine, _tmp) = configured().await;
+    let snapshot = serde_json::to_string(&brain(AgentType::ClaudeCode)).unwrap();
+    let mut seg = svc::create_segment(
+        &engine.db.conn,
+        engine.bot().await,
+        "claude_code",
+        snapshot,
+        SegmentReason::First,
+    )
+    .await
+    .unwrap();
+    seg.agent_instance = Some("claude_code@team".into());
+    let team: AgentInstanceId = "claude_code@team".parse().unwrap();
+    assert_eq!(
+        super::engine::segment_source(&seg, AgentType::ClaudeCode),
+        team
+    );
+    assert_eq!(
+        super::engine::segment_source(&seg, AgentType::Codex),
+        AgentInstanceId::default_for(AgentType::Codex)
+    );
+    seg.agent_instance = None;
+    assert_eq!(
+        super::engine::segment_source(&seg, AgentType::ClaudeCode),
+        AgentInstanceId::default_for(AgentType::ClaudeCode)
+    );
+}
+
+/// While every connection is used up, the owner's message stays queued with
+/// the reason said, and handed-out work stays in the queue. Both go on once one
+/// is back.
+#[tokio::test]
+async fn an_assistant_waits_for_a_connection_to_be_back() {
+    use codeg_acp::sources::testing;
+
+    let (engine, tmp) = configured().await;
+    let source = "claude_code@test".parse().unwrap();
+    let until = testing::take_down(&engine.db, tmp.path(), &source).await;
+    engine
+        .send_owner_message("hi".into(), Vec::new(), None)
+        .await
+        .unwrap();
+    engine.pump().await;
+    {
+        let st = engine.state.lock().await;
+        let why = st.last_error.as_deref().expect("the reason");
+        assert!(why.contains("can be used until"), "{why}");
+        assert_eq!(st.pump_at, Some(until));
+    }
+    let bot = engine.bot().await;
+    let queued = svc::queued_owner_rows(&engine.db.conn, bot).await.unwrap();
+    assert_eq!(queued.len(), 1);
+    let segment = svc::open_segment(&engine.db.conn, bot).await.unwrap();
+    assert!(segment.is_none(), "no session without a connection");
+
+    let id = session_dispatch(&engine, DispatchState::Queued, "waits").await;
+    engine.start_queued().await;
+    assert_eq!(dispatch_state(&engine, id).await.state, DispatchState::Queued);
+    testing::bring_back(&engine.db, tmp.path(), &source).await;
+    engine.start_queued().await;
+    let d = dispatch_state(&engine, id).await;
+    assert_eq!(d.state, DispatchState::Failed);
+    let error = d.error.as_deref().unwrap_or_default();
+    assert!(error.contains("without a project"), "{error}");
+}
+
+/// A task dispatch's task is frozen on what its assistant's work runs on, in
+/// the board's own text form.
+#[test]
+fn a_task_dispatch_freezes_what_its_work_runs_on() {
+    let work = crate::models::personal_agent::DispatchWorkSnapshot {
+        name: "Coder".into(),
+        bot_uid: None,
+        agent_type: AgentType::Codex,
+        agent_options: Default::default(),
+        label_snapshot: None,
+        instructions: String::new(),
+        dispatcher: None,
+    };
+    let config = super::dispatch::task_dispatch_config(
+        &work,
+        &"codex@work".parse().unwrap(),
+        Some("report"),
+        Vec::new(),
+        "go".into(),
+    );
+    assert_eq!(config.agent_type.as_deref(), Some("codex@work"));
+    assert!(config.agent_config_frozen);
+    let stored = serde_json::to_value(&config).unwrap();
+    assert_eq!(stored["agent_type"], "codex@work");
+
+    let own = AgentPick::new(AgentType::Codex, Some("codex".parse().unwrap()));
+    for (pick, stored) in [
+        (own, "codex@own"),
+        (AgentPick::by_rules(AgentType::Codex), "codex"),
+    ] {
+        let config =
+            super::dispatch::task_dispatch_config(&work, &pick, None, Vec::new(), "go".into());
+        assert_eq!(config.agent_type.as_deref(), Some(stored));
+    }
 }

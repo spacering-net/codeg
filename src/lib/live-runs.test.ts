@@ -5,10 +5,15 @@ import {
   collectLiveRuns,
   runningSubAgentCalls,
   subAgentCallsById,
-  type LiveRunDelegationBinding,
+  transcriptBackgroundTasks,
+  withTranscriptCalls,
   type LiveRunsInput,
 } from "@/lib/live-runs"
+import type { Item, ItemStatus } from "@/lib/agent-contract"
+import type { CollabAgentStatus } from "@/lib/collab"
+import { collabAgentFixture } from "@/lib/collab-test-fixtures"
 import type { AsyncTaskRecord, BackgroundOutstandingTask } from "@/lib/types"
+import type { TimelineTurnView } from "@/stores/conversation-runtime/shape"
 
 function task(overrides: Partial<AsyncTaskRecord> = {}): AsyncTaskRecord {
   return {
@@ -54,29 +59,13 @@ function background(
   }
 }
 
-function binding(
-  child: string,
-  status: LiveRunDelegationBinding["status"] = "running",
-  parentToolUseId = `call-${child}`
-): LiveRunDelegationBinding {
-  return {
-    parentToolUseId,
-    childConnectionId: child,
-    agentType: "codex",
-    status,
-  }
-}
-
-function input(
-  overrides: Partial<LiveRunsInput> = {}
-): LiveRunsInput<LiveRunDelegationBinding> {
+function input(overrides: Partial<LiveRunsInput> = {}): LiveRunsInput {
   return {
     asyncTasks: [],
     foregroundAgents: [],
     backgroundTasks: [],
     findLaunchCard: () => null,
-    delegatedChildren: [],
-    delegationBindings: [],
+    agents: [],
     ...overrides,
   }
 }
@@ -86,7 +75,7 @@ describe("collectLiveRuns", () => {
     expect(collectLiveRuns(input())).toEqual({
       tasks: [],
       subagents: [],
-      delegations: [],
+      agents: [],
       count: 0,
     })
   })
@@ -182,51 +171,27 @@ describe("collectLiveRuns", () => {
     expect(runs.subagents.map((s) => s.key)).toEqual(["call:toolu_1"])
   })
 
-  it("takes which delegations run from the parent's children, who they are from the bindings", () => {
+  it("lists the agents the conversation started while they have work left, whatever holds it up", () => {
+    const statuses: CollabAgentStatus[] = [
+      "running",
+      "waiting_for_user",
+      "waiting_for_limit",
+      "waiting_for_agents",
+      "completed",
+      "failed",
+      "stopped",
+    ]
     const runs = collectLiveRuns(
       input({
-        delegatedChildren: ["child-a", "child-b"],
-        delegationBindings: [binding("child-a")],
+        agents: statuses.map((status, index) =>
+          collabAgentFixture({ conversation_id: index + 1, status })
+        ),
       })
     )
-    expect(runs.delegations).toEqual([
-      { childConnectionId: "child-a", binding: binding("child-a") },
-      // Its call never got a card: listed bare rather than not at all.
-      { childConnectionId: "child-b", binding: null },
-    ])
-    expect(runs.count).toBe(2)
-  })
-
-  it("drops a binding still marked running once the parent no longer lists its child", () => {
-    // A missed completion event would otherwise keep it "running" forever.
-    const runs = collectLiveRuns(
-      input({ delegationBindings: [binding("child-a")] })
+    expect(runs.agents.map((agent) => agent.status)).toEqual(
+      statuses.slice(0, 4)
     )
-    expect(runs.delegations).toEqual([])
-  })
-
-  it("leaves out a child whose completion is already in", () => {
-    const runs = collectLiveRuns(
-      input({
-        delegatedChildren: ["child-a"],
-        delegationBindings: [binding("child-a", "ok")],
-      })
-    )
-    expect(runs.delegations).toEqual([])
-  })
-
-  it("speaks for a resumed child through its running binding", () => {
-    const finished = binding("child-a", "ok", "call-first")
-    const resumed = binding("child-a", "running", "call-again")
-    const runs = collectLiveRuns(
-      input({
-        delegatedChildren: ["child-a"],
-        delegationBindings: [resumed, finished],
-      })
-    )
-    expect(runs.delegations).toEqual([
-      { childConnectionId: "child-a", binding: resumed },
-    ])
+    expect(runs.count).toBe(4)
   })
 
   it("counts every row it lists", () => {
@@ -235,13 +200,116 @@ describe("collectLiveRuns", () => {
         asyncTasks: [task()],
         foregroundAgents: [agentCall("toolu_fg")],
         backgroundTasks: [background()],
-        delegatedChildren: ["child-a"],
+        agents: [collabAgentFixture()],
       })
     )
     expect(runs.count).toBe(
-      runs.tasks.length + runs.subagents.length + runs.delegations.length
+      runs.tasks.length + runs.subagents.length + runs.agents.length
     )
     expect(runs.count).toBe(4)
+  })
+})
+
+describe("transcriptBackgroundTasks", () => {
+  const bgItem = (
+    taskId: string,
+    status: ItemStatus,
+    fields: Partial<Extract<Item, { type: "background_task" }>> = {}
+  ): Item => ({
+    id: `item-${taskId}`,
+    turn_id: "t1",
+    type: "background_task",
+    status,
+    task_id: taskId,
+    kind: "shell",
+    name: `job ${taskId}`,
+    ...fields,
+  })
+  const turn = (items: Item[]): TimelineTurnView => ({
+    key: "t1",
+    turn: { turn_id: "t1", attempt: 1 },
+    items,
+    live: false,
+  })
+
+  it("lists the transcript's background work still open, as task rows", () => {
+    const rows = transcriptBackgroundTasks([
+      turn([
+        bgItem("open", "in_progress", {
+          kind: "monitor",
+          tool_call: "call-1",
+          can_stop: true,
+        }),
+        bgItem("done", "completed"),
+        bgItem("gone", "failed"),
+      ]),
+      turn([bgItem("starting", "pending", { kind: "other" })]),
+    ])
+    expect(rows.map((row) => [row.task_id, row.task_type])).toEqual([
+      ["open", "monitor"],
+      ["starting", "task"],
+    ])
+    expect(rows[0]).toMatchObject({
+      name: "job open",
+      state: "running",
+      can_stop: true,
+      tool_call_id: "call-1",
+    })
+  })
+
+  it("keeps a turn's rows while its view is the same", () => {
+    const view = turn([bgItem("open", "in_progress")])
+    const [first] = transcriptBackgroundTasks([view])
+    const [again] = transcriptBackgroundTasks([view])
+    expect(again).toBe(first)
+  })
+
+  it("adds the rows the connection doesn't have, each once", () => {
+    const fromTranscript = transcriptBackgroundTasks([
+      turn([
+        bgItem("only-here", "in_progress"),
+        bgItem("in-table", "in_progress"),
+        bgItem("by-call", "in_progress", { tool_call: "call-x" }),
+        bgItem("settled", "in_progress"),
+        bgItem("producer", "in_progress"),
+        bgItem("producer-call", "in_progress", { tool_call: "toolu_9" }),
+      ]),
+    ])
+    const runs = collectLiveRuns(
+      input({
+        asyncTasks: [
+          task({ task_id: "in-table" }),
+          task({ task_id: "other-id", tool_call_id: "call-x" }),
+          // Done says the connection, whatever the transcript has not
+          // caught up with.
+          task({ task_id: "settled", state: "completed" }),
+        ],
+        backgroundTasks: [
+          background({ task_id: "producer", tool_use_id: "toolu_8" }),
+          background({ task_id: "a2", tool_use_id: "toolu_9" }),
+        ],
+        transcriptTasks: fromTranscript,
+      })
+    )
+    expect(runs.tasks.map((row) => row.task_id)).toEqual([
+      "in-table",
+      "other-id",
+      "only-here",
+    ])
+  })
+})
+
+describe("withTranscriptCalls", () => {
+  it("names a task's call as the transcript does, where it has it", () => {
+    const [known, unknown] = withTranscriptCalls(
+      [
+        background({ task_id: "a1", tool_use_id: "toolu_1" }),
+        background({ task_id: "a2", tool_use_id: "toolu_2" }),
+      ],
+      [task({ task_id: "a1", tool_call_id: "seg:tool:toolu_1" })]
+    )
+    expect(known?.tool_use_id).toBe("seg:tool:toolu_1")
+    expect(unknown?.tool_use_id).toBe("toolu_2")
   })
 })
 

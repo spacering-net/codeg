@@ -10,6 +10,8 @@
 
 import type { Editor } from "@tiptap/core"
 
+import { osDragClientPoint } from "@/lib/os-drag"
+
 const MIME_BY_EXT: Record<string, string> = {
   txt: "text/plain",
   md: "text/markdown",
@@ -58,9 +60,9 @@ export function hasDragFiles(dataTransfer: DataTransfer | null): boolean {
 }
 
 /**
- * Whether an OS drag position (Tauri reports window coordinates, sometimes in
- * physical pixels) lands on `element` **and** `element` is what the user would
- * actually hit there.
+ * Whether an OS drag position (as Tauri reports it, see
+ * {@link osDragClientPoint}) lands on `element` **and** `element` is what the
+ * user would actually hit there.
  *
  * Two guards, both needed because a Tauri drag-drop event is delivered to every
  * listener in the window:
@@ -91,26 +93,22 @@ export function pointWithinElement(
   }
   const rect = element.getBoundingClientRect()
   if (rect.width === 0 || rect.height === 0) return false
-  const dpr = window.devicePixelRatio || 1
-  const candidates = [
-    { x: position.x, y: position.y },
-    { x: position.x / dpr, y: position.y / dpr },
-  ]
-  return candidates.some((point) => {
-    if (
-      point.x < rect.left ||
-      point.x > rect.right ||
-      point.y < rect.top ||
-      point.y > rect.bottom
-    ) {
-      return false
-    }
-    // `elementFromPoint` is unavailable in some test DOMs — fall back to the
-    // rect result there rather than dropping the event on the floor.
-    if (typeof doc?.elementFromPoint !== "function") return true
-    const top = doc.elementFromPoint(point.x, point.y)
-    return top !== null && element.contains(top)
-  })
+  // One point only: trying the position both scaled and not would let a drop
+  // over one element be taken by another as well.
+  const point = osDragClientPoint(position)
+  if (
+    point.x < rect.left ||
+    point.x > rect.right ||
+    point.y < rect.top ||
+    point.y > rect.bottom
+  ) {
+    return false
+  }
+  // `elementFromPoint` is unavailable in some test DOMs — fall back to the
+  // rect result there rather than dropping the event on the floor.
+  if (typeof doc?.elementFromPoint !== "function") return true
+  const top = doc.elementFromPoint(point.x, point.y)
+  return top !== null && element.contains(top)
 }
 
 export function blobToBase64(blob: Blob): Promise<string> {
@@ -131,6 +129,11 @@ export function blobToBase64(blob: Blob): Promise<string> {
     }
     reader.readAsDataURL(blob)
   })
+}
+
+export function fileFromBase64(data: string, name: string, type: string): File {
+  const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0))
+  return new File([bytes], name, { type })
 }
 
 export function getFilePath(file: File): string | null {

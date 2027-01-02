@@ -40,14 +40,24 @@
 //! (#1760) links it for load, rewind and resume alike.
 //! Records without a uuid (`last-prompt`, `queue-operation`, cost and mode
 //! bookkeeping) are kept: none of them is conversation.
+//!
+//! # A fork without a transcript
+//!
+//! Claude Code writes a forked session's transcript with its first prompt.
+//! Until then Codeg's Claude driver leaves **`<fork's session dir>/fork.json`**
+//! ([`ForkPoint`]) in the parent's project directory: the fork's conversation
+//! is the parent's up to that entry ([`lines_outside_fork`]). Once the fork
+//! has a transcript the marker says nothing any more. A point always names a
+//! session with a transcript, for a fork of such a fork too, so there is no
+//! chain to follow.
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::de::{self, Deserializer, IgnoredAny, SeqAccess, Visitor};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// The fields of one transcript record the branch pass reads. Everything else
 /// — a tool result's whole output included — is skipped without being built.
@@ -132,17 +142,18 @@ impl<'de> Deserialize<'de> for PromptShape {
     }
 }
 
-struct Node<'a> {
-    uuid: Cow<'a, str>,
-    parent: Option<Cow<'a, str>>,
-    logical_parent: Option<Cow<'a, str>>,
+/// What the branch pass keeps of a record: its place among the others.
+pub struct Node {
+    uuid: String,
+    parent: Option<String>,
+    logical_parent: Option<String>,
     /// `compactMetadata.preservedSegment.tailUuid` of a `compact_boundary`.
     preserved_tail: Option<String>,
     is_prompt: bool,
     is_attachment: bool,
 }
 
-impl Node<'_> {
+impl Node {
     /// The record this one follows across a compaction, besides `parentUuid`:
     /// its `logicalParentUuid`, or — for a boundary with no `parentUuid` whose
     /// logical parent is not in the file — the last preserved message, when
@@ -157,7 +168,7 @@ impl Node<'_> {
         let Some(tail) = self.preserved_tail.as_deref() else {
             return Some(logical);
         };
-        match (positions.get(tail), positions.get(self.uuid.as_ref())) {
+        match (positions.get(tail), positions.get(self.uuid.as_str())) {
             (Some(tail_at), Some(at)) if tail_at < at => Some(tail),
             _ => Some(logical),
         }
@@ -181,19 +192,90 @@ pub fn pending_rewind_drop(path: &Path) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Which of `lines` belong to a rewound branch. `None` when nothing does —
-/// the overwhelmingly common case, which then costs one light scan.
-pub fn rewound_lines(lines: &[&str], pending_drop: Option<&str>) -> Option<Vec<bool>> {
-    let mut nodes: Vec<Option<Node<'_>>> = Vec::with_capacity(lines.len());
-    for line in lines {
-        nodes.push(parse_node(line));
+/// `fork.json`: where a session was forked, for as long as it has no
+/// transcript of its own (module docs).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForkPoint {
+    /// The session whose transcript holds the conversation.
+    pub parent_session_id: String,
+    /// The conversation's last entry there.
+    pub resume_session_at: String,
+}
+
+impl ForkPoint {
+    /// The marker of the session `session_id`, forked from the one whose
+    /// transcript is `parent`.
+    pub fn marker_path(parent: &Path, session_id: &str) -> PathBuf {
+        parent.with_file_name(session_id).join("fork.json")
     }
 
+    /// The point `marker` holds; `None` when it isn't there or isn't one.
+    pub fn read(marker: &Path) -> Option<Self> {
+        serde_json::from_slice(&std::fs::read(marker).ok()?).ok()
+    }
+
+    /// The point of `session_id`, whose marker is in any project directory of
+    /// `projects`. Only for a session with no transcript: with one, the
+    /// marker is void.
+    pub fn find_in(projects: &Path, session_id: &str) -> Option<Self> {
+        if session_id.is_empty() || !super::is_safe_subagent_id(session_id) {
+            return None;
+        }
+        std::fs::read_dir(projects)
+            .ok()?
+            .flatten()
+            .find_map(|project| Self::read(&project.path().join(session_id).join("fork.json")))
+    }
+}
+
+/// Which of a parent's lines, `nodes` being what [`parse_node`] makes of each, a
+/// fork that ends at the entry `at` does not hold; `None` when `at` isn't among
+/// them. It holds what Claude Code copies: the entries from the start to `at`,
+/// and what hangs off one of them without a prompt between (one of several
+/// parallel tool calls). What the parent edited away or went on with is not the
+/// fork's, nor is its bookkeeping.
+pub fn lines_outside_fork(nodes: &[Option<Node>], at: &str) -> Option<Vec<bool>> {
+    let positions: HashMap<&str, usize> = nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, node)| node.as_ref().map(|n| (n.uuid.as_str(), idx)))
+        .collect();
+    let parent = |node: &Node| -> Option<usize> {
+        node.parent
+            .as_deref()
+            .and_then(|parent| positions.get(parent))
+            .or_else(|| positions.get(node.logical_edge(&positions)?))
+            .copied()
+    };
+
+    let end = *positions.get(at)?;
+    let mut held = HashSet::new();
+    let mut next = Some(end);
+    while let Some(idx) = next.filter(|idx| held.insert(*idx)) {
+        next = nodes[idx].as_ref().and_then(parent);
+    }
+    // An entry comes after the one it hangs off.
+    for (idx, node) in nodes.iter().enumerate() {
+        let Some(node) = node.as_ref().filter(|node| !node.is_prompt) else {
+            continue;
+        };
+        if parent(node).is_some_and(|above| above != end && held.contains(&above)) {
+            held.insert(idx);
+        }
+    }
+    Some((0..nodes.len()).map(|idx| !held.contains(&idx)).collect())
+}
+
+/// Which lines, `nodes` being what [`parse_node`] makes of each, belong to a
+/// rewound branch. `None` when nothing does — the overwhelmingly common case,
+/// which then costs one light scan.
+pub fn rewound_lines(nodes: &[Option<Node>], pending_drop: Option<&str>) -> Option<Vec<bool>> {
     // The last line of each uuid, as the adapter's `recordPositions`.
     let positions: HashMap<&str, usize> = nodes
         .iter()
         .enumerate()
-        .filter_map(|(idx, node)| node.as_ref().map(|n| (n.uuid.as_ref(), idx)))
+        .filter_map(|(idx, node)| node.as_ref().map(|n| (n.uuid.as_str(), idx)))
         .collect();
 
     // Children in file order, by the edge that defines siblings (`parentUuid`)
@@ -218,7 +300,7 @@ pub fn rewound_lines(lines: &[&str], pending_drop: Option<&str>) -> Option<Vec<b
         let mut stack = vec![root];
         while let Some(idx) = stack.pop() {
             let Some(node) = &nodes[idx] else { continue };
-            for &child in descendants.get(node.uuid.as_ref()).into_iter().flatten() {
+            for &child in descendants.get(node.uuid.as_str()).into_iter().flatten() {
                 if seen.insert(child) {
                     stack.push(child);
                 }
@@ -250,7 +332,7 @@ pub fn rewound_lines(lines: &[&str], pending_drop: Option<&str>) -> Option<Vec<b
             let Some(node) = nodes[idx].as_ref().filter(|n| n.is_attachment) else {
                 continue;
             };
-            for &child in siblings.get(node.uuid.as_ref()).into_iter().flatten() {
+            for &child in siblings.get(node.uuid.as_str()).into_iter().flatten() {
                 if seen.insert(child) {
                     stack.push(child);
                 }
@@ -284,14 +366,16 @@ pub fn rewound_lines(lines: &[&str], pending_drop: Option<&str>) -> Option<Vec<b
     if dropped.is_empty() {
         return None;
     }
-    let mut mask = vec![false; lines.len()];
+    let mut mask = vec![false; nodes.len()];
     for idx in dropped {
         mask[idx] = true;
     }
     Some(mask)
 }
 
-fn parse_node(line: &str) -> Option<Node<'_>> {
+/// The record on `line` as the branch pass takes it; `None` for one that is not
+/// on any branch.
+pub fn parse_node(line: &str) -> Option<Node> {
     // Every record a branch is made of carries a uuid; bookkeeping lines do
     // not, and are by far the cheapest to rule out.
     if !line.contains("\"uuid\"") {
@@ -322,9 +406,15 @@ fn parse_node(line: &str) -> Option<Node<'_>> {
     .flatten();
     let is_attachment = record.kind.as_deref() == Some("attachment");
     Some(Node {
-        uuid,
-        parent: record.parent_uuid.filter(|p| !p.is_empty()),
-        logical_parent: record.logical_parent_uuid.filter(|p| !p.is_empty()),
+        uuid: uuid.into_owned(),
+        parent: record
+            .parent_uuid
+            .filter(|p| !p.is_empty())
+            .map(Cow::into_owned),
+        logical_parent: record
+            .logical_parent_uuid
+            .filter(|p| !p.is_empty())
+            .map(Cow::into_owned),
         preserved_tail,
         is_prompt,
         is_attachment,
@@ -354,9 +444,12 @@ mod tests {
         .to_string()
     }
 
+    fn nodes(lines: &[String]) -> Vec<Option<Node>> {
+        lines.iter().map(|line| parse_node(line)).collect()
+    }
+
     fn dropped(lines: &[String], pending: Option<&str>) -> Vec<usize> {
-        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-        rewound_lines(&refs, pending)
+        rewound_lines(&nodes(lines), pending)
             .map(|mask| {
                 mask.iter()
                     .enumerate()
@@ -364,6 +457,35 @@ mod tests {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_fork_holds_its_branch_of_the_parent_up_to_where_it_was_taken() {
+        let lines = [
+            user("u1", None, "first"),
+            assistant("a1", "u1"),
+            // Two calls at once: the second's result hangs beside the rest.
+            assistant("a2", "a1"),
+            tool_result("r2", "a2"),
+            tool_result("r1", "a1"),
+            assistant("a3", "r1"),
+            json!({"type": "ai-title", "aiTitle": "The parent"}).to_string(),
+            attachment("at1", "a3"),
+            user("u2", Some("a3"), "second"),
+            assistant("a4", "u2"),
+            // The parent edited its second prompt away since.
+            user("u3", Some("a3"), "edited second"),
+            assistant("a5", "u3"),
+        ];
+        let nodes = nodes(&lines);
+        let held = |at: &str| -> Option<Vec<usize>> {
+            let outside = lines_outside_fork(&nodes, at)?;
+            Some((0..nodes.len()).filter(|&idx| !outside[idx]).collect())
+        };
+        assert_eq!(held("a3"), Some(vec![0, 1, 2, 3, 4, 5]));
+        assert_eq!(held("a4"), Some(vec![0, 1, 2, 3, 4, 5, 7, 8, 9]));
+        assert_eq!(held("a5"), Some(vec![0, 1, 2, 3, 4, 5, 7, 10, 11]));
+        assert_eq!(held("elsewhere"), None);
     }
 
     #[test]

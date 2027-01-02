@@ -1,5 +1,5 @@
 import { type ReactNode } from "react"
-import { render } from "@testing-library/react"
+import { fireEvent, render, screen } from "@testing-library/react"
 import { NextIntlClientProvider } from "next-intl"
 import { describe, expect, it, vi } from "vitest"
 
@@ -32,6 +32,7 @@ vi.mock("@/components/ai-elements/message", () => ({
 import { ContentPartsRenderer } from "./content-parts-renderer"
 import enMessages from "@/i18n/messages/en.json"
 import type { AdaptedContentPart } from "@/lib/adapters/ai-elements-adapter"
+import handoffSample from "../../../src-tauri/crates/codeg-protocol/tests/fixtures/handoff/bundle.json"
 
 function renderParts(parts: AdaptedContentPart[], role: "user" | "assistant") {
   return render(
@@ -87,5 +88,32 @@ describe("ContentPartsRenderer — empty user text parts", () => {
       "assistant"
     )
     expect(stackedChildren(container)).toBe(2)
+  })
+})
+
+describe("ContentPartsRenderer — an assistant's handoff", () => {
+  const parts: AdaptedContentPart[] = [
+    { type: "text", text: handoffSample.text },
+  ]
+
+  it("shows the owner's words and the notes, and all of it when asked", () => {
+    const { container } = renderParts(parts, "user")
+    const card = screen.getByTestId("handoff-text-card")
+    expect(card.textContent).toContain("The login page is broken.")
+    expect(card.textContent).toContain("the session store")
+    expect(container.textContent).not.toContain("codeg-handoff")
+    expect(container.textContent).not.toContain("How to work")
+
+    fireEvent.click(screen.getByRole("button", { name: "Full text" }))
+    expect(card.textContent).toContain('<codeg-handoff dispatch="d12"')
+    expect(card.textContent).toContain("How to work")
+
+    fireEvent.click(screen.getByRole("button", { name: "Summary" }))
+    expect(container.textContent).not.toContain("codeg-handoff")
+  })
+
+  it("leaves a reply that quotes one as it is", () => {
+    renderParts(parts, "assistant")
+    expect(screen.queryByTestId("handoff-text-card")).toBeNull()
   })
 })

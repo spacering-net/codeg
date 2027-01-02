@@ -6,6 +6,7 @@ import { Minimize2, X } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { AgentIcon } from "@/components/agent-icon"
 import { ConversationStatusDot } from "@/components/conversations/conversation-status-dot"
+import { conversationOutcome } from "@/lib/conversation-outcome"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import type { AgentType, ConversationStatus } from "@/lib/types"
 import { cn } from "@/lib/utils"
@@ -90,6 +91,7 @@ export const ConversationDetailNode = memo(function ConversationDetailNode({
           />
           <ConversationStatusDot
             status={status}
+            stopped={conversationOutcome(conversation) === "stopped"}
             size="sm"
             className={cn(
               status === "in_progress" && "motion-safe:animate-pulse"

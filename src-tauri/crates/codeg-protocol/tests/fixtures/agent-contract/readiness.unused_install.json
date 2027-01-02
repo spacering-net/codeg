@@ -1,0 +1,15 @@
+{
+  "instance": "gemini",
+  "launch": { "type": "ready" },
+  "auth": "unknown",
+  "install": { "type": "idle" },
+  "advisories": [
+    {
+      "type": "unused_install",
+      "version": "0.31.0",
+      "path": "/Users/me/.gemini/bin/gemini"
+    }
+  ],
+  "source": { "origin": "mine", "path": "/Users/me/.gemini/bin/gemini" },
+  "version": "0.29.2"
+}

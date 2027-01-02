@@ -1,0 +1,10 @@
+staging account/read before ["ok", {"account": null, "userId": null, "requiresOpenaiAuth": true, "workspaceRouting": null}]
+login/start ["ok", {"type": "apiKey"}]
+staging account/read after ["ok", {"account": {"type": "apiKey"}, "userId": null, "requiresOpenaiAuth": true, "workspaceRouting": null}]
+staging auth.json keys ['OPENAI_API_KEY', 'auth_mode']
+staging turn with bad key failed {"message": "unexpected status 401 Unauthorized: {\"code\":\"INVALID_API_KEY\",\"message\":\"Invalid API key\"}, url: https://gateway.invalid/responses, request id: 3563cabc-11e7-42aa-acc3-57bc499d5dae", "codexErrorInfo": {"httpConnectionFailed": {"httpStatusCode": 401}}, "additionalDetails": null, "misalignment": null} errors ['{"message": "Reconnecting... 1/5", "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": 401}}, "additionalDetails": "unexpected status 401 Unauthorized: {\\"code\\":\\"INVALID_API_KEY\\",\\"', '{"message": "Reconnecting... 2/5", "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": 401}}, "additionalDetails": "unexpected status 401 Unauthorized: {\\"code\\":\\"INVALID_API_KEY\\",\\"', '{"message": "Reconnecting... 3/5", "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": 401}}, "additionalDetails": "unexpected status 401 Unauthorized: {\\"code\\":\\"INVALID_API_KEY\\",\\"']
+auth.json sha before/after {'S': '9bcb74e707653774', 'base': '9bcb74e707653774'} {'S': '9bcb74e707653774', 'base': '9bcb74e707653774'} unchanged True
+S account/read ["ok", {"account": {"type": "apiKey"}, "userId": null, "requiresOpenaiAuth": true, "workspaceRouting": null}]
+S turn after staging failure completed 'noted'
+S exit 0
+transcript files: []

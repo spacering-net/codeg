@@ -9,6 +9,12 @@
 //!   a one-time code that `POST /api/direct/pair` exchanges for this phone's
 //!   device token once the user clicks "Allow" on the computer
 //!   ([`crate::direct::pair_with_code`]).
+//!
+//! The relay's page also hands its link to the app, whatever domain the
+//! relay is under ("Open in the Codeg app", relay-shell): the system opens
+//! the app only for the domains it was built with, so the page wraps the
+//! link in an address the app does claim, `https://codeg.app/add#d=<b64u
+//! JSON>` with `{"v":2,"link":"<relay pairing link>"}`.
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -79,6 +85,13 @@ struct InvitePayload {
     exp: i64,
 }
 
+/// A relay pairing link handed over by the relay's page.
+#[derive(Deserialize)]
+struct WrappedLink {
+    v: u32,
+    link: String,
+}
+
 /// Reads a scanned or pasted text. `now` is Unix seconds.
 pub fn parse(text: &str, now: i64) -> Result<Scanned, ScanError> {
     let text = text.trim();
@@ -93,16 +106,30 @@ pub fn parse(text: &str, now: i64) -> Result<Scanned, ScanError> {
         });
     }
     if let Some(data) = fragment.strip_prefix("d=") {
-        return parse_invite(data, now).map(Scanned::Direct);
+        let json = URL_SAFE_NO_PAD
+            .decode(data.trim_end_matches('='))
+            .map_err(|_| ScanError::Invalid)?;
+        if let Some(link) = wrapped_link(&json) {
+            return Ok(Scanned::Relay { link });
+        }
+        return parse_invite(&json, now).map(Scanned::Direct);
     }
     Err(ScanError::Unrecognized)
 }
 
-fn parse_invite(data: &str, now: i64) -> Result<DirectInvite, ScanError> {
-    let bytes = URL_SAFE_NO_PAD
-        .decode(data.trim_end_matches('='))
-        .map_err(|_| ScanError::Invalid)?;
-    let payload: InvitePayload = serde_json::from_slice(&bytes).map_err(|_| ScanError::Invalid)?;
+/// The relay pairing link in a wrapped one (`v` 2).
+fn wrapped_link(json: &[u8]) -> Option<String> {
+    let WrappedLink { v: 2, link } = serde_json::from_slice(json).ok()? else {
+        return None;
+    };
+    let url = url::Url::parse(&link).ok()?;
+    let pairs = matches!(url.scheme(), "https" | "http")
+        && url.fragment().is_some_and(|f| f.starts_with("pair="));
+    pairs.then_some(link)
+}
+
+fn parse_invite(json: &[u8], now: i64) -> Result<DirectInvite, ScanError> {
+    let payload: InvitePayload = serde_json::from_slice(json).map_err(|_| ScanError::Invalid)?;
     if payload.v != 1 {
         return Err(ScanError::Invalid);
     }
@@ -176,6 +203,35 @@ mod tests {
             parse(text, 0).unwrap(),
             Scanned::Relay { link: text.into() }
         );
+    }
+
+    #[test]
+    fn unwraps_a_relay_link_its_page_hands_over() {
+        let wrap = |v: u32, link: &str| invite(&serde_json::json!({ "v": v, "link": link }));
+        for link in [
+            "https://relay.example.com:8443/?hl=ja#pair=eyJ2IjoxfQ",
+            "https://abc.cn.relay.example/#pair=eyJ2IjoxfQ",
+        ] {
+            assert_eq!(
+                parse(&wrap(2, link), 0).unwrap(),
+                Scanned::Relay { link: link.into() }
+            );
+        }
+        let link = "https://relay.example.com/#pair=eyJ2IjoxfQ";
+        assert_eq!(parse(&wrap(3, link), 0), Err(ScanError::Invalid));
+        // Only a relay pairing link is unwrapped, and only once.
+        for other in [
+            "javascript:x#pair=y",
+            "https://relay.example.com/",
+            "x",
+            &wrap(2, link),
+        ] {
+            assert_eq!(
+                parse(&wrap(2, other), 0),
+                Err(ScanError::Invalid),
+                "{other}"
+            );
+        }
     }
 
     #[test]

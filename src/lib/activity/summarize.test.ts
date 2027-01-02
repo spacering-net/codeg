@@ -177,6 +177,35 @@ describe("summarizeActivity", () => {
     ).toBe(true)
   })
 
+  it("counts the agents it started, and a refusal as a failure", () => {
+    const summary = summarizeActivity([
+      tool(
+        "mcp__codeg-mcp__start_agent",
+        { title: "UI", task: "t" },
+        { output: '{"session_id":7,"message":"Starting."}' }
+      ),
+      tool(
+        "mcp__codeg-mcp__start_agent",
+        { title: "UI", task: "u" },
+        { output: "There are 8 agents at work already." }
+      ),
+      tool(
+        "mcp__codeg-mcp__tell_agent",
+        { session_id: 7, message: "m" },
+        { output: '{"session_id":7,"message_id":1,"message":"Delivered."}' }
+      ),
+      tool(
+        "mcp__codeg-mcp__list_agents",
+        {},
+        { output: "You are session 1, in /work." }
+      ),
+    ])
+    expect(summary.counts.agents).toBe(2)
+    expect(summary.failed).toBe(1)
+    // A look at the list is no step.
+    expect(summary.steps).toBe(3)
+  })
+
   it("counts a delegation whose task failed once, on the delegation", () => {
     // Its checks are rows of their own and may all say so; the newest is
     // what the delegation reads, and the failure is the delegation's.

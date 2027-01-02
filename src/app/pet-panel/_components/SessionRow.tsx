@@ -29,8 +29,8 @@ export function SessionRow({ session }: SessionRowProps) {
   const parent = session.parent
 
   const jump = () => {
-    // A delegation sub-agent is never openable as a tab, so its row navigates
-    // to the conversation that delegated it. (Answering the permission doesn't
+    // The row of an agent another one started goes to the conversation that
+    // did: that is where its cards are. (Answering the permission doesn't
     // need this at all — the card below posts straight to the CHILD connection.)
     const target = parent ?? session
     void focusConversation(

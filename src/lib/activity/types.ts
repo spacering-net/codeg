@@ -5,6 +5,7 @@ import type {
   AdaptedPlanPart,
   AdaptedToolCallPart,
 } from "@/lib/adapters/ai-elements-adapter"
+import type { AgentMessage } from "@/lib/agent-messages"
 import type { ToolApproval } from "./approval"
 import type { CommandExit, HeredocCommand } from "./command"
 import type { EditFileChange } from "./edit"
@@ -50,6 +51,12 @@ export type ToolStepKind =
   // Calls with lifecycles or interactive records of their own.
   | "agent"
   | "collab-agent"
+  // Agents this one starts and talks to.
+  | "start-agent"
+  | "tell-agent"
+  | "list-agents"
+  | "stop-agent"
+  // The same of conversations from before they had names.
   | "delegation"
   | "delegation-status"
   | "delegation-cancel"
@@ -161,10 +168,16 @@ export type ToolResultPart = Extract<
   { type: "tool-result" }
 >
 /** Answer-shaped parts that landed between steps: prose, a proposed plan, a
- *  turn error. They stay where they were written, as notes. */
+ *  turn error, a notice (one raised under a call), a move's line. They stay
+ *  where they were written, as notes. */
 export type NotePart = Extract<
   AdaptedContentPart,
-  { type: "text" } | { type: "proposed-plan" } | { type: "turn-error" }
+  | { type: "text" }
+  | { type: "proposed-plan" }
+  | { type: "turn-error" }
+  | { type: "notice" }
+  | { type: "segment-boundary" }
+  | { type: "continuation" }
 >
 
 export type ActivityStep =
@@ -211,6 +224,14 @@ export type ActivityStep =
       model: ActivityModel
     }
   | { type: "tool-result"; key: string; part: ToolResultPart }
+  | AgentMessageStep
+
+/** One of the messages another agent's delivery brought into the reply. */
+export interface AgentMessageStep {
+  type: "agent-message"
+  key: string
+  message: AgentMessage
+}
 
 /** A command that moved its process to the background, as the task's row
  *  names it ("Regenerate audit report"). */

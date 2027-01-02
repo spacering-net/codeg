@@ -32,7 +32,11 @@ vi.mock("@/lib/platform", () => ({
   onTransportReconnect: vi.fn(() => () => {}),
 }))
 
-import { resetAcpAgentsStore, useAcpAgents } from "./use-acp-agents"
+import {
+  resetAcpAgentsStore,
+  updateAcpAgent,
+  useAcpAgents,
+} from "./use-acp-agents"
 
 function makeAgent(agentType: AgentType, sortOrder: number): AcpAgentInfo {
   return {
@@ -45,7 +49,6 @@ function makeAgent(agentType: AgentType, sortOrder: number): AcpAgentInfo {
     description: "",
     available: true,
     distribution_type: "npm",
-    is_acp_adapter: false,
     custom_source: null,
     enabled: true,
     sort_order: sortOrder,
@@ -60,11 +63,9 @@ function makeAgent(agentType: AgentType, sortOrder: number): AcpAgentInfo {
     codex_sandbox_settings: null,
     grok_config_toml: null,
     grok_settings: null,
-    cline_secrets_json: null,
     hermes_config_yaml: null,
     cursor_cli_config_json: null,
     cursor_settings: null,
-    model_provider_id: null,
     icon_url: null,
   }
 }
@@ -254,5 +255,23 @@ describe("useAcpAgents — shared subscription", () => {
     second.unmount()
     // Resolve the deferred first subscribe so its (eventDisposed) disposer runs.
     mockResolveSubscribe?.(mockSubscribeDispose)
+  })
+})
+
+describe("updateAcpAgent", () => {
+  it("tells every reader without reading the agents again", async () => {
+    mockAcpListAgents.mockResolvedValue([
+      makeAgent("gemini", 0),
+      makeAgent("codex", 1),
+    ])
+    const { result } = renderHook(() => useAcpAgents())
+    await waitFor(() => expect(result.current.fresh).toBe(true))
+
+    act(() => updateAcpAgent("gemini", { installed_version: "2.0.0" }))
+    expect(result.current.agents.map((x) => x.installed_version)).toEqual([
+      "2.0.0",
+      null,
+    ])
+    expect(mockAcpListAgents).toHaveBeenCalledTimes(1)
   })
 })

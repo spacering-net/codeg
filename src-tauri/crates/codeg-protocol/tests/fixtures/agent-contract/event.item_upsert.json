@@ -1,0 +1,13 @@
+{
+  "seq": 1,
+  "connection_id": "conn-1",
+  "type": "item.upsert",
+  "item": {
+    "id": "seg0:msg:1",
+    "turn_id": "turn-1",
+    "status": "in_progress",
+    "at": "2026-12-21T10:00:00Z",
+    "type": "assistant_text",
+    "text": "Looking at the failing test"
+  }
+}

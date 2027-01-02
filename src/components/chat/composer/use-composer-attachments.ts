@@ -18,10 +18,7 @@ import {
   isEmptyAttachmentError,
   readFileBase64,
   uploadAttachment,
-  uploadLocalPathToRemote,
-  UPLOAD_I18N_KEY_NOT_A_FILE,
   UPLOAD_I18N_KEY_QUOTA_EXCEEDED,
-  UPLOAD_I18N_KEY_TOO_LARGE,
   UPLOAD_MAX_BYTES,
 } from "@/lib/api"
 // Local-IPC file read (never proxied to a remote workspace). Used for the
@@ -30,6 +27,7 @@ import {
 // transport and try to read the local path on the wrong machine.
 import { readFileBase64 as readLocalFileBase64 } from "@/lib/tauri"
 import { extractAppCommandError } from "@/lib/app-error"
+import { uploadLocalPathsToRemote } from "@/lib/remote-path-upload"
 import { readPageHandoffBlock } from "@/lib/browser/page-handoff-block"
 import { usePageHandoffName } from "@/lib/browser/use-page-handoff-name"
 import {
@@ -70,6 +68,7 @@ import {
   blobToBase64,
   DRAG_DROP_IMAGE_MAX_BYTES,
   editorHasFileReference,
+  fileFromBase64,
   fileNameFromPath,
   getFilePath,
   hasDragFiles,
@@ -207,6 +206,10 @@ export interface ComposerAttachments {
   /** The image blocks for a send, in the encoding the agent accepts. Inline
    *  badge payloads are folded in by the caller's document walk. */
   imagePromptBlocks: () => PromptInputBlock[]
+  /** For a send: images put in for another agent, where this one takes none,
+   *  become files, as they would attached now. `true` when there were any: the
+   *  user is to see that before the message goes out. */
+  imagesToFiles: () => boolean
   /** Attach a text snapshot under `name` at the caret (an extension's
    *  attachment source, plan §8.5): an inline badge whose embedded `resource`
    *  block is sent with the prompt, or — for an agent that takes no embedded
@@ -447,11 +450,11 @@ export function useComposerAttachments({
   // path of `appendFilesAsResources` for remote-desktop. Splits oversize
   // from acceptable, runs uploads with bounded concurrency, surfaces
   // failures via toast, and finally appends the successful paths as
-  // ResourceLinks. Returns nothing — all state changes happen via the
-  // existing setters / toast.
+  // ResourceLinks. Resolves to the files that didn't go through, each of them
+  // toasted already.
   const uploadAndAppendFiles = useCallback(
-    async (files: File[]) => {
-      if (files.length === 0) return
+    async (files: File[]): Promise<File[]> => {
+      if (files.length === 0) return []
       const oversized = files.filter((f) => f.size > UPLOAD_MAX_BYTES)
       const accepted = files.filter((f) => f.size <= UPLOAD_MAX_BYTES)
       const limitMb = Math.round(UPLOAD_MAX_BYTES / (1024 * 1024))
@@ -463,12 +466,13 @@ export function useComposerAttachments({
           })
         )
       }
-      if (accepted.length === 0) return
+      if (accepted.length === 0) return oversized
 
       // Concurrent uploads — one failure doesn't block the rest. Cap at 3:
       // small enough to keep server load predictable, large enough to feel
       // responsive for a handful of files.
       const uploaded: string[] = []
+      const refused = [...oversized]
       const failed: Array<{ name: string; reason: unknown }> = []
       const quotaRejected: string[] = []
       const CONCURRENCY = 3
@@ -491,6 +495,7 @@ export function useComposerAttachments({
                 )
                 continue
               }
+              refused.push(file)
               const appError = extractAppCommandError(error)
               if (appError?.i18n_key === UPLOAD_I18N_KEY_QUOTA_EXCEEDED) {
                 quotaRejected.push(file.name)
@@ -526,6 +531,7 @@ export function useComposerAttachments({
       if (uploaded.length > 0) {
         appendResourceAttachments(uploaded)
       }
+      return refused
     },
     [appendResourceAttachments, attachmentTabId, logLabel, tAttach]
   )
@@ -786,120 +792,38 @@ export function useComposerAttachments({
       )
       if (normalized.length === 0) return
 
-      const limitMb = Math.round(UPLOAD_MAX_BYTES / (1024 * 1024))
       const succeeded: string[] = []
-      const failed: Array<{ name: string; reason: unknown }> = []
-      const oversize: string[] = []
-      const directories: string[] = []
-      const quotaRejected: string[] = []
       const imageAttachmentsToAdd: ImageInputAttachment[] = []
-
-      const CONCURRENCY = 3
-      let cursor = 0
-      const workers = Array.from(
-        { length: Math.min(CONCURRENCY, normalized.length) },
-        async () => {
-          while (cursor < normalized.length) {
-            const idx = cursor++
-            const path = normalized[idx]
-            const name = path.split(/[/\\]/).pop() || path
-            try {
-              const r = await uploadLocalPathToRemote(
-                path,
-                attachmentTabId ?? null
-              )
-              // A dropped image keeps its image-ness: attach it as a
-              // thumbnail whose uri is the uploaded server-side file, so the
-              // agent receives a real image block (hydrated server-side)
-              // instead of a ResourceLink it may never open. The local path
-              // is only readable on THIS desktop — the thumbnail preview
-              // reads it via local IPC; the remote agent reads the upload.
-              const mimeType = r.mimeType ?? mimeTypeFromPath(name) ?? ""
-              if (canAttachImages && mimeType.startsWith("image/")) {
-                const previewData = await readLocalFileBase64(
-                  path,
-                  UPLOAD_MAX_BYTES
-                )
-                imageAttachmentsToAdd.push({
-                  id: `image:${Date.now()}:${idx}:${randomUUID()}`,
-                  type: "image",
-                  data: previewData,
-                  uri: buildFileUri(r.path),
-                  name,
-                  mimeType,
-                })
-                continue
-              }
-              succeeded.push(r.path)
-            } catch (error) {
-              if (isEmptyAttachmentError(error)) {
-                console.warn(
-                  `[${logLabel}] skipping empty remote-drop attachment: ${name}`
-                )
-                continue
-              }
-              // The Rust side tags structured upload errors with an
-              // `i18n_key` (see `app_error::UPLOAD_I18N_KEY_*`); branch
-              // on the key so each user-visible category lands in its own
-              // toast instead of the generic "upload failed" bucket.
-              // Falling back to the bare message would couple us to the
-              // exact English phrasing in `remote_proxy.rs`.
-              const appError = extractAppCommandError(error)
-              const i18nKey = appError?.i18n_key ?? null
-              if (i18nKey === UPLOAD_I18N_KEY_TOO_LARGE) {
-                oversize.push(name)
-              } else if (i18nKey === UPLOAD_I18N_KEY_NOT_A_FILE) {
-                // Dragging a directory or a special file (FIFO, device
-                // node) lands here. The Rust guard short-circuits before
-                // we even read bytes; surface a dedicated toast so the
-                // user understands why nothing was attached.
-                directories.push(name)
-              } else if (i18nKey === UPLOAD_I18N_KEY_QUOTA_EXCEEDED) {
-                quotaRejected.push(name)
-              } else {
-                failed.push({ name, reason: error })
-              }
-            }
+      await uploadLocalPathsToRemote(normalized, {
+        sessionId: attachmentTabId ?? null,
+        logLabel,
+        t: tAttach,
+        onUploaded: async ({ index, localPath, name, result }) => {
+          // A dropped image keeps its image-ness: attach it as a
+          // thumbnail whose uri is the uploaded server-side file, so the
+          // agent receives a real image block (hydrated server-side)
+          // instead of a ResourceLink it may never open. The local path
+          // is only readable on THIS desktop — the thumbnail preview
+          // reads it via local IPC; the remote agent reads the upload.
+          const mimeType = result.mimeType ?? mimeTypeFromPath(name) ?? ""
+          if (canAttachImages && mimeType.startsWith("image/")) {
+            const previewData = await readLocalFileBase64(
+              localPath,
+              UPLOAD_MAX_BYTES
+            )
+            imageAttachmentsToAdd.push({
+              id: `image:${Date.now()}:${index}:${randomUUID()}`,
+              type: "image",
+              data: previewData,
+              uri: buildFileUri(result.path),
+              name,
+              mimeType,
+            })
+            return
           }
-        }
-      )
-      await Promise.all(workers)
-
-      if (oversize.length > 0) {
-        toast.error(
-          tAttach("attachUploadTooLarge", {
-            limit: limitMb,
-            names: oversize.join(", "),
-          })
-        )
-      }
-      if (directories.length > 0) {
-        toast.error(
-          tAttach("attachUploadNotAFile", {
-            names: directories.join(", "),
-          })
-        )
-      }
-      if (quotaRejected.length > 0) {
-        toast.error(
-          tAttach("attachUploadQuotaExceeded", {
-            names: quotaRejected.join(", "),
-          })
-        )
-      }
-      if (failed.length > 0) {
-        for (const f of failed) {
-          console.error(
-            `[${logLabel}] remote path upload failed (${f.name}):`,
-            f.reason
-          )
-        }
-        toast.error(
-          tAttach("attachUploadFailed", {
-            names: failed.map((f) => f.name).join(", "),
-          })
-        )
-      }
+          succeeded.push(result.path)
+        },
+      })
       if (imageAttachmentsToAdd.length > 0) {
         setAttachments((prev) => [...prev, ...imageAttachmentsToAdd])
       }
@@ -1451,6 +1375,43 @@ export function useComposerAttachments({
     [imageAttachments, promptCapabilities]
   )
 
+  const imagesToFiles = useCallback((): boolean => {
+    if (canAttachImages || imageAttachments.length === 0) return false
+    const links: Array<{ name: string; uri: string }> = []
+    const uploads = new Map<File, string>()
+    for (const { id, name, uri, data, mimeType } of imageAttachments) {
+      if (uri?.startsWith("file://")) links.push({ name, uri })
+      else uploads.set(fileFromBase64(data, name, mimeType), id)
+    }
+    insertFileReferences(links)
+    // Those without a file behind them stay until they have one, and for the
+    // next try if that fails.
+    const waiting = new Set(uploads.values())
+    setAttachments((prev) =>
+      prev
+        .filter((a) => a.type !== "image" || waiting.has(a.id))
+        .map((a) => (waiting.has(a.id) ? { ...a, uploading: true } : a))
+    )
+    const settle = beginIntake()
+    void uploadAndAppendFiles([...uploads.keys()])
+      .then((refused) => {
+        const kept = new Set(refused.map((file) => uploads.get(file)))
+        setAttachments((prev) =>
+          prev
+            .filter((a) => !waiting.has(a.id) || kept.has(a.id))
+            .map((a) => (kept.has(a.id) ? { ...a, uploading: false } : a))
+        )
+      })
+      .finally(settle)
+    return true
+  }, [
+    beginIntake,
+    canAttachImages,
+    imageAttachments,
+    insertFileReferences,
+    uploadAndAppendFiles,
+  ])
+
   // An extension's attachment source hands over a text snapshot, not a file:
   // it rides the path a path-less pasted file takes (an inline badge, its
   // `resource` block held in `embeddedPayloadsRef` until send). The block's
@@ -1530,6 +1491,7 @@ export function useComposerAttachments({
     removeAttachment,
     clearAttachments,
     imagePromptBlocks,
+    imagesToFiles,
     appendTextSnapshotAttachment,
   }
 }

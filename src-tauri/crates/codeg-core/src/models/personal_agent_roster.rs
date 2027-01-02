@@ -143,7 +143,7 @@ pub struct StepLine {
     pub n: u32,
     /// `think` | `reply` | `plan` | `compact` | `question` | `read` | `edit`
     /// | `search` | `fetch` | `execute` | `test` | `commit` | `dispatch` |
-    /// `followup` | `message` | `other`.
+    /// `followup` | `message` | `background` | `other`.
     pub kind: String,
     /// The file's name, the query, the command, the executor config or
     /// assistant, the commit message.

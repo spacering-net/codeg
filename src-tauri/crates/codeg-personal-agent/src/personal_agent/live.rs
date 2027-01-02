@@ -41,7 +41,7 @@ use chrono::{DateTime, Utc};
 use super::activity::{line_of, line_of_call, Names};
 use super::host::EngineHost;
 use super::PersonalAgentEngine;
-use crate::acp::session_state::LiveContentBlock;
+use crate::acp::session_state::{LiveContentBlock, SessionState};
 use crate::acp::types::ConnectionStatus;
 use crate::db::entities::personal_agent::{self as agent_entity, BotKind};
 use crate::db::entities::personal_agent_dispatch::{DispatchMode, DispatchState};
@@ -69,6 +69,8 @@ const RESEND_SAME: Duration = Duration::from_secs(5);
 const BUSY_TTL_SECS: i64 = 30;
 /// A turn or a piece of work just done shows on the face this long.
 const FLASH_SECS: i64 = 8;
+/// A reply that has not grown for this long is not being written.
+const QUIET_AFTER: chrono::Duration = chrono::Duration::seconds(3);
 /// Longest last line kept.
 const LAST_LINE_CHARS: usize = 140;
 /// First-seen times kept for the calls of handed-out sessions.
@@ -777,6 +779,15 @@ pub(super) async fn names(db: &AppDatabase) -> Names {
     Names { bots }
 }
 
+/// Whether turn `token` has said its say and stays open only for work it left
+/// running: Antigravity answers the prompt once that is done.
+pub(super) fn waits_for_background(s: &SessionState, token: &str, now: DateTime<Utc>) -> bool {
+    s.reply_turns
+        .text_quiet_since(token)
+        .is_some_and(|at| now - at >= QUIET_AFTER)
+        && !s.background_work().is_empty()
+}
+
 /// The step a session is on: its last block of the main thread.
 async fn session_step(
     engine: &PersonalAgentEngine,
@@ -883,12 +894,17 @@ impl PersonalAgentEngine {
             )),
             Some(t) => {
                 let step = match (t.token.as_deref(), self.manager.get_state(&t.conn_id).await) {
-                    (Some(token), Some(state)) => state
-                        .read()
-                        .await
-                        .reply_turns
-                        .current_step(token)
-                        .map(|raw| line_of(&raw, names)),
+                    (Some(token), Some(state)) => {
+                        let s = state.read().await;
+                        let waits = waits_for_background(&s, token, Utc::now());
+                        s.reply_turns.current_step(token).map(|raw| {
+                            let mut line = line_of(&raw, names);
+                            if waits {
+                                line.kind = "background".into();
+                            }
+                            line
+                        })
+                    }
                     _ => None,
                 };
                 let step = match step {

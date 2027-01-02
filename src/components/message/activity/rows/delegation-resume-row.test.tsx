@@ -3,38 +3,14 @@ import { NextIntlClientProvider } from "next-intl"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import enMessages from "@/i18n/messages/en.json"
-import type { DelegationBinding } from "@/contexts/delegation-context"
 import type { AdaptedContentPart } from "@/lib/adapters/ai-elements-adapter"
 import { resetAssistantsStore } from "@/stores/assistants-store"
 
 /**
  * The resume row: a `resume_delegation` call drawn as the delegation row of
  * the sub-agent that came back, through the reply renderer the way the thread
- * draws it. Binding resolution lives in `useDelegatedSubSession`; this row's
- * angle on it is that it asks by TASK ID (its own tool_call_id is never a
- * binding key), so the hook is stubbed and its `fallbackTaskId` asserted.
+ * draws it.
  */
-
-vi.mock("@/hooks/use-delegated-sub-session", () => ({
-  useDelegatedSubSession: vi.fn(),
-}))
-
-vi.mock("@/contexts/acp-connections-context", async () => {
-  const actual = await vi.importActual<
-    typeof import("@/contexts/acp-connections-context")
-  >("@/contexts/acp-connections-context")
-  return {
-    ...actual,
-    useConnectionStore: () => ({
-      subscribeKey: () => () => {},
-      getConnection: () => undefined,
-      getConnectPending: () => undefined,
-      getConnectError: () => undefined,
-      getActiveKey: () => null,
-      subscribeActiveKey: () => () => {},
-    }),
-  }
-})
 
 vi.mock("@/components/message/sub-agent-session-dialog", () => ({
   SubAgentSessionDialog: ({
@@ -52,9 +28,6 @@ vi.mock("@/components/message/sub-agent-session-dialog", () => ({
     ) : null,
 }))
 
-const { useDelegatedSubSession } =
-  await import("@/hooks/use-delegated-sub-session")
-const mockedHook = vi.mocked(useDelegatedSubSession)
 const { ContentPartsRenderer } = await import("../../content-parts-renderer")
 
 const TASK_ID = "b0858712-9257-45a1-850e-c80e75291939"
@@ -73,33 +46,6 @@ const PERSISTED_ACK = JSON.stringify({
   status: "running",
   task_id: TASK_ID,
 })
-
-function bindingOf(overrides: Partial<DelegationBinding>): DelegationBinding {
-  return {
-    parentConnectionId: "p1",
-    // The ORIGINAL delegate call's id — deliberately not the resume's.
-    parentToolUseId: "tu-original-delegate",
-    childConnectionId: "c1",
-    childConversationId: 9,
-    agentType: "codex",
-    status: "running",
-    task: null,
-    taskId: TASK_ID,
-    assistantId: null,
-    assistantName: null,
-    botUid: null,
-    ...overrides,
-  }
-}
-
-function bind(binding: DelegationBinding | undefined) {
-  mockedHook.mockReturnValue({
-    binding,
-    detail: null,
-    loading: false,
-    error: null,
-  })
-}
 
 function resume(
   props: {
@@ -143,13 +89,12 @@ const isResumeRow = () =>
 
 beforeEach(() => {
   resetAssistantsStore()
-  bind(undefined)
 })
 
 describe("delegation resume row", () => {
   // Reopening from history: nothing in the reloaded turn but the resume's own
   // persisted report names the sub-agent, and that alone draws the row.
-  it("draws the sub-agent from the persisted report, with no live binding", () => {
+  it("draws the sub-agent from the persisted report", () => {
     renderRow(resume())
     expect(isResumeRow()).toBe(true)
     expect(within(row()).getAllByText("Codex").length).toBeGreaterThan(0)
@@ -164,20 +109,6 @@ describe("delegation resume row", () => {
       screen.getByRole("img", { name: "Delegated task, Resumed, running" })
     ).toBeInTheDocument()
     expect(screen.queryByText("Resumed")).not.toBeInTheDocument()
-  })
-
-  it("prefers the live binding, looked up by the task id in its arguments", () => {
-    bind(bindingOf({ status: "ok", task: "Build the /test4 sandbox page" }))
-    renderRow(resume())
-    expect(mockedHook).toHaveBeenCalledWith(
-      "tu-resume",
-      expect.objectContaining({ fallbackTaskId: TASK_ID })
-    )
-    // The child finished; the row tracks it past the `running` the ack froze.
-    expect(within(row()).getByText("done")).toBeInTheDocument()
-    expect(
-      screen.getByText("Build the /test4 sandbox page")
-    ).toBeInTheDocument()
   })
 
   it("reads the child's task and status from injected historical meta", () => {
@@ -285,61 +216,20 @@ describe("delegation resume row", () => {
   })
 
   describe("on a host that kept only the message text", () => {
-    const ACK_TEXT = `Delegation resumed. task_id=${TASK_ID} (unchanged). Call get_delegation_status with this id.`
-
     it("states a refusal that arrived as text", () => {
       renderRow(resume({ output: "Not resumed: the task already completed." }))
       expect(isResumeRow()).toBe(false)
     })
 
-    it("still adopts the live binding when the ack affirms the resume", () => {
-      bind(bindingOf({ task: "Build the /test4 sandbox page" }))
-      renderRow(resume({ output: ACK_TEXT }))
-      expect(isResumeRow()).toBe(true)
-      expect(
-        screen.getByText("Build the /test4 sandbox page")
-      ).toBeInTheDocument()
-    })
-
-    it("refuses the binding when the result reports an unknown task", () => {
-      bind(
-        bindingOf({
-          parentConnectionId: "other-conversation",
-          parentToolUseId: "tu-some-other-delegate",
-          childConversationId: 77,
-          agentType: "claude_code",
-          status: "ok",
-          task: "Somebody else's task",
-        })
-      )
+    it("draws no sub-agent for a task nobody knows", () => {
       renderRow(
         resume({
           output:
             "Unknown task id — it never existed, isn't owned by this session.",
         })
       )
-      expect(screen.queryByText("Somebody else's task")).not.toBeInTheDocument()
       expect(isResumeRow()).toBe(false)
     })
-  })
-
-  // A task id is an argument the model wrote, and the lookup scans every
-  // binding in the workspace.
-  it("ignores a task-id binding the call's own result does not corroborate", () => {
-    bind(
-      bindingOf({
-        parentConnectionId: "other-conversation",
-        parentToolUseId: "tu-some-other-delegate",
-        childConversationId: 77,
-        agentType: "claude_code",
-        status: "ok",
-        task: "Somebody else's task",
-      })
-    )
-    renderRow(resume())
-    expect(screen.queryByText("Somebody else's task")).not.toBeInTheDocument()
-    expect(screen.queryByText("Claude Code")).not.toBeInTheDocument()
-    expect(within(row()).getAllByText("Codex").length).toBeGreaterThan(0)
   })
 
   // A refused resume started no run, so the checks after it are still about

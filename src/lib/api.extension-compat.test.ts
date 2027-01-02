@@ -26,6 +26,7 @@ import { ConversationMovedError } from "@/lib/conversation-moved"
 import {
   PermissionAnswerRefusedError,
   PromptDeniedError,
+  promptSendArgs,
 } from "@/lib/extensions/acp-compat"
 import {
   createMockTransport,
@@ -125,6 +126,21 @@ describe("acpPrompt", () => {
     ).resolves.toEqual({ kind: "rerouted", handle: "ph-1", display })
     expect(backend.lastCall("acp_prompt")?.args).toMatchObject({
       promptHandle: "ph-0",
+    })
+  })
+
+  it("asks to continue a cut-off turn, and hears that somebody else did", async () => {
+    backend.answer("acp_prompt", { kind: "alreadyContinued" })
+    const send = promptSendArgs([{ type: "text", text: "go on" }], {
+      conversationId: 12,
+      continuesCutOff: true,
+    })
+    await expect(
+      acpPromptOutcome("c-1", send.blocks, send.options)
+    ).resolves.toEqual({ kind: "alreadyContinued" })
+    expect(backend.lastCall("acp_prompt")?.args).toMatchObject({
+      conversationId: 12,
+      continuesCutOff: true,
     })
   })
 })

@@ -26,6 +26,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use codeg_protocol::agent::AgentInstanceId;
 use crate::models::AgentType;
 
 /// Default maximum number of standby connections kept across all agents/folders.
@@ -74,11 +75,18 @@ impl StandbyPoolConfig {
     }
 }
 
-/// Lookup key for a standby connection: same agent in the same working folder.
+/// Lookup key for a standby connection: same agent instance (kind + account)
+/// in the same working folder.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct StandbyKey {
-    pub agent_type: AgentType,
+    pub instance: AgentInstanceId,
     pub working_dir: Option<PathBuf>,
+}
+
+impl StandbyKey {
+    pub fn agent_type(&self) -> AgentType {
+        self.instance.kind()
+    }
 }
 
 /// Metadata for a single parked standby connection.
@@ -249,15 +257,15 @@ impl StandbyPool {
         Some(self.entries.remove(pos))
     }
 
-    /// Remove and return all parked entries for `agent_type` (e.g. sign-out or
-    /// settings invalidation). Also bumps the pool invalidation generation so
+    /// Remove and return all parked entries for `source` (e.g. sign-out or
+    /// account disconnection). Also bumps the pool invalidation generation so
     /// any in-flight prewarm discards its result on completion.
-    pub fn take_by_agent(&mut self, agent_type: AgentType) -> Vec<StandbyEntry> {
+    pub fn take_by_source(&mut self, source: &AgentInstanceId) -> Vec<StandbyEntry> {
         self.generation = self.generation.wrapping_add(1);
         let mut removed = Vec::new();
         let mut i = 0;
         while i < self.entries.len() {
-            if self.entries[i].key.agent_type == agent_type {
+            if self.entries[i].key.instance == *source {
                 removed.push(self.entries.remove(i));
             } else {
                 i += 1;
@@ -266,9 +274,10 @@ impl StandbyPool {
         removed
     }
 
-    /// Remove and return all parked entries whose `config_fingerprint` no
-    /// longer matches `fresh`. Bumps generation so racing in-flight prewarms
-    /// for drifted configs do not park stale connections.
+    /// Remove and return all parked default-instance entries whose
+    /// `config_fingerprint` no longer matches `fresh`. Bumps generation so
+    /// racing in-flight prewarms for drifted configs do not park stale
+    /// connections.
     pub fn take_stale_fingerprints(
         &mut self,
         fresh: &std::collections::HashMap<AgentType, String>,
@@ -279,9 +288,10 @@ impl StandbyPool {
         let mut removed = Vec::new();
         let mut i = 0;
         while i < self.entries.len() {
-            let drifted = fresh
-                .get(&self.entries[i].key.agent_type)
-                .is_some_and(|current| *current != self.entries[i].config_fingerprint);
+            let drifted = self.entries[i].key.instance.is_default()
+                && fresh
+                    .get(&self.entries[i].key.agent_type())
+                    .is_some_and(|current| *current != self.entries[i].config_fingerprint);
             if drifted {
                 removed.push(self.entries.remove(i));
             } else {
@@ -482,7 +492,7 @@ mod tests {
         StandbyEntry {
             connection_id: id.to_string(),
             key: StandbyKey {
-                agent_type: agent,
+                instance: AgentInstanceId::default_for(agent),
                 working_dir: dir.map(PathBuf::from),
             },
             config_fingerprint: fp.to_string(),
@@ -535,7 +545,7 @@ mod tests {
             ttl,
         });
         let key = StandbyKey {
-            agent_type: AgentType::Antigravity,
+            instance: AgentInstanceId::default_for(AgentType::Antigravity),
             working_dir: Some(PathBuf::from("/proj")),
         };
 
@@ -608,7 +618,7 @@ mod tests {
         ));
 
         let key_a = StandbyKey {
-            agent_type: AgentType::Antigravity,
+            instance: AgentInstanceId::default_for(AgentType::Antigravity),
             working_dir: Some(PathBuf::from("/a")),
         };
         let later = now + Duration::from_secs(50);
@@ -630,7 +640,7 @@ mod tests {
             ttl,
         });
         let key = StandbyKey {
-            agent_type: AgentType::Antigravity,
+            instance: AgentInstanceId::default_for(AgentType::Antigravity),
             working_dir: Some(PathBuf::from("/a")),
         };
 
@@ -662,7 +672,7 @@ mod tests {
         });
         assert!(!pool.is_enabled());
         let key = StandbyKey {
-            agent_type: AgentType::Antigravity,
+            instance: AgentInstanceId::default_for(AgentType::Antigravity),
             working_dir: None,
         };
         assert!(!pool.begin_prewarm(key, now));

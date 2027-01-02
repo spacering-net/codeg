@@ -85,6 +85,7 @@ import { FolderAliasLabel } from "@/components/conversations/folder-alias-label"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useTabActions } from "@/contexts/tab-context"
 import { useAcpAgents } from "@/hooks/use-acp-agents"
+import { useKeptWorktreesNotice } from "@/hooks/use-kept-worktrees-notice"
 import {
   deleteConversation,
   listAllConversations,
@@ -104,6 +105,10 @@ import {
   formatFolderLabelWithAlias,
 } from "@/lib/folder-display"
 import { cn } from "@/lib/utils"
+import {
+  conversationOutcome,
+  conversationStatusLabel,
+} from "@/lib/conversation-outcome"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import { toErrorMessage } from "@/lib/app-error"
 import { ConversationStatusDot } from "@/components/conversations/conversation-status-dot"
@@ -780,29 +785,44 @@ export function ConversationManageDialog({
   )
   const selectedCount = selected.size
 
+  const tellKeptWorktrees = useKeptWorktreesNotice()
   const handleBulkDelete = useCallback(async () => {
     if (selectedConversations.length === 0) return
     setPending(true)
-    try {
-      await Promise.all(
-        selectedConversations.map((conv) => deleteConversation(conv.id))
-      )
-      for (const conv of selectedConversations) {
-        closeConversationTab(conv.folder_id, conv.id, conv.agent_type)
+    const deleted = await Promise.allSettled(
+      selectedConversations.map((conv) => deleteConversation(conv.id))
+    )
+    const failed = new Map<number, DbConversationSummary>()
+    const kept: (string | null)[] = []
+    let error: unknown
+    deleted.forEach((one, index) => {
+      const conv = selectedConversations[index]
+      if (one.status === "rejected") {
+        if (failed.size === 0) error = one.reason
+        failed.set(conv.id, conv)
+        return
       }
-      toast.success(t("toastDeleted", { count: selectedConversations.length }))
-      afterBulkOp()
-    } catch (e) {
-      toast.error(
-        t("toastOpFailed", {
-          message: toErrorMessage(e),
-        })
-      )
-    } finally {
-      setPending(false)
-      setConfirmDelete(false)
+      kept.push(one.value)
+      closeConversationTab(conv.id)
+    })
+    tellKeptWorktrees(kept)
+    if (failed.size < selectedConversations.length) afterBulkOp()
+    // Those still there stay selected, for another go.
+    setSelected(failed)
+    if (failed.size > 0) {
+      toast.error(t("toastOpFailed", { message: toErrorMessage(error) }))
+    } else {
+      toast.success(t("toastDeleted", { count: deleted.length }))
     }
-  }, [selectedConversations, closeConversationTab, t, afterBulkOp])
+    setPending(false)
+    setConfirmDelete(false)
+  }, [
+    selectedConversations,
+    closeConversationTab,
+    t,
+    afterBulkOp,
+    tellKeptWorktrees,
+  ])
 
   const handleBulkStatus = useCallback(
     async (status: ConversationStatus) => {
@@ -1092,13 +1112,8 @@ export function ConversationManageDialog({
                             </span>
                             <ConversationStatusDot
                               status={conv.status as ConversationStatus}
-                              title={
-                                STATUS_ORDER.includes(
-                                  conv.status as ConversationStatus
-                                )
-                                  ? tStatus(conv.status as ConversationStatus)
-                                  : conv.status
-                              }
+                              stopped={conversationOutcome(conv) === "stopped"}
+                              title={conversationStatusLabel(conv, tStatus)}
                             />
                           </div>
                         </div>

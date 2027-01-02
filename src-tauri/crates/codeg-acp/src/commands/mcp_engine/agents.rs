@@ -189,6 +189,8 @@ pub fn spec(app: McpAppType) -> AgentSpec {
             DisableFlag::disabled_true(),
             false,
         ),
+        // `copilot mcp disable` writes the CLI's settings, not the entry.
+        McpAppType::Copilot => (ALL_TRANSPORTS, AgentFile, DisableFlag::NONE, false),
     };
     AgentSpec {
         app,
@@ -221,6 +223,7 @@ pub fn agent_type_of(app: McpAppType) -> AgentType {
         McpAppType::Trae => AgentType::Trae,
         McpAppType::CommandCode => AgentType::CommandCode,
         McpAppType::MiniMaxCode => AgentType::MiniMaxCode,
+        McpAppType::Copilot => AgentType::Copilot,
     }
 }
 
@@ -396,6 +399,9 @@ pub fn resolve_paths(app: McpAppType, env: &AgentEnv) -> AgentPaths {
         }
         McpAppType::CommandCode => crate::acp::command_code::command_code_mcp_json_path(),
         McpAppType::MiniMaxCode => crate::acp::minimax_code::mcp_json_path(),
+        McpAppType::Copilot => {
+            crate::parsers::copilot::resolve_copilot_home_dir_for_env(env).join("mcp-config.json")
+        }
     };
     AgentPaths {
         servers,
@@ -525,6 +531,12 @@ mod tests {
                 "KIRO_HOME",
                 "/srv/kiro",
                 "/srv/kiro/settings/mcp.json",
+            ),
+            (
+                McpAppType::Copilot,
+                "COPILOT_HOME",
+                "/srv/copilot",
+                "/srv/copilot/mcp-config.json",
             ),
             (
                 McpAppType::Trae,

@@ -226,6 +226,25 @@ describe("useSessionFeedback", () => {
     expect(result.current.dialogOpen).toBe(true)
   })
 
+  it("sends on what the backend holds once the turn is over", async () => {
+    const held: PromptReroute = {
+      handle: "ph-1",
+      display: textDisplay("use pnpm (and run the PROJ-142 checks)"),
+    }
+    backend.answer("submit_session_feedback", { kind: "rerouted", ...held })
+    const { result, onResendAsPrompt } = await mountWith([])
+    await waitFor(() => expect(result.current.canSubmit).toBe(true))
+
+    act(() => result.current.openDialog())
+    await act(async () => {
+      await result.current.submit("use pnpm")
+    })
+
+    expect(onResendAsPrompt).toHaveBeenCalledExactlyOnceWith(held)
+    expect(toast.info).toHaveBeenCalledExactlyOnceWith("turnEndedResent")
+    expect(result.current.dialogOpen).toBe(false)
+  })
+
   it("keeps every queued resend after the first is sent", async () => {
     backend.answerOnce("exchange_session_feedback_handle", {
       handle: "ph-1",

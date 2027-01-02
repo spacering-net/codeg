@@ -63,28 +63,12 @@ describe("DelegationStatusWord", () => {
     renderWord({ status: "err", errorCode: "timeout" })
     expect(screen.getByText("timeout")).toHaveClass("text-tone-danger")
   })
-
-  it("says one waiting on the user in amber", () => {
-    renderWord({ status: "waiting" })
-    expect(screen.getByText("awaiting approval")).toHaveClass(
-      "text-tone-warning"
-    )
-  })
-
-  it("follows a running one with its clock, or with nothing", () => {
-    const { unmount } = renderWord({ status: "running", clock: "1:05" })
-    expect(screen.getByTestId("word")).toHaveTextContent("running 1:05")
-    unmount()
-    renderWord({ status: "running" })
-    expect(screen.getByTestId("word")).toHaveTextContent(/^running$/)
-  })
 })
 
 describe("delegationStepStatus", () => {
   it("reads a delegation's status as its ring shows a step's", () => {
     expect(delegationStepStatus("starting")).toBe("running")
     expect(delegationStepStatus("running")).toBe("running")
-    expect(delegationStepStatus("waiting")).toBe("awaiting")
     expect(delegationStepStatus("ok")).toBe("succeeded")
     expect(delegationStepStatus("err")).toBe("failed")
   })

@@ -22,13 +22,16 @@
 //!    - frame → host requests answered by the Codeg window itself, never by
 //!      the gateway ([`WINDOW_METHODS`]: `ui/openUrl`, `ui/open`,
 //!      `ui/launchPanel`, `ui/setPageAction`): they act on that window only;
-//!    - frame → host notification: `frame/resize` ([`FrameResizeParams`]);
+//!    - frame → host notifications: `frame/resize` ([`FrameResizeParams`])
+//!      and `frame/watchFileDrag` ([`FrameWatchFileDragParams`], API 1.8);
 //!    - host → frame notifications: `frame/context` ([`FrameContext`]) when
 //!      the theme, language, workspace or conversation changes (the iframe is
 //!      never rebuilt for that), `frame/action` ([`FrameActionParams`], API
 //!      1.3) when the user clicks one of the page's header actions that has
-//!      no `command`, and `frame/revoked` ([`FrameRevokedParams`]) right
-//!      before the port is closed.
+//!      no `command`, `frame/fileDrag` ([`FrameFileDragParams`], API 1.8)
+//!      while files are dragged over a frame that asked for it, and
+//!      `frame/revoked` ([`FrameRevokedParams`]) right before the port is
+//!      closed.
 //!
 //! A port is bound to (backend, extension instance, activation, frame
 //! instance); rebuilding the iframe, or updating or disabling the extension,
@@ -65,6 +68,16 @@ pub const FRAME_REVOKED: &str = "frame/revoked";
 /// `frame/action` (host → frame, notification, API 1.3): the user clicked
 /// one of the page's header actions that has no `command`.
 pub const FRAME_ACTION: &str = "frame/action";
+
+/// `frame/fileDrag` (host → frame, notification, API 1.8): files dragged
+/// from the system are over the frame, left it or were dropped on it. Only in
+/// the desktop app, and only to a frame that asked with
+/// [`FRAME_WATCH_FILE_DRAG`].
+pub const FRAME_FILE_DRAG: &str = "frame/fileDrag";
+
+/// `frame/watchFileDrag` (frame → host, notification, API 1.8): whether the
+/// frame wants `frame/fileDrag`.
+pub const FRAME_WATCH_FILE_DRAG: &str = "frame/watchFileDrag";
 
 /// `frame/request` (frame → host, request): forwarded to the process as
 /// `panel/request`.
@@ -303,6 +316,16 @@ pub struct FrameTheme {
     /// versions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font: Option<FrameFont>,
+    /// The looks the chosen extension theme gives components (its `decor`),
+    /// for the current mode: a style sheet (API 1.7). Put it in a `<style>`
+    /// and set `data-theme-decor` on the document's root, which every rule
+    /// is under (the SDK's `applyTheme` does both). Its selectors find the
+    /// components of the SDK's UI kit, and what the panel itself marks with
+    /// `data-decor-part`: `button`, `field`, `menu`, `menuItem`, `card` or
+    /// `notice`. Images in it are `data:` URLs. Absent when the theme has
+    /// none, and from older Codeg versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decor: Option<String>,
 }
 
 /// One of Codeg's built-in interface fonts, for the panel to register.
@@ -390,6 +413,57 @@ pub struct FrameRevokedParams {
 pub struct FrameActionParams {
     /// The action's `id` in the manifest.
     pub id: String,
+}
+
+/// Params of `frame/watchFileDrag` (API 1.8): whether the frame wants
+/// `frame/fileDrag`. A frame gets none until it asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FrameWatchFileDragParams {
+    /// Whether to send them from now on.
+    pub watch: bool,
+}
+
+/// Params of `frame/fileDrag` (API 1.8): files dragged from the system over
+/// this frame, in the desktop app (in a browser the page gets the DOM's own
+/// drag events instead). `x` and `y` are in the iframe's CSS pixels, from its
+/// top left corner, as `clientX` and `clientY` are.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum FrameFileDragParams {
+    /// The files came over the frame.
+    Enter {
+        /// From the left edge.
+        x: u32,
+        /// From the top edge.
+        y: u32,
+    },
+    /// They moved over the frame.
+    Over {
+        /// From the left edge.
+        x: u32,
+        /// From the top edge.
+        y: u32,
+    },
+    /// They left the frame, or the drag was given up.
+    Leave,
+    /// They were dropped on the frame, which ends the drag without a
+    /// `leave`. In a window of a remote workspace the files are uploaded
+    /// first: the frame gets `leave` at once and `drop` when they are there.
+    Drop {
+        /// From the left edge.
+        x: u32,
+        /// From the top edge.
+        y: u32,
+        /// The absolute paths of the files on the machine Codeg's backend
+        /// runs on. A folder may be among them, except in a remote
+        /// workspace, where files that could not be uploaded are left out.
+        paths: Vec<String>,
+    },
 }
 
 /// Why a frame's port was revoked.
@@ -571,6 +645,8 @@ mod tests {
             FRAME_REQUEST,
             FRAME_RESIZE,
             FRAME_ACTION,
+            FRAME_FILE_DRAG,
+            FRAME_WATCH_FILE_DRAG,
         ] {
             assert!(crate::api::Method::from_name(name).is_none(), "{name}");
             assert!(crate::protocol::protocol_method(name).is_none(), "{name}");
@@ -591,6 +667,7 @@ mod tests {
                     family: "Inter Variable".to_owned(),
                     data: "data:font/woff2;base64,d09GMg==".to_owned(),
                 }),
+                decor: Some(":root[data-theme-decor] button{}".to_owned()),
             },
             locale: "en".to_owned(),
             workspace: Some(FrameWorkspace {
@@ -615,7 +692,8 @@ mod tests {
                     "font": {
                         "family": "Inter Variable",
                         "data": "data:font/woff2;base64,d09GMg=="
-                    }
+                    },
+                    "decor": ":root[data-theme-decor] button{}"
                 },
                 "locale": "en",
                 "workspace": { "folderId": "3", "name": "codeg", "path": "/work/codeg" },
@@ -711,6 +789,38 @@ mod tests {
             serde_json::to_value(OpenUrlResult { opened: true }).expect("serialize"),
             json!({ "opened": true })
         );
+    }
+
+    #[test]
+    fn frame_file_drag_wire_form() {
+        for (params, wire) in [
+            (
+                FrameFileDragParams::Enter { x: 4, y: 0 },
+                json!({ "kind": "enter", "x": 4, "y": 0 }),
+            ),
+            (
+                FrameFileDragParams::Over { x: 5, y: 9 },
+                json!({ "kind": "over", "x": 5, "y": 9 }),
+            ),
+            (FrameFileDragParams::Leave, json!({ "kind": "leave" })),
+            (
+                FrameFileDragParams::Drop {
+                    x: 5,
+                    y: 9,
+                    paths: vec!["/tmp/a.txt".to_owned()],
+                },
+                json!({ "kind": "drop", "x": 5, "y": 9, "paths": ["/tmp/a.txt"] }),
+            ),
+        ] {
+            assert_eq!(serde_json::to_value(&params).expect("serialize"), wire);
+            let back: FrameFileDragParams = serde_json::from_value(wire).expect("deserialize");
+            assert_eq!(back, params);
+        }
+        assert!(serde_json::from_value::<FrameFileDragParams>(
+            json!({ "kind": "drop", "x": 1, "y": 1 })
+        )
+        .is_err());
+        assert!(serde_json::from_value::<FrameWatchFileDragParams>(json!({})).is_err());
     }
 
     #[test]

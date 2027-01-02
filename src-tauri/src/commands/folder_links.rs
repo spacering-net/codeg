@@ -1285,6 +1285,7 @@ mod lifecycle_tests {
     ) -> (crate::db::AppDatabase, i32, Vec<FolderLinkDetail>) {
         let db = fresh_in_memory_db().await;
         let folder = crate::commands::folders::open_folder_core(
+            &emitter(),
             &db,
             root.to_string_lossy().into_owned(),
         )

@@ -1,0 +1,12 @@
+id: ff28ab23-1033-4f44-a31d-2f415dc9abce
+cwd: /NDLIVE/ws/background-steer
+git_root: /NDLIVE/ws/background-steer
+branch: master
+client_name: probe
+last_client_name: probe
+name: 'TOOL bash {"command": "sleep 9; echo woke", "description": "wait", "mode": "async"}'
+user_named: false
+summary_count: 0
+fork_count: 0
+created_at: 2026-12-28T05:05:58.268Z
+updated_at: 2026-12-28T05:05:58.296Z

@@ -1,0 +1,413 @@
+{
+ "session_v2": [
+  {
+   "id": "ses_d450e02cdffe324qOeFfgXAtcK",
+   "parent_id": null,
+   "fork_session_id": null,
+   "fork_boundary": null,
+   "directory": "/NDLIVE/ws/question",
+   "title": null,
+   "version": "2.6.7",
+   "agent": null,
+   "model": null,
+   "time_created": 1798432750934,
+   "time_updated": 1798432751737
+  }
+ ],
+ "session_message": [
+  {
+   "id": "msg_2baf1fdd1001gXNQIGJCQF350q",
+   "session_id": "ses_d450e02cdffe324qOeFfgXAtcK",
+   "type": "user",
+   "seq": 4,
+   "time_created": 1798432751547,
+   "time_updated": 1798432751547,
+   "data": {
+    "time": {
+     "created": 1798432751547
+    },
+    "text": "TOOL question {\"questions\": [{\"question\": \"Which one?\", \"header\": \"Pick\", \"options\": [{\"label\": \"A\", \"description\": \"a\"}, {\"label\": \"B\", \"description\": \"b\"}]}, {\"question\": \"Which colours?\", \"header\": \"Colours\", \"multiple\": true, \"options\": [{\"label\": \"red\", \"description\": \"r\"}, {\"label\": \"blue\", \"description\": \"b\"}]}]}"
+   }
+  },
+  {
+   "id": "msg_2baf1ffc5001LBI7c22cWrA201",
+   "session_id": "ses_d450e02cdffe324qOeFfgXAtcK",
+   "type": "assistant",
+   "seq": 6,
+   "time_created": 1798432751560,
+   "time_updated": 1798432751622,
+   "data": {
+    "time": {
+     "created": 1798432751560,
+     "firstToken": 1798432751604,
+     "streamed": 1798432751608,
+     "completed": 1798432751621
+    },
+    "agent": "build",
+    "model": {
+     "id": "fake-1",
+     "providerID": "gw"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "end": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "files": []
+    },
+    "finish": "tool-calls",
+    "native": {
+     "responseId": "resp_2"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_2baf2000b0017VaK40p7a2h3r7",
+   "session_id": "ses_d450e02cdffe324qOeFfgXAtcK",
+   "type": "assistant",
+   "seq": 14,
+   "time_created": 1798432751628,
+   "time_updated": 1798432751652,
+   "data": {
+    "time": {
+     "created": 1798432751628,
+     "firstToken": 1798432751640,
+     "streamed": 1798432751643,
+     "completed": 1798432751652
+    },
+    "agent": "build",
+    "model": {
+     "id": "fake-1",
+     "providerID": "gw"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "end": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "files": []
+    },
+    "finish": "stop",
+    "native": {
+     "responseId": "resp_3"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_2baf20027001knZbUgwH6ZqIJH",
+   "session_id": "ses_d450e02cdffe324qOeFfgXAtcK",
+   "type": "idle",
+   "seq": 20,
+   "time_created": 1798432751655,
+   "time_updated": 1798432751655,
+   "data": {
+    "time": {
+     "created": 1798432751655
+    },
+    "outcome": "succeeded"
+   }
+  },
+  {
+   "id": "msg_2baf2002900180WH4zgPr3yv4a",
+   "session_id": "ses_d450e02cdffe324qOeFfgXAtcK",
+   "type": "user",
+   "seq": 23,
+   "time_created": 1798432751663,
+   "time_updated": 1798432751663,
+   "data": {
+    "time": {
+     "created": 1798432751663
+    },
+    "text": "TOOL question {\"questions\": [{\"question\": \"Which one?\", \"header\": \"Pick\", \"options\": [{\"label\": \"A\", \"description\": \"a\"}, {\"label\": \"B\", \"description\": \"b\"}]}, {\"question\": \"Which colours?\", \"header\": \"Colours\", \"multiple\": true, \"options\": [{\"label\": \"red\", \"description\": \"r\"}, {\"label\": \"blue\", \"description\": \"b\"}]}]}"
+   }
+  },
+  {
+   "id": "msg_2baf20034001CP0IysCEtEXcwM",
+   "session_id": "ses_d450e02cdffe324qOeFfgXAtcK",
+   "type": "assistant",
+   "seq": 25,
+   "time_created": 1798432751669,
+   "time_updated": 1798432751701,
+   "data": {
+    "time": {
+     "created": 1798432751669,
+     "firstToken": 1798432751683,
+     "streamed": 1798432751686,
+     "completed": 1798432751700
+    },
+    "agent": "build",
+    "model": {
+     "id": "fake-1",
+     "providerID": "gw"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "end": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "files": []
+    },
+    "finish": "tool-calls",
+    "native": {
+     "responseId": "resp_5"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_2baf2005a001n1xobMDyePTBAY",
+   "session_id": "ses_d450e02cdffe324qOeFfgXAtcK",
+   "type": "assistant",
+   "seq": 33,
+   "time_created": 1798432751708,
+   "time_updated": 1798432751737,
+   "data": {
+    "time": {
+     "created": 1798432751708,
+     "firstToken": 1798432751724,
+     "streamed": 1798432751727,
+     "completed": 1798432751737
+    },
+    "agent": "build",
+    "model": {
+     "id": "fake-1",
+     "providerID": "gw"
+    },
+    "content": [],
+    "snapshot": {
+     "start": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "end": "4135874dc0d859cafa7475df0d00c2bc7d21c655",
+     "files": []
+    },
+    "finish": "stop",
+    "native": {
+     "responseId": "resp_6"
+    },
+    "cost": 0,
+    "tokens": {
+     "input": 10,
+     "output": 5,
+     "reasoning": 0,
+     "cache": {
+      "read": 0,
+      "write": 0
+     }
+    }
+   }
+  },
+  {
+   "id": "msg_2baf2007b001yIRiSKpSYY0H2X",
+   "session_id": "ses_d450e02cdffe324qOeFfgXAtcK",
+   "type": "idle",
+   "seq": 39,
+   "time_created": 1798432751739,
+   "time_updated": 1798432751739,
+   "data": {
+    "time": {
+     "created": 1798432751739
+    },
+    "outcome": "succeeded"
+   }
+  }
+ ],
+ "session_part": [
+  {
+   "message_id": "msg_2baf1ffc5001LBI7c22cWrA201",
+   "session_id": "ses_d450e02cdffe324qOeFfgXAtcK",
+   "ordinal": 0,
+   "type": "tool",
+   "call_id": "call_2",
+   "time_created": 1798432751605,
+   "time_updated": 1798432751612,
+   "data": {
+    "type": "tool",
+    "id": "call_2",
+    "name": "question",
+    "executed": false,
+    "native": {
+     "itemId": "fc_2"
+    },
+    "state": {
+     "status": "completed",
+     "input": {
+      "questions": [
+       {
+        "question": "Which one?",
+        "header": "Pick",
+        "options": [
+         {
+          "label": "A",
+          "description": "a"
+         },
+         {
+          "label": "B",
+          "description": "b"
+         }
+        ]
+       },
+       {
+        "question": "Which colours?",
+        "header": "Colours",
+        "multiple": true,
+        "options": [
+         {
+          "label": "red",
+          "description": "r"
+         },
+         {
+          "label": "blue",
+          "description": "b"
+         }
+        ]
+       }
+      ]
+     },
+     "content": [
+      {
+       "type": "text",
+       "text": "User has answered your questions: \"Which one?\"=\"B\", \"Which colours?\"=\"red, blue\". You can now continue with the user's answers in mind."
+      }
+     ],
+     "metadata": {
+      "answers": [
+       [
+        "B"
+       ],
+       [
+        "red",
+        "blue"
+       ]
+      ],
+      "truncated": false
+     }
+    },
+    "time": {
+     "created": 1798432751605,
+     "ran": 1798432751606,
+     "completed": 1798432751612
+    }
+   }
+  },
+  {
+   "message_id": "msg_2baf2000b0017VaK40p7a2h3r7",
+   "session_id": "ses_d450e02cdffe324qOeFfgXAtcK",
+   "ordinal": 0,
+   "type": "text",
+   "call_id": null,
+   "time_created": 1798432751641,
+   "time_updated": 1798432751642,
+   "data": {
+    "type": "text",
+    "text": "ran it",
+    "native": {
+     "itemId": "item_3"
+    }
+   }
+  },
+  {
+   "message_id": "msg_2baf20034001CP0IysCEtEXcwM",
+   "session_id": "ses_d450e02cdffe324qOeFfgXAtcK",
+   "ordinal": 0,
+   "type": "tool",
+   "call_id": "call_5",
+   "time_created": 1798432751683,
+   "time_updated": 1798432751689,
+   "data": {
+    "type": "tool",
+    "id": "call_5",
+    "name": "question",
+    "executed": false,
+    "native": {
+     "itemId": "fc_5"
+    },
+    "state": {
+     "status": "error",
+     "input": {
+      "questions": [
+       {
+        "question": "Which one?",
+        "header": "Pick",
+        "options": [
+         {
+          "label": "A",
+          "description": "a"
+         },
+         {
+          "label": "B",
+          "description": "b"
+         }
+        ]
+       },
+       {
+        "question": "Which colours?",
+        "header": "Colours",
+        "multiple": true,
+        "options": [
+         {
+          "label": "red",
+          "description": "r"
+         },
+         {
+          "label": "blue",
+          "description": "b"
+         }
+        ]
+       }
+      ]
+     },
+     "error": {
+      "type": "tool.execution",
+      "message": "not now"
+     }
+    },
+    "time": {
+     "created": 1798432751683,
+     "ran": 1798432751685,
+     "completed": 1798432751689
+    }
+   }
+  },
+  {
+   "message_id": "msg_2baf2005a001n1xobMDyePTBAY",
+   "session_id": "ses_d450e02cdffe324qOeFfgXAtcK",
+   "ordinal": 0,
+   "type": "text",
+   "call_id": null,
+   "time_created": 1798432751725,
+   "time_updated": 1798432751726,
+   "data": {
+    "type": "text",
+    "text": "ran it",
+    "native": {
+     "itemId": "item_6"
+    }
+   }
+  }
+ ]
+}

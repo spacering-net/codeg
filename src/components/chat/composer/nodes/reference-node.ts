@@ -1,4 +1,10 @@
-import { mergeAttributes, Node, type JSONContent } from "@tiptap/core"
+import {
+  mergeAttributes,
+  Node,
+  type Editor,
+  type JSONContent,
+} from "@tiptap/core"
+import { NodeSelection, type EditorState } from "@tiptap/pm/state"
 import { ReactNodeViewRenderer } from "@tiptap/react"
 
 import { deleteReferenceThroughGap } from "../reference-backspace"
@@ -50,6 +56,28 @@ function parseMeta(raw: string | null): ReferenceMeta | null {
   } catch {
     return null
   }
+}
+
+/** Where the badge the keyboard is at begins: the selected one, or the one
+ *  right before the caret, with or without the space its insertion left. */
+function referenceAt({ doc, selection }: EditorState): number | null {
+  if (selection instanceof NodeSelection) return selection.from
+  if (!selection.empty) return null
+  const { $head } = selection
+  const $end =
+    $head.nodeBefore?.text === " " ? doc.resolve($head.pos - 1) : $head
+  const before = $end.nodeBefore
+  return before?.type.name === NODE_NAME ? $end.pos - before.nodeSize : null
+}
+
+/** Opens the options of the agent mentioned there. */
+function openAgentOptions(editor: Editor): boolean {
+  const at = referenceAt(editor.state)
+  const badge = at === null ? null : editor.view.nodeDOM(at)
+  if (!(badge instanceof HTMLElement)) return false
+  const button = badge.querySelector<HTMLElement>("[data-agent-options]")
+  button?.click()
+  return button !== null
 }
 
 /**
@@ -131,6 +159,8 @@ export const Reference = Node.create({
       // Returns false everywhere else, so the default Backspace still applies.
       Backspace: ({ editor }) =>
         deleteReferenceThroughGap(editor.state, editor.view.dispatch),
+      // Not every webview goes to a button by Tab.
+      "Alt-ArrowDown": ({ editor }) => openAgentOptions(editor),
     }
   },
 

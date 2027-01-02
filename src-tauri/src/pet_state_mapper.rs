@@ -26,6 +26,7 @@ use tokio::task::JoinHandle;
 use crate::acp::internal_bus::InternalEventBus;
 use crate::acp::types::{AcpEvent, ConnectionStatus, EventEnvelope};
 use crate::db::entities::conversation::ConversationStatus;
+use crate::db::service::pending_question_service::is_kept;
 use crate::logging::throttle::{LagLogThrottle, LAG_LOG_WINDOW};
 use crate::models::pet::PetState;
 use crate::web::event_bridge::{emit_event, EventEmitter, WebEvent, WebEventBroadcaster};
@@ -86,55 +87,37 @@ pub struct PetGlobalState {
     /// connection_id): the agent is as blocked on the user as on a permission
     /// (18 #2).
     pending_asks: HashMap<String, String>,
-    /// Connection ids of in-flight delegation sub-agents. Their status events
-    /// ride the parent's emitter onto this bus, but a sub-agent is not a
-    /// user-facing session — it's surfaced inline in its parent's transcript
-    /// and excluded from the pet badge/panel. We track child ids here and
-    /// ignore their ambient signals so the pet's busy state stays consistent
-    /// with the session list (otherwise the pet looks "running" while the
-    /// panel shows nothing). Populated by `DelegationStarted`, cleared by
-    /// `DelegationCompleted`.
-    delegation_children: HashSet<String>,
+    /// The connections of agents that other agents started. One is not a
+    /// user-facing session: its work is the conversation's that started it, and
+    /// the pet badge/panel leaves it out, so its ambient signals are ignored
+    /// here (otherwise the pet looks "running" while the panel shows nothing).
+    /// Known from the link to its conversation, which comes before its first
+    /// turn.
+    agents: HashSet<String>,
+    /// Connections whose conversation has agents at work, or word from one on
+    /// its way: it runs, though no turn of its own does.
+    awaits_agents: HashSet<String>,
+    /// Connections whose last turn left sub-agents at work: its review cue
+    /// waits for their end (`TurnComplete::agents_at_work`).
+    agents_at_work: HashSet<String>,
+    /// Connections whose last turn failed: the `PendingReview` that follows is
+    /// no finished work, and the failure had its own cue.
+    failed: HashSet<String>,
 }
 
 impl PetGlobalState {
     pub fn apply(&mut self, env: &EventEnvelope) {
         let conn = &env.connection_id;
         match &env.payload {
-            // A delegation sub-agent is not a user-facing session. Remember its
-            // connection id so its own ambient signals are ignored, and scrub
-            // anything those signals may have recorded already — the child's
-            // `StatusChanged{Prompting}` can reach the bus just before this
-            // event does. (These two events carry the *parent's* connection id
-            // in the envelope; the child id is in the payload.)
-            //
-            // `pending_permissions` is deliberately NOT scrubbed here. The
-            // broker starts the child's turn BEFORE it emits this event
-            // (`send_prompt_linked_for_delegation` precedes `emit_started_if_real`),
-            // so a child that hits a permission immediately raises it first —
-            // and that is precisely the state the sprite must keep showing.
-            // Scrubbing it would leave the sprite Idle/Running while the panel
-            // and badge (which read live `SessionState`, not this event stream)
-            // both say waiting.
-            AcpEvent::DelegationStarted {
-                child_connection_id,
+            // Remember it, and scrub what its signals may have recorded already.
+            // Not its permissions and questions: those the sprite keeps showing.
+            AcpEvent::ConversationLinked {
+                parent_conversation_id: Some(_),
                 ..
             } => {
-                self.delegation_children.insert(child_connection_id.clone());
-                self.prompting.remove(child_connection_id);
-                self.erroring.remove(child_connection_id);
-            }
-            AcpEvent::DelegationCompleted {
-                child_connection_id,
-                ..
-            } => {
-                self.delegation_children.remove(child_connection_id);
-                self.prompting.remove(child_connection_id);
-                self.erroring.remove(child_connection_id);
-                self.pending_permissions
-                    .retain(|_, cid| cid != child_connection_id);
-                self.pending_asks
-                    .retain(|_, cid| cid != child_connection_id);
+                self.agents.insert(conn.clone());
+                self.prompting.remove(conn);
+                self.erroring.remove(conn);
             }
             // A known sub-agent's WORK never drives ambient state: it must not
             // land in `prompting` / `erroring`, because the panel (which the
@@ -146,7 +129,7 @@ impl PetGlobalState {
             // ambient surface reports it (#447). So this arm is a filter, not a
             // blanket drop: permission bookkeeping passes through, everything
             // else is swallowed.
-            _ if self.delegation_children.contains(conn) => match &env.payload {
+            _ if self.agents.contains(conn) => match &env.payload {
                 AcpEvent::PermissionRequest { request_id, .. } => {
                     self.pending_permissions
                         .insert(request_id.clone(), conn.clone());
@@ -158,18 +141,13 @@ impl PetGlobalState {
                 // outlive the turn that raised it, and a dead connection can't
                 // be answered. Without these a child torn down mid-prompt would
                 // pin the sprite on `Waiting` forever.
-                AcpEvent::TurnComplete { .. } => {
-                    self.pending_permissions.retain(|_, cid| cid != conn);
-                    self.pending_asks.retain(|_, cid| cid != conn);
-                }
-                // Disconnect also forgets the child so dead ids don't pile up —
-                // this is what cleans up a `DelegationCompleted` dropped on a
-                // bus overrun (the child id is otherwise preserved across the
-                // reset).
+                AcpEvent::TurnComplete { .. } => self.end_turn_asks(conn),
+                // Disconnect also forgets the agent so dead ids don't pile up.
                 AcpEvent::StatusChanged {
                     status: ConnectionStatus::Disconnected,
-                } => {
-                    self.delegation_children.remove(conn);
+                }
+                | AcpEvent::ConnectionReplaced { .. } => {
+                    self.agents.remove(conn);
                     self.pending_permissions.retain(|_, cid| cid != conn);
                     self.pending_asks.retain(|_, cid| cid != conn);
                 }
@@ -190,13 +168,11 @@ impl PetGlobalState {
                     self.erroring.insert(conn.clone());
                     self.prompting.remove(conn);
                 }
-                ConnectionStatus::Disconnected => {
-                    self.prompting.remove(conn);
-                    self.erroring.remove(conn);
-                    self.pending_permissions.retain(|_, cid| cid != conn);
-                    self.pending_asks.retain(|_, cid| cid != conn);
-                }
+                ConnectionStatus::Disconnected => self.forget(conn),
             },
+            // The conversation went on with another agent: the last thing this
+            // connection says.
+            AcpEvent::ConnectionReplaced { .. } => self.forget(conn),
             AcpEvent::Error { .. } => {
                 self.erroring.insert(conn.clone());
             }
@@ -215,8 +191,32 @@ impl PetGlobalState {
                 // throughout.
                 self.pending_permissions.remove(request_id);
             }
-            AcpEvent::TurnComplete { .. } => {
+            AcpEvent::BackgroundWorkEnded { .. } => {
+                self.agents_at_work.remove(conn);
+            }
+            AcpEvent::AgentsAtWork { agents, mail, .. } => {
+                if agents.is_empty() && !mail {
+                    self.awaits_agents.remove(conn);
+                } else {
+                    self.awaits_agents.insert(conn.clone());
+                }
+            }
+            AcpEvent::TurnComplete {
+                agents_at_work,
+                failure,
+                ..
+            } => {
                 self.prompting.remove(conn);
+                if failure.is_some() {
+                    self.failed.insert(conn.clone());
+                } else {
+                    self.failed.remove(conn);
+                }
+                if *agents_at_work {
+                    self.agents_at_work.insert(conn.clone());
+                } else {
+                    self.agents_at_work.remove(conn);
+                }
                 // A permission request is bounded by the turn that raised it:
                 // by the time TurnComplete arrives the user has either
                 // approved (agent reached end_turn / refusal / max_tokens)
@@ -226,13 +226,31 @@ impl PetGlobalState {
                 // — so this is the only deterministic place to drop the
                 // entry. Without this, a single past permission would mask
                 // Running across the entire app until the connection drops.
-                self.pending_permissions.retain(|_, cid| cid != conn);
-                self.pending_asks.retain(|_, cid| cid != conn);
+                self.end_turn_asks(conn);
             }
             payload => {
                 self.apply_ask(conn, payload);
             }
         }
+    }
+
+    /// A turn of `conn` is over, and what it asked with it. Not a kept question
+    /// (`pending_question_service`): the user still answers that.
+    fn end_turn_asks(&mut self, conn: &str) {
+        let kept = |ask: &str| ask.strip_prefix("q:").is_some_and(is_kept);
+        self.pending_permissions.retain(|_, cid| cid != conn);
+        self.pending_asks.retain(|ask, cid| cid != conn || kept(ask));
+    }
+
+    /// Drop everything known of a connection that has ended.
+    fn forget(&mut self, conn: &str) {
+        self.prompting.remove(conn);
+        self.erroring.remove(conn);
+        self.pending_permissions.retain(|_, cid| cid != conn);
+        self.pending_asks.retain(|_, cid| cid != conn);
+        self.agents_at_work.remove(conn);
+        self.awaits_agents.remove(conn);
+        self.failed.remove(conn);
     }
 
     /// Book a question or plan approval asked or settled on `conn`; `false`
@@ -260,19 +278,35 @@ impl PetGlobalState {
 
     /// Reset the volatile signal sets after a bus overrun. We can't reconstruct
     /// `prompting` / `erroring` / `pending_permissions` from dropped events, so
-    /// we clear them and let the next `StatusChanged` batch reseed. Crucially
-    /// `delegation_children` is PRESERVED: an in-flight sub-agent won't
-    /// re-announce itself with another `DelegationStarted`, so dropping its
-    /// classification here would let its later events be mistaken for a real
-    /// session — the pet would look "running" while the badge/panel still
-    /// exclude it. A child whose `DelegationCompleted` was also dropped is
-    /// cleaned up when its connection disconnects (and is otherwise harmless —
-    /// connection ids are never reused).
+    /// we clear them and let the next `StatusChanged` batch reseed. `agents` is
+    /// PRESERVED: a connection is linked once, so an agent forgotten here would
+    /// pass for a session of the user's from then on.
     fn reset_after_overrun(&mut self) {
         self.prompting.clear();
         self.erroring.clear();
         self.pending_permissions.clear();
         self.pending_asks.clear();
+        self.agents_at_work.clear();
+        self.awaits_agents.clear();
+        self.failed.clear();
+    }
+
+    /// Whether `env` ends a conversation's work, for the review cue.
+    fn finishes(&self, env: &EventEnvelope) -> bool {
+        match &env.payload {
+            AcpEvent::ConversationStatusChanged {
+                status: ConversationStatus::PendingReview,
+                ..
+            } => {
+                !self.agents_at_work.contains(&env.connection_id)
+                    && !self.failed.contains(&env.connection_id)
+                    && !self.agents.contains(&env.connection_id)
+            }
+            AcpEvent::BackgroundWorkEnded { .. } => {
+                self.agents_at_work.contains(&env.connection_id)
+            }
+            _ => false,
+        }
     }
 }
 
@@ -290,7 +324,7 @@ impl PetGlobalState {
 ///   attention, the pet just stops looking busy. This is the ONE signal a
 ///   delegation sub-agent can contribute (see `apply`'s sub-agent arm and
 ///   `pet_list_active_sessions_core`, which keeps exactly those rows).
-/// * `Running` from `prompting` — active work elsewhere.
+/// * `Running` from `prompting` or `awaits_agents` — active work elsewhere.
 /// * `Idle` — nothing blocking or running.
 ///
 /// `ConversationStatus::PendingReview` no longer feeds ambient state: it
@@ -304,7 +338,7 @@ pub fn compute_pet_state(snapshot: &PetGlobalState) -> PetState {
     if !snapshot.pending_permissions.is_empty() || !snapshot.pending_asks.is_empty() {
         return PetState::Waiting;
     }
-    if !snapshot.prompting.is_empty() {
+    if !snapshot.prompting.is_empty() || !snapshot.awaits_agents.is_empty() {
         return PetState::Running;
     }
     PetState::Idle
@@ -325,12 +359,12 @@ fn is_acp_event_relevant(payload: &AcpEvent) -> bool {
             | AcpEvent::PlanApprovalRequest { .. }
             | AcpEvent::PlanApprovalResolved { .. }
             | AcpEvent::TurnComplete { .. }
+            | AcpEvent::BackgroundWorkEnded { .. }
+            | AcpEvent::ConnectionReplaced { .. }
             | AcpEvent::ConversationStatusChanged { .. }
-            // Tracked so a sub-agent's connection can be filtered out of
-            // ambient state (it must not make the pet look "running" when the
-            // panel — which excludes sub-agents — shows nothing).
-            | AcpEvent::DelegationStarted { .. }
-            | AcpEvent::DelegationCompleted { .. }
+            | AcpEvent::AgentsAtWork { .. }
+            // Tells an agent's connection from a session of the user's.
+            | AcpEvent::ConversationLinked { .. }
     )
 }
 
@@ -437,10 +471,17 @@ pub fn pet_state_subscriber_task(
                             // connection from `prompting`, but the
                             // celebration should reference the turn
                             // that just ended either way.
-                            if let AcpEvent::TurnComplete { stop_reason, .. } =
-                                &envelope.payload
+                            if let AcpEvent::TurnComplete {
+                                stop_reason,
+                                failure,
+                                ..
+                            } = &envelope.payload
                             {
-                                if let Some(kind) = classify_turn_complete(stop_reason) {
+                                let kind = match failure {
+                                    Some(_) => Some(PetState::Failed),
+                                    None => classify_turn_complete(stop_reason),
+                                };
+                                if let Some(kind) = kind {
                                     emit_oneshot(&emitter, kind);
                                 }
                             }
@@ -449,11 +490,7 @@ pub fn pet_state_subscriber_task(
                             // ambient state, so a single un-acked review can't
                             // pin the pet on `review` for the rest of the
                             // session.
-                            if let AcpEvent::ConversationStatusChanged {
-                                status: ConversationStatus::PendingReview,
-                                ..
-                            } = &envelope.payload
-                            {
+                            if snapshot.finishes(envelope) {
                                 emit_oneshot(&emitter, PetState::Review);
                             }
 
@@ -509,11 +546,8 @@ pub fn pet_state_subscriber_task(
                                 );
                             }
                             // Clear the volatile signals (reseeded from the next
-                            // StatusChanged batch) but KEEP the delegation-child
-                            // classification — a running sub-agent won't re-fire
-                            // DelegationStarted, so forgetting it here would let
-                            // its events drive ambient state again (the bug this
-                            // exclusion fixes), under the overrun recovery path.
+                            // StatusChanged batch) but KEEP which connections are
+                            // agents'.
                             snapshot.reset_after_overrun();
                             cancel_failed_recovery(&mut clear_task);
                             if last_state != PetState::Idle {
@@ -671,6 +705,8 @@ mod tests {
             "c1",
             AcpEvent::TurnComplete {
                 origin: Default::default(),
+                agents_at_work: false,
+                failure: None,
                 session_id: "s".into(),
                 stop_reason: "cancelled".into(),
                 agent_type: "codex".into(),
@@ -679,7 +715,7 @@ mod tests {
         assert_eq!(compute_pet_state(&s), PetState::Idle);
 
         // A delegation sub-agent's question reaches the sprite as well.
-        s.apply(&delegation_started("parent", "child"));
+        s.apply(&agent_linked("child"));
         s.apply(&env(
             "child",
             AcpEvent::QuestionRequest {
@@ -759,6 +795,8 @@ mod tests {
             "c1",
             AcpEvent::TurnComplete {
                 origin: Default::default(),
+                agents_at_work: false,
+                failure: None,
                 session_id: "s1".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -837,6 +875,8 @@ mod tests {
             "c1",
             AcpEvent::TurnComplete {
                 origin: Default::default(),
+                agents_at_work: false,
+                failure: None,
                 session_id: "s1".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -898,6 +938,8 @@ mod tests {
             "c1",
             AcpEvent::TurnComplete {
                 origin: Default::default(),
+                agents_at_work: false,
+                failure: None,
                 session_id: "s1".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -1020,42 +1062,86 @@ mod tests {
         assert_eq!(compute_pet_state(&s), PetState::Idle);
     }
 
-    fn delegation_started(parent: &str, child: &str) -> EventEnvelope {
+    /// `conn` is an agent's that another one started.
+    fn agent_linked(conn: &str) -> EventEnvelope {
         env(
-            parent,
-            AcpEvent::DelegationStarted {
-                parent_connection_id: parent.into(),
-                parent_tool_use_id: "tu-1".into(),
-                child_connection_id: child.into(),
-                child_conversation_id: 1,
-                agent_type: crate::models::agent::AgentType::Codex,
-                task_preview: "run the tests".into(),
-                task_id: "task-pet-1".into(),
-                assistant_id: None,
-                assistant_name: None,
-                bot_uid: None,
+            conn,
+            AcpEvent::ConversationLinked {
+                conversation_id: 8,
+                folder_id: 1,
+                parent_conversation_id: Some(7),
             },
         )
     }
 
-    fn delegation_completed(parent: &str, child: &str) -> EventEnvelope {
+    fn status(conn: &str, status: ConnectionStatus) -> EventEnvelope {
+        env(conn, AcpEvent::StatusChanged { status })
+    }
+
+    fn agents_at_work(conn: &str, names: &[&str], mail: bool) -> EventEnvelope {
+        let agents = names.iter().map(|name| crate::acp::types::AgentAtWork {
+            conversation_id: 8,
+            title: (*name).to_owned(),
+        });
         env(
-            parent,
-            AcpEvent::DelegationCompleted {
-                parent_connection_id: parent.into(),
-                parent_tool_use_id: "tu-1".into(),
-                child_connection_id: child.into(),
-                child_conversation_id: 1,
-                agent_type: crate::models::agent::AgentType::Codex,
-                result: crate::acp::types::DelegationResultSummary::Ok {
-                    duration_ms: 0,
-                    text_preview: None,
-                },
-                assistant_id: None,
-                assistant_name: None,
-                bot_uid: None,
+            conn,
+            AcpEvent::AgentsAtWork {
+                agents: agents.collect(),
+                mail,
+                asks: false,
             },
         )
+    }
+
+    /// Its turn is over, and it goes on with what they say: it isn't idle.
+    #[test]
+    fn a_conversation_whose_agents_work_runs() {
+        let mut s = PetGlobalState::default();
+        for (names, mail, state) in [
+            (vec!["ui"], false, PetState::Running),
+            (vec![], true, PetState::Running),
+            (vec![], false, PetState::Idle),
+        ] {
+            s.apply(&agents_at_work("parent", &names, mail));
+            assert_eq!(compute_pet_state(&s), state);
+        }
+        s.apply(&agents_at_work("parent", &["ui"], false));
+        s.apply(&status("parent", ConnectionStatus::Disconnected));
+        assert_eq!(compute_pet_state(&s), PetState::Idle);
+    }
+
+    /// The end of an agent's turn is no finished work of the user's.
+    #[test]
+    fn an_agents_end_gets_no_review_cue() {
+        let mut s = PetGlobalState::default();
+        s.apply(&agent_linked("child"));
+        let over = |conn: &str| {
+            let status = ConversationStatus::PendingReview;
+            env(conn, AcpEvent::ConversationStatusChanged { conversation_id: 8, status })
+        };
+        assert!(!s.finishes(&over("child")));
+        assert!(s.finishes(&over("parent")));
+    }
+
+    /// One that is kept waits for the user after its turn.
+    #[test]
+    fn a_kept_question_outlives_its_turn() {
+        for (id, state) in [("cq-1", PetState::Waiting), ("g1:3", PetState::Idle)] {
+            let mut s = PetGlobalState::default();
+            let question_id = id.to_string();
+            let asks = AcpEvent::QuestionRequest { question_id, questions: vec![] };
+            s.apply(&env("c1", asks));
+            let ends = AcpEvent::TurnComplete {
+                origin: Default::default(),
+                agents_at_work: false,
+                failure: None,
+                session_id: "s".into(),
+                stop_reason: "end_turn".into(),
+                agent_type: "claude_code".into(),
+            };
+            s.apply(&env("c1", ends));
+            assert_eq!(compute_pet_state(&s), state, "{id}");
+        }
     }
 
     #[test]
@@ -1064,7 +1150,7 @@ mod tests {
         // user-facing session (it's excluded from the badge/panel), so the pet
         // would otherwise look busy while the panel shows nothing.
         let mut s = PetGlobalState::default();
-        s.apply(&delegation_started("parent", "child"));
+        s.apply(&agent_linked("child"));
         s.apply(&env(
             "child",
             AcpEvent::StatusChanged {
@@ -1075,10 +1161,8 @@ mod tests {
     }
 
     #[test]
-    fn delegation_child_prompting_before_started_is_scrubbed() {
-        // The child's StatusChanged can race ahead of DelegationStarted (they
-        // travel the same bus from different connections). Until we learn it's
-        // a child it counts; once DelegationStarted lands it's scrubbed.
+    fn an_agent_prompting_before_it_is_linked_is_scrubbed() {
+        // Until we learn it's an agent it counts.
         let mut s = PetGlobalState::default();
         s.apply(&env(
             "child",
@@ -1088,7 +1172,7 @@ mod tests {
         ));
         assert_eq!(compute_pet_state(&s), PetState::Running);
 
-        s.apply(&delegation_started("parent", "child"));
+        s.apply(&agent_linked("child"));
         assert_eq!(
             compute_pet_state(&s),
             PetState::Idle,
@@ -1099,7 +1183,7 @@ mod tests {
     #[test]
     fn delegation_child_error_does_not_fail_the_pet() {
         let mut s = PetGlobalState::default();
-        s.apply(&delegation_started("parent", "child"));
+        s.apply(&agent_linked("child"));
         s.apply(&env(
             "child",
             AcpEvent::Error {
@@ -1124,7 +1208,7 @@ mod tests {
                 status: ConnectionStatus::Prompting,
             },
         ));
-        s.apply(&delegation_started("parent", "child"));
+        s.apply(&agent_linked("child"));
         s.apply(&env(
             "child",
             AcpEvent::StatusChanged {
@@ -1133,7 +1217,7 @@ mod tests {
         ));
         assert_eq!(compute_pet_state(&s), PetState::Running);
 
-        s.apply(&delegation_completed("parent", "child"));
+        s.apply(&status("child", ConnectionStatus::Disconnected));
         assert_eq!(
             compute_pet_state(&s),
             PetState::Running,
@@ -1155,7 +1239,7 @@ mod tests {
         // forget which connections are sub-agents — otherwise the child's
         // later events drive ambient state again while the panel excludes it.
         let mut s = PetGlobalState::default();
-        s.apply(&delegation_started("parent", "child"));
+        s.apply(&agent_linked("child"));
         s.apply(&env(
             "parent",
             AcpEvent::StatusChanged {
@@ -1194,11 +1278,10 @@ mod tests {
     #[test]
     fn delegation_child_forgotten_on_disconnect() {
         // A child id is dropped when its connection disconnects, so the set
-        // can't accumulate dead ids (and a missed DelegationCompleted during
-        // an overrun is still cleaned up).
+        // can't accumulate dead ids.
         let mut s = PetGlobalState::default();
-        s.apply(&delegation_started("parent", "child"));
-        assert!(s.delegation_children.contains("child"));
+        s.apply(&agent_linked("child"));
+        assert!(s.agents.contains("child"));
         s.apply(&env(
             "child",
             AcpEvent::StatusChanged {
@@ -1206,7 +1289,7 @@ mod tests {
             },
         ));
         assert!(
-            !s.delegation_children.contains("child"),
+            !s.agents.contains("child"),
             "a disconnected sub-agent must be removed from the tracked set"
         );
     }
@@ -1232,21 +1315,19 @@ mod tests {
         // says "running". The sprite is the signal, so this one child event is
         // deliberately NOT swallowed by the sub-agent filter.
         let mut s = PetGlobalState::default();
-        s.apply(&delegation_started("parent", "child"));
+        s.apply(&agent_linked("child"));
         s.apply(&child_permission("r1"));
         assert_eq!(compute_pet_state(&s), PetState::Waiting);
     }
 
     #[test]
-    fn a_child_permission_racing_ahead_of_delegation_started_survives() {
-        // The broker starts the child's turn before announcing the delegation,
-        // so a child that blocks immediately raises its permission FIRST. If
-        // `DelegationStarted` scrubbed it, the sprite would drop back to Idle
-        // while the panel and badge — which read live SessionState, not this
-        // event stream — both still say waiting.
+    fn a_permission_an_agent_asked_for_before_it_is_linked_survives() {
+        // If the link scrubbed it, the sprite would drop back to Idle while the
+        // panel and badge — which read live SessionState, not this event
+        // stream — both still say waiting.
         let mut s = PetGlobalState::default();
         s.apply(&child_permission("r1"));
-        s.apply(&delegation_started("parent", "child"));
+        s.apply(&agent_linked("child"));
         assert_eq!(compute_pet_state(&s), PetState::Waiting);
 
         // Still bounded: resolving it clears the sprite as usual.
@@ -1262,25 +1343,9 @@ mod tests {
     }
 
     #[test]
-    fn delegation_started_still_scrubs_a_childs_prompting() {
-        // The other half of the same race is unchanged: a child's WORK must
-        // never make the pet look busy, since the panel excludes working
-        // sub-agents and the two must agree.
-        let mut s = PetGlobalState::default();
-        s.apply(&env(
-            "child",
-            AcpEvent::StatusChanged {
-                status: ConnectionStatus::Prompting,
-            },
-        ));
-        s.apply(&delegation_started("parent", "child"));
-        assert_eq!(compute_pet_state(&s), PetState::Idle);
-    }
-
-    #[test]
     fn delegation_child_permission_clears_on_resolve() {
         let mut s = PetGlobalState::default();
-        s.apply(&delegation_started("parent", "child"));
+        s.apply(&agent_linked("child"));
         s.apply(&child_permission("r1"));
         s.apply(&env(
             "child",
@@ -1301,6 +1366,8 @@ mod tests {
         for terminal in [
             AcpEvent::TurnComplete {
                 origin: Default::default(),
+                agents_at_work: false,
+                failure: None,
                 session_id: "s".into(),
                 stop_reason: "cancelled".into(),
                 agent_type: "codex".into(),
@@ -1308,9 +1375,10 @@ mod tests {
             AcpEvent::StatusChanged {
                 status: ConnectionStatus::Disconnected,
             },
+            replaced(),
         ] {
             let mut s = PetGlobalState::default();
-            s.apply(&delegation_started("parent", "child"));
+            s.apply(&agent_linked("child"));
             s.apply(&child_permission("r1"));
             assert_eq!(compute_pet_state(&s), PetState::Waiting);
             s.apply(&env("child", terminal.clone()));
@@ -1320,6 +1388,33 @@ mod tests {
                 "an unanswered child permission must not survive {terminal:?}"
             );
         }
+    }
+
+    fn replaced() -> AcpEvent {
+        AcpEvent::ConnectionReplaced {
+            by_connection_id: "next".into(),
+            instance: codeg_protocol::agent::AgentInstanceId::default_for(
+                crate::models::agent::AgentType::Codex,
+            ),
+        }
+    }
+
+    #[test]
+    fn a_connection_left_for_another_agent_leaves_nothing_behind() {
+        let mut s = PetGlobalState::default();
+        s.apply(&env(
+            "c1",
+            AcpEvent::Error {
+                message: "x".into(),
+                agent_type: "claude_code".into(),
+                code: None,
+                details: None,
+                terminal: false,
+            },
+        ));
+        assert_eq!(compute_pet_state(&s), PetState::Failed);
+        s.apply(&env("c1", replaced()));
+        assert_eq!(compute_pet_state(&s), PetState::Idle);
     }
 
     #[test]
@@ -1349,6 +1444,8 @@ mod tests {
             },
             AcpEvent::TurnComplete {
                 origin: Default::default(),
+                agents_at_work: false,
+                failure: None,
                 session_id: "s".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),
@@ -1357,6 +1454,7 @@ mod tests {
                 conversation_id: 1,
                 status: ConversationStatus::PendingReview,
             },
+            replaced(),
         ];
         for ev in &accepted {
             assert!(
@@ -1367,8 +1465,8 @@ mod tests {
 
         // High-volume / streaming variants — must NOT trigger the filter.
         let ignored: Vec<AcpEvent> = vec![
-            AcpEvent::ContentDelta { text: "x".into(), parent_tool_use_id: None },
-            AcpEvent::Thinking { text: "x".into(), parent_tool_use_id: None },
+            AcpEvent::ContentDelta { text: "x".into(), parent_tool_use_id: None, message_id: None },
+            AcpEvent::Thinking { text: "x".into(), parent_tool_use_id: None, message_id: None },
             AcpEvent::UsageUpdate { used: 1, size: 1 },
             AcpEvent::SessionStarted {
                 session_id: "ext".into(),
@@ -1528,6 +1626,89 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn subscriber_holds_the_review_cue_while_sub_agents_work() {
+        let (bus, _broadcaster, mut rx) = spawn_test_subscriber(new_pet_state_handle());
+        let _ = rx.recv().await; // initial idle
+
+        send_acp(
+            &bus,
+            1,
+            "c1",
+            AcpEvent::TurnComplete {
+                origin: Default::default(),
+                agents_at_work: true,
+                failure: None,
+                session_id: "s".into(),
+                stop_reason: "end_turn".into(),
+                agent_type: "claude_code".into(),
+            },
+        );
+        send_acp(
+            &bus,
+            2,
+            "c1",
+            AcpEvent::ConversationStatusChanged {
+                conversation_id: 7,
+                status: ConversationStatus::PendingReview,
+            },
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), read_until_oneshot(&mut rx))
+                .await
+                .is_err(),
+            "the cue comes when the sub-agents have ended"
+        );
+
+        send_acp(
+            &bus,
+            3,
+            "c1",
+            AcpEvent::BackgroundWorkEnded {
+                agent_type: "claude_code".into(),
+            },
+        );
+        let evt = read_until_oneshot(&mut rx).await;
+        assert_eq!(evt.payload.as_ref(), &serde_json::json!("review"));
+    }
+
+    #[tokio::test]
+    async fn a_failed_turn_gets_the_failed_cue_and_no_review() {
+        let (bus, _broadcaster, mut rx) = spawn_test_subscriber(new_pet_state_handle());
+        let _ = rx.recv().await; // initial idle
+
+        send_acp(
+            &bus,
+            1,
+            "c1",
+            AcpEvent::TurnComplete {
+                origin: Default::default(),
+                agents_at_work: false,
+                failure: Some("You've hit your limit".into()),
+                session_id: "s".into(),
+                stop_reason: "end_turn".into(),
+                agent_type: "claude_code".into(),
+            },
+        );
+        send_acp(
+            &bus,
+            2,
+            "c1",
+            AcpEvent::ConversationStatusChanged {
+                conversation_id: 7,
+                status: ConversationStatus::PendingReview,
+            },
+        );
+        let evt = read_until_oneshot(&mut rx).await;
+        assert_eq!(evt.payload.as_ref(), &serde_json::json!("failed"));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), read_until_oneshot(&mut rx))
+                .await
+                .is_err(),
+            "nothing was finished"
+        );
+    }
+
+    #[tokio::test]
     async fn subscriber_does_not_promote_ambient_state_for_pending_review() {
         // Beyond firing the one-shot, the PendingReview event must not
         // bump ambient state above whatever the snapshot would compute.
@@ -1566,6 +1747,8 @@ mod tests {
             "c1",
             AcpEvent::TurnComplete {
                 origin: Default::default(),
+                agents_at_work: false,
+                failure: None,
                 session_id: "s".into(),
                 stop_reason: "end_turn".into(),
                 agent_type: "claude_code".into(),

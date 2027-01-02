@@ -6,9 +6,10 @@ import type { WorkbenchRouteId } from "@/contexts/workbench-route-context"
 import { MOBILE_UI_PATH } from "@/lib/mobile-ui"
 
 /**
- * Where the phone UI is: one of the four tab roots, and at most one screen
- * pushed above it — all of it in the address's query, the only place a static
- * export can keep it (plan §2.3). A reload restores exactly these two layers.
+ * Where the phone UI is: one of the four tab roots (or the search in place of
+ * the conversations' list), and at most one screen pushed above it — all of it
+ * in the address's query, the only place a static export can keep it (plan
+ * §2.3). A reload restores exactly these two layers.
  */
 
 export const MOBILE_TABS = [
@@ -63,6 +64,11 @@ export type MobileView =
 export interface MobileLocation {
   tab: MobileTab
   view: MobileView | null
+  /** The search has the place of the conversations' list — on the
+   *  conversations tab alone. Not a screen of its own: a conversation opened
+   *  from it goes over it (beside it, on a wide screen), and a back returns
+   *  to it. */
+  search?: boolean
 }
 
 function oneOf<T extends string>(
@@ -127,7 +133,7 @@ function viewOf(params: URLSearchParams): MobileView | null {
  */
 export function parseMobileLocation(search: string): MobileLocation {
   const params = new URLSearchParams(search)
-  return {
+  const location: MobileLocation = {
     tab:
       tabOf(params.get("tab")) ??
       // "Open the assistant" (`personal-agent-open`): its tab.
@@ -139,6 +145,10 @@ export function parseMobileLocation(search: string): MobileLocation {
         ? { v: "page", route: "harness", ext: null }
         : null),
   }
+  if (location.tab === "conversations" && params.get("search") === "1") {
+    location.search = true
+  }
+  return location
 }
 
 /** Entry parameters another screen's bridge reads (and takes) off the
@@ -149,6 +159,7 @@ const HARNESS_ENTRY_PARAM = "harness"
 /** The parameters `mobileHref` writes for any location. */
 const PLACE_PARAMS = [
   "tab",
+  "search",
   "v",
   "id",
   "chat",
@@ -187,6 +198,7 @@ export function explicitEntrySearch(search: string): string | null {
 export function mobileHref(location: MobileLocation): string {
   const params = new URLSearchParams()
   params.set("tab", location.tab)
+  if (location.search) params.set("search", "1")
   const view = location.view
   if (view) {
     params.set("v", view.v)
@@ -216,6 +228,14 @@ export function mobileHref(location: MobileLocation): string {
     }
   }
   return `${MOBILE_UI_PATH}?${params.toString()}`
+}
+
+/** The level above a Settings page's drill-down (`a/b` → `a` → its top);
+ *  `null` for a screen with none above it but the tab. */
+export function levelAboveOf(view: MobileView | null): MobileView | null {
+  if (view?.v !== "settings" || view.sub === null) return null
+  const slash = view.sub.lastIndexOf("/")
+  return { ...view, sub: slash > 0 ? view.sub.slice(0, slash) : null }
 }
 
 export function sameMobileLocation(

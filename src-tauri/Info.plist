@@ -4,6 +4,8 @@
 <!-- Merged into the bundle's Info.plist, and embedded in the binary by
      `tauri dev`. The other languages are in macos/lproj. -->
 <dict>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>An agent or tool running in Codeg wants to control this app. If you allow it, every agent in Codeg can.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Codeg uses the microphone for voice input, to turn what you say into text.</string>
 </dict>

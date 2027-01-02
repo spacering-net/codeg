@@ -605,6 +605,79 @@ mod tests {
         assert!(!text.contains("later"), "version 2 is not in version 1");
     }
 
+    /// The sample the page reads a bundle by (`src/lib/handoff-text.ts`): it
+    /// shows the owner's words and the notes in place of the bundle's text.
+    #[test]
+    fn a_bundle_is_as_the_sample_the_page_reads_has_it() {
+        use chrono::TimeZone;
+
+        let sample: Value = serde_json::from_str(include_str!(
+            "../../../codeg-protocol/tests/fixtures/handoff/bundle.json"
+        ))
+        .expect("the sample");
+        // A bundle gives its times in the machine's own zone.
+        let at = |minute: u32| {
+            Local
+                .with_ymd_and_hms(2026, 12, 30, 9, minute, 0)
+                .earliest()
+                .expect("a time")
+                .with_timezone(&Utc)
+        };
+        let mut first = src(
+            1,
+            0,
+            SourceKind::Owner,
+            "#83",
+            "owner",
+            "The login page is broken.\n\n## Notes (understanding or suggestions)\n\
+             This heading is mine.",
+        );
+        first.created_at = at(15);
+        first.blocks = Some(
+            serde_json::json!([{ "type": "image", "data": "AA==", "mime_type": "image/png" }])
+                .to_string(),
+        );
+        let mut second = src(
+            1,
+            2,
+            SourceKind::Owner,
+            "#88",
+            "owner",
+            "Check why, change nothing.",
+        );
+        second.created_at = at(20);
+        let sources = vec![
+            first,
+            src(1, 1, SourceKind::Assistant, "#87", "bot:2", "I will look."),
+            second,
+            src(
+                1,
+                3,
+                SourceKind::RelayNote,
+                "m4",
+                "bot:2",
+                "Search plan:\n- the logs\n- the session store",
+            ),
+            src(
+                1,
+                4,
+                SourceKind::Contract,
+                "plan:3/step:2",
+                "codeg",
+                "Do step 2 of the plan.",
+            ),
+            src(1, 5, SourceKind::External, "pr:7/checks", "codeg", "1 check failed"),
+        ];
+        let header = Header::dispatch(12, Some("#88".into()));
+        // As `work_prompt` puts them together.
+        let text = format!(
+            "{}\n{}",
+            render(&header, &sources, 1, &names()),
+            contract_block(DispatchMode::Session, true)
+        );
+        assert_eq!(sample["text"], text);
+    }
+
     /// Assistant replies share one budget, the oldest cut first, start and
     /// end kept.
     #[test]

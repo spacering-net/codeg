@@ -1,83 +1,59 @@
 "use client"
 
 /**
- * Inline-start overlay listing the sub-agents delegated in the LAST agent reply.
+ * Inline-start overlay listing the agents the conversation started
+ * (`useCollabTree`), those done included: each keeps its conversation, and can
+ * be written to again.
  *
- * Mirrors `AgentPlanOverlay` (the "计划任务" panel): collapses to a bullet chip,
- * expands to a card, remembers collapse state per `overlayKey`, and renders
- * nothing when there's nothing to show. Positioning (absolute inline-start/top) is
+ * Mirrors `AgentPlanOverlay`: a bullet chip that opens into a card, and nothing
+ * when there is nothing to list. Positioning (absolute inline-start/top) is
  * owned by the shared overlay-stack container in `MessageListView`, which
  * places this panel BELOW the plan panel when both are present.
  *
  * The overlay is for transcripts with no side panel (a canvas card, the
- * read-only sub-agent and task drawers); the conversation page lists the same
- * rows in the Session Details side panel instead.
- *
- * Each row (`SubAgentRow`, shared with that panel) resolves its agent type /
- * task / status / child ids from the same `useDelegationCardModel` the
- * timeline's delegation row uses, so the overlay and the transcript never
- * disagree. Clicking a row opens the child's full conversation via
- * `SubAgentSessionDialog` ("查看会话").
+ * read-only sub-agent and task drawers); the conversation page lists the
+ * sub-agents of each message in the Session Details side panel instead.
  */
 
-import { memo, useState } from "react"
+import { memo, useCallback, useState } from "react"
 import { useTranslations } from "next-intl"
 import { BotIcon, ChevronDownIcon } from "lucide-react"
 
+import { CollabAgentRow } from "@/components/chat/collab-agent-row"
 import { CollapsedOverlayChip } from "@/components/chat/collapsed-overlay-chip"
+import { useSessionViewerHost } from "@/components/message/session-viewer-host-context"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import {
-  DelegationIdentityAvatar,
-  DelegationIdentityName,
-} from "@/components/message/delegation-identity"
-import { StatusBadge } from "@/components/message/delegation-status-badge"
-import { SubAgentSessionDialog } from "@/components/message/sub-agent-session-dialog"
-import { useSessionViewerHost } from "@/components/message/session-viewer-host"
-import {
-  useDelegationCardModel,
-  type DelegationCardSource,
-} from "@/hooks/use-delegation-card-model"
-
-interface SubAgentOverlayProps {
-  /** The `delegate_to_agent` tool calls in the last assistant reply. */
-  delegations: DelegationCardSource[]
-  /** Stable key for the current "last assistant reply": collapse/expand state
-   *  is remembered per key (and the parent also remounts via `key` on change,
-   *  resetting state across conversations/messages). */
-  overlayKey?: string | null
-  /** Collapsed by default, matching the plan overlay. */
-  defaultExpanded?: boolean
-}
+import { useStopCollabAgent } from "@/hooks/use-stop-collab-agent"
+import type { CollabAgent } from "@/lib/collab"
 
 export const SubAgentOverlay = memo(function SubAgentOverlay({
-  delegations,
-  overlayKey,
-  defaultExpanded = false,
-}: SubAgentOverlayProps) {
+  agents,
+}: {
+  agents: readonly CollabAgent[]
+}) {
   const t = useTranslations("Folder.chat.subAgentOverlay")
-  const stateKey = overlayKey ?? "__subagents__default__"
-  const [collapsedByKey, setCollapsedByKey] = useState<Record<string, boolean>>(
-    {}
+  const viewerHost = useSessionViewerHost()
+  const { stop, stopping } = useStopCollabAgent()
+  const [expanded, setExpanded] = useState(false)
+  const open = useCallback(
+    (agent: CollabAgent) =>
+      viewerHost?.open({
+        kind: "collab",
+        conversationId: agent.conversation_id,
+      }),
+    [viewerHost]
   )
 
-  const count = delegations.length
-  if (count === 0) {
-    return null
-  }
+  const count = agents.length
+  if (count === 0) return null
 
-  const userCollapsed = collapsedByKey[stateKey]
-  const isExpanded =
-    userCollapsed !== undefined ? !userCollapsed : defaultExpanded
-
-  if (!isExpanded) {
+  if (!expanded) {
     return (
       <CollapsedOverlayChip
         icon={<BotIcon className="size-3" />}
         summary={t("collapsedSummary", { count })}
-        onClick={() =>
-          setCollapsedByKey((prev) => ({ ...prev, [stateKey]: false }))
-        }
+        onClick={() => setExpanded(true)}
       />
     )
   }
@@ -98,118 +74,26 @@ export const SubAgentOverlay = memo(function SubAgentOverlay({
             variant="ghost"
             size="icon-xs"
             aria-label={t("collapseAria")}
-            onClick={() =>
-              setCollapsedByKey((prev) => ({ ...prev, [stateKey]: true }))
-            }
+            onClick={() => setExpanded(false)}
           >
             <ChevronDownIcon className="h-4 w-4" />
           </Button>
         </div>
 
         <div className="max-h-96 overflow-y-auto p-2 space-y-1.5">
-          {delegations.map((source) => (
-            <SubAgentRow key={source.parentToolUseId} source={source} />
+          {agents.map((agent) => (
+            <CollabAgentRow
+              key={agent.conversation_id}
+              agent={agent}
+              layout="stacked"
+              onOpen={viewerHost ? open : null}
+              onStop={stop}
+              stopping={stopping.has(agent.conversation_id)}
+              className="flex w-full items-center gap-2 rounded-lg border bg-transparent px-2 py-1.5 transition-colors hover:bg-muted/60"
+            />
           ))}
         </div>
       </div>
     </div>
-  )
-})
-
-/** One sub-agent: who runs it, its task id and status, and its task. Opens the
- *  child's conversation when it has one. */
-export const SubAgentRow = memo(function SubAgentRow({
-  source,
-}: {
-  source: DelegationCardSource
-}) {
-  const t = useTranslations("Folder.chat.delegation")
-  // Same host as the inline card — so the two entry points share one viewer,
-  // and neither depends on its own row surviving. The Session Details side
-  // panel brings a host of its own. `null` = rendered outside any host; keep
-  // the local drawer then.
-  const viewerHost = useSessionViewerHost()
-  const [dialogOpen, setDialogOpen] = useState(false)
-  const {
-    identity,
-    task,
-    taskId,
-    status,
-    errorCode,
-    childConversationId,
-    childConnectionId,
-  } = useDelegationCardModel(source)
-
-  // Unlike the delegation row (which falls back to a plain tool row when
-  // nothing resolves), the overlay always renders one row
-  // per real delegation so the collapsed count never disagrees with the list,
-  // and meta/output-only states (e.g. after a refresh) still surface. Rows
-  // degrade gracefully: unknown agent → neutral dot + "Sub-agent" label,
-  // missing child id → non-clickable.
-  const clickable = childConversationId != null
-
-  const rowBody = (
-    <div className="min-w-0 flex-1 space-y-1">
-      {/* Name line: small icon inline with the name, then task id + status. */}
-      <div className="flex items-center gap-1.5">
-        <DelegationIdentityAvatar identity={identity} size="overlay" />
-        <DelegationIdentityName
-          identity={identity}
-          className="min-w-0 truncate text-xs font-semibold text-foreground"
-        />
-        {taskId && (
-          <span
-            className="shrink-0 font-mono text-2xs text-muted-foreground"
-            title={taskId}
-          >
-            #{taskId.slice(0, 8)}
-          </span>
-        )}
-        <StatusBadge status={status} errorCode={errorCode} />
-      </div>
-      {task && (
-        <div className="truncate text-2xs text-muted-foreground">{task}</div>
-      )}
-    </div>
-  )
-
-  return (
-    <>
-      {clickable ? (
-        <button
-          type="button"
-          data-testid="sub-agent-row"
-          onClick={() =>
-            viewerHost
-              ? viewerHost.open({ kind: "delegation", source })
-              : setDialogOpen(true)
-          }
-          className="flex w-full items-center gap-2 rounded-lg border bg-transparent px-2 py-1.5 text-left transition-colors hover:bg-muted/60"
-          // No aria-label: let the row content (agent name + task) name the
-          // button so screen readers can tell rows apart. `title` stays for the
-          // pointer tooltip.
-          title={t("openDetail")}
-        >
-          {rowBody}
-        </button>
-      ) : (
-        <div
-          data-testid="sub-agent-row"
-          className="flex w-full items-center gap-2 rounded-lg border bg-transparent px-2 py-1.5"
-        >
-          {rowBody}
-        </div>
-      )}
-      {viewerHost == null && childConversationId != null && (
-        <SubAgentSessionDialog
-          open={dialogOpen}
-          onOpenChange={setDialogOpen}
-          childConversationId={childConversationId}
-          childConnectionId={childConnectionId}
-          identity={identity}
-          kickoffTask={task}
-        />
-      )}
-    </>
   )
 })
