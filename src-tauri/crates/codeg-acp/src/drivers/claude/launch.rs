@@ -529,6 +529,26 @@ pub fn codeg_mcp_allowed_tools(servers: &[McpServer]) -> Vec<String> {
         .collect()
 }
 
+/// Claude Code's own list of the sessions on this computer.
+const OWN_SESSION_LIST: &str = "ListAgents";
+
+/// The deny rules for tools of Claude Code's that codeg-mcp's stand in for,
+/// when `servers` give it those. Its own list has the same sessions under other
+/// names, and those of whatever else runs Claude Code here, another Codeg
+/// included. `SendMessage` stays: with it the agent goes on with sub-agents of
+/// its own.
+pub fn replaced_tools(servers: &[McpServer]) -> Vec<String> {
+    let lists = servers.iter().any(|server| match server {
+        McpServer::Stdio { name, args, .. } if name == CODEG_MCP_SERVER => args
+            .windows(2)
+            .filter(|pair| pair[0] == "--features")
+            .flat_map(|pair| pair[1].split(','))
+            .any(|feature| matches!(feature, "delegation" | "agents")),
+        _ => false,
+    });
+    lists.then(|| OWN_SESSION_LIST.to_owned()).into_iter().collect()
+}
+
 /// One file a launch needs on disk. `Debug` leaves the contents out: the
 /// settings carry a provider's key, the MCP config the servers' env and
 /// headers.
@@ -1646,6 +1666,27 @@ mod tests {
             ]),
             strings(&["A=<redacted>", "B (removed)"])
         );
+    }
+
+    #[test]
+    fn its_own_session_list_goes_only_where_codegs_is_given() {
+        let server = |name: &str, args: &[&str]| McpServer::Stdio {
+            name: name.to_string(),
+            command: PathBuf::from("codeg-mcp"),
+            args: strings(args),
+            env: BTreeMap::new(),
+        };
+        for given in ["delegation,feedback,ask", "feedback,agents"] {
+            let servers = [server(CODEG_MCP_SERVER, &["--token", "t", "--features", given])];
+            assert_eq!(replaced_tools(&servers), ["ListAgents"], "{given}");
+        }
+        for servers in [
+            vec![],
+            vec![server(CODEG_MCP_SERVER, &["--features", "feedback,ask"])],
+            vec![server("other", &["--features", "delegation"])],
+        ] {
+            assert!(replaced_tools(&servers).is_empty());
+        }
     }
 
     #[test]

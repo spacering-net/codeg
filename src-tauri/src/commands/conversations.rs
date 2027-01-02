@@ -1584,14 +1584,14 @@ pub async fn get_folder_conversation_with_live_core(
         if let (Some(read), Some(parsed)) = (&current, parsed_title.as_deref().map(str::trim)) {
             if !parsed.is_empty() && detail.summary.title.as_deref() != Some(parsed) {
                 match conversation_service::refresh_read_title(conn, read, parsed).await {
-                    Ok(true) => {
-                        detail.summary.title = Some(parsed.to_string());
+                    Ok(Some(written)) => {
                         upserted = true;
                         chat_channel_manager
-                            .sync_conversation_title(conn, conversation_id, parsed)
+                            .sync_conversation_title(conn, conversation_id, &written)
                             .await;
+                        detail.summary.title = Some(written);
                     }
-                    Ok(false) => {}
+                    Ok(None) => {}
                     Err(e) => tracing::error!(
                         "[conversations] auto-title refresh failed for {conversation_id}: {e}"
                     ),

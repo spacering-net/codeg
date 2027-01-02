@@ -121,7 +121,7 @@ INSTA_UPDATE=auto cargo test --features test-utils                     # 根包�
 2. **报告只交给派它的会话**：它最后一次工具调用之后的文字，做完自动送回，没有轮询、没有抄送。「做完」指它停下了，而且它叫起来的（它派出的，和它用消息叫起来的同级）也都停下了。
 3. **其它都是一次性的消息**，要回就再发一条。能发给任何打开着的普通会话，不看权限，做不做由收到的会话自己判断；看板、自动化、助手、命令行跑的会话不收。
 
-给智能体看的话（工具说明、返回、`render.rs`）是拿真实的 Claude Code 和 Codex 试出来的，改措辞前先想清楚；`src/lib/agent-tools.ts` 靠其中几个开头词判断状态。旧的五个委派工具只在历史解析和旧卡片里还认得：
+给智能体看的话（工具说明、返回、`render.rs`）是拿真实的 Claude Code 和 Codex 试出来的，改措辞前先想清楚；`src/lib/agent-tools.ts` 靠其中几个开头词判断状态。Claude Code 自带的 `ListAgents` 按整台电脑列会话（别的 Codeg 的也在内），给了 `list_agents` 的会话里用 deny 规则拿掉它（`drivers/claude/launch.rs`）。旧的五个委派工具只在历史解析和旧卡片里还认得：
 
 - **以数据库为准，四张表**：`collab_session`（会话在哪棵树）、`collab_run`（一轮：从交代到报告）、`collab_message`（智能体之间的每条消息）、`pending_question`（没答的提问，工具调用返回后还在）。只由 `codeg-core` 的 `collab_service.rs`、`pending_question_service.rs` 写；先写库，再动连接。
 - **一棵树一个进程负责**：桌面和服务器可能共用一个数据库，谁负责由 `codeg-core/src/runtimes.rs` 的文件锁判断；别的进程只写库，负责的那个每 2 秒看一次。

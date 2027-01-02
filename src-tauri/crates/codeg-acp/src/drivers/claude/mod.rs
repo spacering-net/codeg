@@ -77,8 +77,8 @@ use tokio::sync::{oneshot, watch};
 
 use self::control::{check_version, ControlChannel, InitializeRequest, InitializeResponse};
 use self::launch::{
-    codeg_mcp_allowed_tools, new_files_dir, ClaudeLaunch, ClaudeSessionPlan, ConfigDirTranscripts,
-    LaunchFiles, SessionStart, StartArgs, CONFIG_DIR_VAR, ENTRYPOINT_VAR,
+    codeg_mcp_allowed_tools, new_files_dir, replaced_tools, ClaudeLaunch, ClaudeSessionPlan,
+    ConfigDirTranscripts, LaunchFiles, SessionStart, StartArgs, CONFIG_DIR_VAR, ENTRYPOINT_VAR,
 };
 use self::limits::LimitContext;
 use self::options::Options;
@@ -772,8 +772,8 @@ impl ClaudeDriver {
             start,
             permission_mode: requested_mode(&open.initial_options),
             // The user's own rules reach the CLI through its settings
-            // (`--setting-sources`); Codeg has none to add.
-            deny_rules: Vec::new(),
+            // (`--setting-sources`).
+            deny_rules: replaced_tools(&open.mcp_servers),
             append_system_prompt: open.instructions.clone(),
             mcp_servers: open.mcp_servers.clone(),
             allowed_tools: codeg_mcp_allowed_tools(&open.mcp_servers),

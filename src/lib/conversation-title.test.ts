@@ -88,9 +88,9 @@ describe("formatConversationTitle", () => {
     ).toBe("dir")
   })
 
-  it("leaves an unterminated/partial link as-is", () => {
+  it("reduces a link an agent cut off to its label, and no other brackets", () => {
     expect(formatConversationTitle("[oops no close](file:///x")).toBe(
-      "[oops no close](file:///x"
+      "oops no close"
     )
     expect(formatConversationTitle("just [brackets]")).toBe("just [brackets]")
   })
@@ -149,7 +149,9 @@ describe("formatConversationTitle", () => {
     // Repeated unterminated angle destinations: each `<…` must stop at the next
     // `<` rather than scanning to EOF, or this is quadratic.
     const angleAttack = "[a](<".repeat(50_000)
-    expect(formatConversationTitle(angleAttack)).toBe(angleAttack)
+    expect(formatConversationTitle(angleAttack)).toBe(
+      `${"[a](<".repeat(49_999)}a`
+    )
     // A genuine link after a long prose prefix is still folded.
     const prefix = "x".repeat(50_000)
     expect(formatConversationTitle(`${prefix} [a](file:///a)`)).toBe(

@@ -1499,6 +1499,48 @@ pub fn fold_reference_links(text: &str) -> String {
     out
 }
 
+/// What the destination of a reference begins with.
+const REFERENCE_SCHEMES: [&str; 4] = ["codeg://", "file://", "http://", "https://"];
+
+/// `text`, which ends in the middle of a reference link, with the label in
+/// place of what is there of it: `… [@Pi · low](codeg://agent`. Mirrors
+/// `foldCutReferenceLink` in `src/lib/reference-link.ts`.
+fn fold_cut_reference_link(text: &str) -> String {
+    let whole = || text.to_owned();
+    let Some((before, rest)) = text.rsplit_once('[').filter(|(before, _)| !before.ends_with('\\'))
+    else {
+        return whole();
+    };
+    if let Some((label, destination)) = rest.split_once("](").filter(|(label, _)| !label.is_empty())
+    {
+        let destination = destination.strip_prefix('<').unwrap_or(destination);
+        // Whoever cut it may say so.
+        let destination = destination.trim_end_matches(['.', '…']);
+        let known = REFERENCE_SCHEMES
+            .iter()
+            .any(|scheme| destination.starts_with(scheme) || scheme.starts_with(destination));
+        if !known || destination.contains([')', '>']) {
+            return whole();
+        }
+        let label: Vec<char> = label.chars().collect();
+        return format!("{before}{}", unescape_reference_label(&label));
+    }
+    // Cut in its label, which begins like this for an agent and an assistant.
+    let label = rest.strip_suffix(']').unwrap_or(rest);
+    if !label.starts_with('@') || label.contains([']', ')']) {
+        return whole();
+    }
+    let label = if label == "@" { "" } else { label };
+    format!("{before}{label}").trim_end().to_owned()
+}
+
+/// The title an agent gave a session, as it reads: some name one after its
+/// first message and cut that wherever so many characters end, in the middle
+/// of a reference link as well.
+pub fn title_in_words(title: &str) -> String {
+    fold_cut_reference_link(&fold_reference_links(title))
+}
+
 /// Derive a conversation title from a user's first message: fold inline
 /// reference links to their labels, then cap the length. Folding first ensures a
 /// `[name](file://<long path>)` mention becomes `name` instead of a raw — and,
@@ -3338,7 +3380,7 @@ mod tests {
     use super::{
         backfill_turn_durations, fold_reference_links, infer_context_window_max_tokens,
         is_safe_subagent_id, latest_turn_total_usage_tokens, merge_context_window_stats,
-        path_eq_for_matching, subagent_transcript_paths, title_from_user_text,
+        path_eq_for_matching, subagent_transcript_paths, title_from_user_text, title_in_words,
     };
     use crate::models::{MessageTurn, SessionStats, TurnRole, TurnUsage};
 
@@ -3663,6 +3705,31 @@ mod tests {
             fold_reference_links("compare [a.ts](file:///a.ts) and [b.ts](file:///b.ts)"),
             "compare a.ts and b.ts"
         );
+    }
+
+    /// The same cases as `reference-link.test.ts`.
+    #[test]
+    fn a_title_cut_in_a_reference_reads_as_its_label() {
+        for (title, words) in [
+            (
+                "[@Codex CLI](codeg://agent/codex) [@Pi · low](codeg://agent",
+                "@Codex CLI @Pi · low",
+            ),
+            ("调用 [@Codex](codeg://agent/codex) [@Pi](", "调用 @Codex @Pi"),
+            ("see [@Codex CL", "see @Codex CL"),
+            ("see [@Codex CLI]", "see @Codex CLI"),
+            ("see [@", "see"),
+            ("what is [a (1).png](<file:///tmp/a (1", "what is a (1).png"),
+            ("look [a.png](file:///Users/x/new...", "look a.png"),
+            ("ask [@Pi](cod...", "ask @Pi"),
+            // Nothing of the kind.
+            ("fix [WIP] the page", "fix [WIP] the page"),
+            ("call f[0](x", "call f[0](x"),
+            ("a list [1, 2", "a list [1, 2"),
+            ("plain", "plain"),
+        ] {
+            assert_eq!(title_in_words(title), words, "{title}");
+        }
     }
 
     #[test]

@@ -1118,44 +1118,74 @@ pub async fn refresh_auto_title(
     let row = Condition::all()
         .add(conversation::Column::Id.eq(conversation_id))
         .add(conversation::Column::DeletedAt.is_null());
-    write_auto_title(conn, conversation_id, row, &title).await
+    Ok(write_auto_title(conn, conversation_id, row, &title).await?.is_some())
 }
 
 /// [`refresh_auto_title`] with the title a reader found in the session it read.
+/// Returns what was written, when anything was.
 pub async fn refresh_read_title(
     conn: &DatabaseConnection,
     read: &ReadFrom,
     title: &str,
-) -> Result<bool, DbError> {
+) -> Result<Option<String>, DbError> {
     write_auto_title(conn, read.conversation_id, read.still_on_it(), title).await
 }
 
+/// A title an agent gave a session, as the row takes it on.
+struct AutoTitle {
+    words: String,
+    /// It has a reference link in it: that is the first message itself, as it
+    /// was sent and maybe cut short. The row was named after that already, and
+    /// may have more of it.
+    is_first_message: bool,
+}
+
+impl AutoTitle {
+    fn of(given: &str) -> Option<Self> {
+        let given = given.trim();
+        let words = crate::parsers::title_in_words(given).trim().to_owned();
+        (!words.is_empty()).then(|| Self {
+            is_first_message: words != given,
+            words,
+        })
+    }
+}
+
 /// The UPDATE of [`refresh_auto_title`], on `row`, a condition that names
-/// `conversation_id`.
+/// `conversation_id`. Returns what it wrote, when it did.
 async fn write_auto_title(
     conn: &DatabaseConnection,
     conversation_id: i32,
     row: Condition,
     title: &str,
-) -> Result<bool, DbError> {
+) -> Result<Option<String>, DbError> {
     use sea_orm::sea_query::Expr;
-    let title = title.trim();
-    if title.is_empty() {
-        return Ok(false);
-    }
+    let Some(title) = AutoTitle::of(title) else {
+        return Ok(None);
+    };
+    let other = match title.is_first_message {
+        false => conversation::Column::Title.ne(title.words.as_str()),
+        true => Expr::cust_with_values(
+            "substr(title, 1, ?) <> ?",
+            [
+                sea_orm::Value::from(title.words.chars().count() as i64),
+                sea_orm::Value::from(title.words.as_str()),
+            ],
+        ),
+    };
     let res = conversation::Entity::update_many()
-        .col_expr(conversation::Column::Title, Expr::value(title))
+        .col_expr(conversation::Column::Title, Expr::value(title.words.as_str()))
         .filter(row)
         .filter(conversation::Column::TitleLocked.eq(false))
         .filter(never_left_its_first_session(conversation_id))
         .filter(
             sea_orm::Condition::any()
                 .add(conversation::Column::Title.is_null())
-                .add(conversation::Column::Title.ne(title)),
+                .add(other),
         )
         .exec(conn)
         .await?;
-    Ok(res.rows_affected > 0)
+    Ok((res.rows_affected > 0).then_some(title.words))
 }
 
 /// First-prompt seed: write `title` ONLY when the row is unlocked AND still
@@ -1328,11 +1358,16 @@ async fn refresh_codex_auto_title_candidate(
 ) -> Result<bool, DbError> {
     use sea_orm::sea_query::Expr;
 
-    let title = title.trim();
-    let Some(external_id) = candidate.external_id.as_deref() else {
+    let (Some(title), Some(external_id)) =
+        (AutoTitle::of(title), candidate.external_id.as_deref())
+    else {
         return Ok(false);
     };
-    if title.is_empty() || candidate.title.as_deref() == Some(title) {
+    let has_it = candidate.title.as_deref().is_some_and(|old| match title.is_first_message {
+        true => old.starts_with(&title.words),
+        false => old == title.words,
+    });
+    if has_it {
         return Ok(false);
     }
 
@@ -1341,7 +1376,7 @@ async fn refresh_codex_auto_title_candidate(
         None => conversation::Column::Title.is_null(),
     };
     let res = conversation::Entity::update_many()
-        .col_expr(conversation::Column::Title, Expr::value(title))
+        .col_expr(conversation::Column::Title, Expr::value(title.words))
         .filter(conversation::Column::Id.eq(candidate.id))
         .filter(conversation::Column::AgentType.eq(AgentType::Codex.as_wire().into_owned()))
         .filter(conversation::Column::ExternalId.eq(external_id))
@@ -4763,7 +4798,8 @@ mod tests {
     async fn a_reader_writes(db: &crate::db::AppDatabase, id: i32, read: &ReadFrom) -> bool {
         let title = refresh_read_title(&db.conn, read, "read title")
             .await
-            .expect("title");
+            .expect("title")
+            .is_some();
         let model = seed_model_if_empty(&db.conn, read, "read-model")
             .await
             .expect("model");
@@ -4933,6 +4969,33 @@ mod tests {
             !summary.title_locked,
             "auto refresh must NOT lock — the title stays eligible for future refreshes"
         );
+    }
+
+    /// Some agents call a session by its first message, as it was sent and cut
+    /// short: in the middle of a reference link, when one is there.
+    #[tokio::test]
+    async fn the_first_message_cut_short_takes_no_titles_place() {
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-title-cut").await;
+        let row = create(&db.conn, folder, AgentType::ClaudeCode, None, None).await.expect("create");
+        let cut = "[@Codex CLI](codeg://agent/codex) [@Pi · low](codeg://agent";
+        let titled = |title: &str| refresh_auto_title(&db.conn, row.id, title.to_owned());
+        let now = || async { get_by_id(&db.conn, row.id).await.expect("get").title };
+        // Better than none.
+        assert!(titled(cut).await.unwrap());
+        assert_eq!(now().await.as_deref(), Some("@Codex CLI @Pi · low"));
+        assert!(!titled(cut).await.unwrap());
+
+        let whole = "@Codex CLI @Pi · low build me a page";
+        assert!(titled(whole).await.unwrap());
+        for cut in [cut, "[@Codex CLI](codeg://agent/codex) [@Pi · low](cod..."] {
+            assert!(!titled(cut).await.unwrap(), "the row has all of it: {cut}");
+        }
+        assert_eq!(now().await.as_deref(), Some(whole));
+        // A name of the agent's own does, be it how the message begins.
+        assert!(titled("@Codex CLI").await.unwrap());
+        assert!(titled("[@Pi](codeg://agent/pi) again").await.unwrap());
+        assert_eq!(now().await.as_deref(), Some("@Pi again"));
     }
 
     #[tokio::test]
@@ -5571,6 +5634,25 @@ mod tests {
         );
         let current = get_by_id(&db.conn, row.id).await.expect("read current row");
         assert_eq!(current.title.as_deref(), Some("old title"));
+    }
+
+    /// Nor does the index take its place, each time the list is read.
+    #[tokio::test]
+    async fn refresh_codex_auto_title_candidate_keeps_the_whole_first_message() {
+        let db = fresh_in_memory_db().await;
+        let folder = seed_folder(&db, "/tmp/codeg-codex-index-cut").await;
+        let whole = Some("@Pi build me a page".to_owned());
+        let row = create(&db.conn, folder, AgentType::Codex, whole, None).await.expect("create");
+        bind_external_id(&db.conn, row.id, "session-cut", &[]).await.expect("bind");
+        let candidate = raw_row(&db.conn, row.id).await;
+        for (title, wrote) in [
+            ("[@Pi](codeg://agent/pi)", false),
+            ("[@Pi](codeg://agent/pi) build me", false),
+            ("A page", true),
+        ] {
+            let done = refresh_codex_auto_title_candidate(&db.conn, &candidate, title).await;
+            assert_eq!(done.expect("refresh"), wrote, "{title}");
+        }
     }
 
     #[tokio::test]
