@@ -1,10 +1,16 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { MobileUiProvider } from "@/contexts/mobile-ui-context"
 import {
   GLOBAL_COMMANDS_STORAGE_KEY,
   createGlobalCommand,
 } from "@/lib/global-commands"
+import { listFolderCommands } from "@/lib/api"
 import type { FolderCommand } from "@/lib/types"
+import {
+  resetAppWorkspaceStore,
+  useAppWorkspaceStore,
+} from "@/stores/app-workspace-store"
 import {
   commandLinkKey,
   useCommandTerminalLinkStore,
@@ -102,6 +108,7 @@ describe("CommandDropdown", () => {
     h.isLocal = false
     h.hostCommands = null
     h.tabs = []
+    resetAppWorkspaceStore()
     useCommandTerminalLinkStore.setState({ links: {} })
     localStorage.clear()
   })
@@ -306,5 +313,71 @@ describe("CommandDropdown", () => {
       window.dispatchEvent(new StorageEvent("storage", { key: null }))
     })
     expect(await screen.findByText("addCommand")).toBeInTheDocument()
+  })
+
+  it("falls back to a known regular project folder on mobile outside a project tab", async () => {
+    h.folder = { id: 99, path: "/internal/chat", kind: "chat" } as never
+    h.hostCommands = [{ ...hostCommand(5, "pnpm dev"), folder_id: 12 }]
+    useAppWorkspaceStore.setState({
+      activeFolderId: 99,
+      folders: [
+        { id: 12, name: "proj", path: "/work/proj", kind: "regular" },
+      ] as never,
+      allFolders: [
+        { id: 12, name: "proj", path: "/work/proj", kind: "regular" },
+        { id: 99, name: "chat", path: "/internal/chat", kind: "chat" },
+      ] as never,
+      conversations: [],
+    })
+    render(
+      <MobileUiProvider>
+        <CommandDropdown />
+      </MobileUiProvider>
+    )
+    fireEvent.click(await screen.findByTitle("runCommandTitle"))
+    await waitFor(() =>
+      expect(h.create).toHaveBeenCalledWith("host-5", "pnpm dev", 5, {
+        workingDir: "/work/proj",
+        folderId: 12,
+      })
+    )
+    expect(useCommandTerminalLinkStore.getState().links).toEqual({
+      [commandLinkKey(12, 5)]: "launched-terminal",
+    })
+  })
+
+  it("offers none of the last project's commands once the fallback moves on", async () => {
+    h.folder = { id: 99, path: "/internal/chat", kind: "chat" } as never
+    h.hostCommands = [{ ...hostCommand(5, "make deploy"), folder_id: 12 }]
+    const folders = [
+      { id: 12, name: "a", path: "/work/a", kind: "regular" },
+      { id: 13, name: "b", path: "/work/b", kind: "regular" },
+    ]
+    const ended = (folder_id: number, updated_at: string) =>
+      ({ id: folder_id, folder_id, updated_at }) as never
+    useAppWorkspaceStore.setState({
+      folders: folders as never,
+      allFolders: folders as never,
+      conversations: [ended(12, "2026-12-30T10:00:00Z")],
+    })
+    render(
+      <MobileUiProvider>
+        <CommandDropdown />
+      </MobileUiProvider>
+    )
+    await screen.findByTitle("runCommandTitle")
+    // A conversation in b goes on by itself; b's commands cannot be read.
+    vi.mocked(listFolderCommands).mockRejectedValueOnce(new Error("offline"))
+    vi.spyOn(console, "error").mockImplementationOnce(() => {})
+    await act(async () => {
+      useAppWorkspaceStore.setState({
+        conversations: [
+          ended(12, "2026-12-30T10:00:00Z"),
+          ended(13, "2026-12-31T10:00:00Z"),
+        ],
+      })
+    })
+    expect(screen.queryByTitle("runCommandTitle")).toBeNull()
+    expect(screen.getByText("addCommand")).toBeInTheDocument()
   })
 })

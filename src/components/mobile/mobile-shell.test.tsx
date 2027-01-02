@@ -7,6 +7,18 @@ const h = vi.hoisted(() => ({
   viewerOpen: false,
   hostMounts: 0,
   hits: [] as ConversationSearchHit[],
+  setTerminalOpen: null as null | ((open: boolean) => void),
+}))
+// No terminals, unless a test wants to hear the sheet put away.
+vi.mock("@/contexts/terminal-context", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/contexts/terminal-context")>()),
+  useOptionalTerminalContext: () =>
+    h.setTerminalOpen && {
+      isOpen: false,
+      tabs: [],
+      exitedTerminals: new Set(),
+      setOpen: h.setTerminalOpen,
+    },
 }))
 vi.mock("sonner", () => ({ toast: { error: h.toastError } }))
 // Asked by the conversations' list and the empty screen beside it; each has
@@ -171,6 +183,7 @@ beforeEach(() => {
   h.viewerOpen = false
   h.hostMounts = 0
   h.hits = []
+  h.setTerminalOpen = null
   localStorage.removeItem("codeg:mobile-list-hidden")
   resetAppWorkspaceStore()
   useAppWorkspaceStore.setState({
@@ -312,6 +325,49 @@ describe("MobileShell", () => {
     expect(address()).toBe("/mobile?tab=settings")
     unmount()
     expect(openInMobileSettings({ section: "agents" })).toBe(false)
+  })
+
+  it("puts the terminal's sheet away for what is opened under it", () => {
+    const setOpen = vi.fn()
+    h.setTerminalOpen = setOpen
+    const go = (search: string) =>
+      act(() => {
+        window.history.replaceState(null, "", `/mobile${search}`)
+        window.dispatchEvent(new PopStateEvent("popstate"))
+      })
+    window.history.replaceState(
+      null,
+      "",
+      "/mobile?tab=conversations&v=new&chat=1"
+    )
+    const { rerender } = renderShell()
+    // A terminal restored with the page stays; so does one opened over a
+    // draft, which becomes its conversation once sent.
+    go("?tab=conversations&v=conv&id=42")
+    expect(setOpen).not.toHaveBeenCalled()
+    // Another conversation (a notification's), pushed over a draft too.
+    go("?tab=conversations&v=conv&id=43")
+    expect(setOpen.mock.calls).toEqual([[false]])
+    go("?tab=conversations&v=new&chat=1")
+    setOpen.mockClear()
+    act(() => {
+      window.history.pushState(
+        { codegMobileDepth: 1 },
+        "",
+        "/mobile?tab=conversations&v=conv&id=44"
+      )
+      window.dispatchEvent(new PopStateEvent("popstate"))
+    })
+    expect(setOpen.mock.calls).toEqual([[false]])
+    // A page or file opened from a link in the terminal.
+    setOpen.mockClear()
+    h.viewerOpen = true
+    rerender(
+      <NextIntlClientProvider locale="en" messages={enMessages}>
+        <MobileShell />
+      </NextIntlClientProvider>
+    )
+    expect(setOpen.mock.calls).toEqual([[false]])
   })
 
   it("keeps --kb-inset on the root", () => {

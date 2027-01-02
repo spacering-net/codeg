@@ -7,10 +7,13 @@ import {
   PersonalAgentPage,
   PersonalAgentPageTitle,
 } from "@/components/personal-agent/personal-agent-page"
+import { OverlayHostHiddenProvider } from "@/components/ui/overlay-host-hidden"
+import { useOptionalTerminalContext } from "@/contexts/terminal-context"
 import { usePersonalAgentUi } from "@/stores/personal-agent-ui-store"
 
 import type { MobileView } from "../mobile-location"
 import { useMobileNavigator } from "../mobile-navigator"
+import { MobileTerminalButton } from "../mobile-terminal-drawer"
 import {
   MOBILE_CHROME_BUTTON,
   MOBILE_CHROME_ICON,
@@ -34,6 +37,8 @@ export function MobileAssistantChatScreen({
 }) {
   const nav = useMobileNavigator()
   const viewBot = usePersonalAgentUi((s) => s.viewBot)
+  // The terminal's sheet over it: what it says meanwhile is not seen.
+  const terminalOpen = useOptionalTerminalContext()?.isOpen ?? false
 
   // The address's assistant: on arriving, and whenever the address names
   // another — a row picked in the list beside this screen, or back and
@@ -64,14 +69,22 @@ export function MobileAssistantChatScreen({
         onBack={nav.back}
         title={<PersonalAgentPageTitle />}
         actions={
-          <PersonalAgentChromeActions
-            buttonClassName={MOBILE_CHROME_BUTTON}
-            iconClassName={MOBILE_CHROME_ICON}
-          />
+          <>
+            <MobileTerminalButton
+              className={MOBILE_CHROME_BUTTON}
+              iconClassName={MOBILE_CHROME_ICON}
+            />
+            <PersonalAgentChromeActions
+              buttonClassName={MOBILE_CHROME_BUTTON}
+              iconClassName={MOBILE_CHROME_ICON}
+            />
+          </>
         }
       />
       <div className="min-h-0 flex-1">
-        <PersonalAgentPage />
+        <OverlayHostHiddenProvider hidden={terminalOpen}>
+          <PersonalAgentPage />
+        </OverlayHostHiddenProvider>
       </div>
     </>
   )

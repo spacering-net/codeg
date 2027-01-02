@@ -51,11 +51,16 @@ import {
 } from "./mobile-location"
 import {
   MobileNavigatorProvider,
+  mobileEntryDepth,
   useMobileNavActions,
   useMobileNavigator,
 } from "./mobile-navigator"
 import { MOBILE_TAB_BAR_INSET, MobileTabBar } from "./mobile-tab-bar"
 import { MobileTabRail } from "./mobile-tab-rail"
+import {
+  MobileTerminalDrawer,
+  useMobileTerminalActions,
+} from "./mobile-terminal-drawer"
 import { MobileSearchScreen } from "./search/mobile-search-screen"
 import { sourceSub } from "./settings/agents/agent-levels"
 import { MobileSettingsScreen } from "./settings/mobile-settings-screen"
@@ -108,6 +113,7 @@ export function MobileShell() {
     <MobileLayoutProvider layout={layout}>
       <MobileNavigatorProvider>
         <MobileShellLayout />
+        <MobileTerminalDrawer />
         <MobileDeepLink />
         <MobileSettingsOpener />
         <MobileRouteBridge />
@@ -251,9 +257,43 @@ function MobileShellLayout() {
   // keyboard): a new conversation, the list, a conversation's files. After
   // whatever handled the key already (a terminal's own).
   const { shortcuts } = useShortcutSettings()
+  const {
+    available: terminalAvailable,
+    toggleTerminalDrawer,
+    closeTerminalDrawer,
+  } = useMobileTerminalActions()
+
+  // The terminal's sheet stands over every screen: another one brought up
+  // under it (a notification tapped, a page's toast), or a page or file
+  // opened from a link in it, would be out of sight. Not a draft becoming
+  // its conversation once sent (in the same entry; another conversation is
+  // pushed above it): that is the screen it was opened over.
+  const place = mobileHref(nav.location)
+  const placeView = view?.v ?? null
+  const lastPlace = useRef<{ place: string; draftAt: number | null } | null>(
+    null
+  )
+  useEffect(() => {
+    const was = lastPlace.current
+    const depth = mobileEntryDepth()
+    lastPlace.current = { place, draftAt: placeView === "new" ? depth : null }
+    if (was === null || was.place === place) return
+    if (placeView === "conv" && was.draftAt === depth) return
+    closeTerminalDrawer()
+  }, [place, placeView, closeTerminalDrawer])
+  useEffect(() => {
+    if (viewerOpen) closeTerminalDrawer()
+  }, [viewerOpen, closeTerminalDrawer])
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return
+      if (matchShortcutEvent(e, shortcuts.toggle_terminal)) {
+        if (!terminalAvailable) return
+        e.preventDefault()
+        toggleTerminalDrawer()
+        return
+      }
       if (matchShortcutEvent(e, shortcuts.new_conversation)) {
         e.preventDefault()
         newConversation()
@@ -273,7 +313,16 @@ function MobileShellLayout() {
     }
     document.addEventListener("keydown", onKeyDown)
     return () => document.removeEventListener("keydown", onKeyDown)
-  }, [shortcuts, newConversation, besideList, view, toggleList, onConversation])
+  }, [
+    shortcuts,
+    terminalAvailable,
+    toggleTerminalDrawer,
+    newConversation,
+    besideList,
+    view,
+    toggleList,
+    onConversation,
+  ])
 
   // What is on screen: on a phone, the tab root or the screen over it;
   // side by side, the list (unless put away, or the tasks' settings take

@@ -60,6 +60,7 @@ import { useTabActions, type TabItem } from "@/stores/tab-store"
 import { MobileActionSheet, type MobileAction } from "../mobile-action-sheet"
 import { MOBILE_ICON_BUTTON } from "../mobile-metrics"
 import { useMobileNavigator } from "../mobile-navigator"
+import { MobileTerminalButton } from "../mobile-terminal-drawer"
 import { MobileTopBar } from "../mobile-top-bar"
 import { setConversationCompleted } from "../rows/set-conversation-completed"
 import { MobileFilesDrawer } from "./mobile-files-drawer"
@@ -88,7 +89,9 @@ export function MobileConversationTopBar({
   onFilesPinnedChange,
 }: {
   tab: TabItem
-  /** Where its terminal opens: the conversation's working directory. */
+  /** Where its terminal opens: the conversation's working directory — a
+   *  chat's, its own hidden folder. None (an unsent chat): where any other
+   *  screen's terminal opens. */
   workingDir: string | null
   onBack: () => void
   /** "Files & changes" is open (the host's to know: it covers the
@@ -141,7 +144,7 @@ export function MobileConversationTopBar({
 
   const [sheetOpen, setSheetOpen] = useState(false)
   // Mounted from the first time it is asked for: until then nothing here
-  // reads the panel or the terminals.
+  // reads the panel.
   const [filesMounted, setFilesMounted] = useState(false)
   if (filesOpen && !filesMounted) setFilesMounted(true)
   const [renaming, setRenaming] = useState<{
@@ -291,6 +294,10 @@ export function MobileConversationTopBar({
           // A draft has them too: its folder's files and changes, and a
           // "⋯" that has nothing to act on until its first message.
           <>
+            <MobileTerminalButton
+              workingDir={workingDir}
+              folderId={tab.folderId}
+            />
             <button
               type="button"
               aria-label={t("files")}

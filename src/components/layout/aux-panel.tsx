@@ -569,6 +569,7 @@ export function AuxPanel({
                   onReselect={closePanel}
                   inScrollingRow={rowScrolls}
                   segment={phoneLayout}
+                  pressOnly
                 />
               ) : null}
               {/* Trailing drag region lets the empty part of the tab row move
@@ -633,6 +634,7 @@ function MobileAuxTabTrigger({
   onReselect,
   inScrollingRow,
   segment = false,
+  pressOnly = false,
 }: {
   /** One of the panel's tabs, or a host's extra one. */
   tab: string
@@ -648,6 +650,9 @@ function MobileAuxTabTrigger({
   /** A segment of the phone drawer's control: round, inside its round
    *  ends. */
   segment?: boolean
+  /** Picked by a press or Enter, not by the focus reaching it (an arrow key,
+   *  or what it opened giving the focus back, which would open it again). */
+  pressOnly?: boolean
 }) {
   const { triggerProps } = useTabReselect(selected, onReselect)
   return (
@@ -663,6 +668,8 @@ function MobileAuxTabTrigger({
             ? "shrink-0"
             : "shrink-0 group-data-horizontal/tabs:after:bottom-[-3px]")
       )}
+      // Radix picks a tab on focus unless the event is prevented.
+      onFocus={pressOnly ? (event) => event.preventDefault() : undefined}
       {...triggerProps}
     >
       {icon}

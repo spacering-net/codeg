@@ -47,6 +47,7 @@ import {
   useMobileNavActions,
 } from "../mobile-navigator"
 import { MOBILE_HEADER_BUTTON, MobileTabHeader } from "../mobile-tab-header"
+import { MobileTerminalButton } from "../mobile-terminal-drawer"
 import {
   MobileConversationRow,
   type ConversationRowData,
@@ -478,6 +479,7 @@ export function ConversationsScreen() {
             >
               <Search className={MOBILE_ICON} aria-hidden />
             </button>
+            <MobileTerminalButton />
             <button
               type="button"
               aria-label={t("filter.title")}

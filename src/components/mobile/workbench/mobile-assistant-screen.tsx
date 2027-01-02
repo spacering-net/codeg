@@ -19,6 +19,7 @@ import {
 } from "../mobile-navigator"
 import { MOBILE_ICON } from "../mobile-metrics"
 import { MOBILE_HEADER_BUTTON, MobileTabHeader } from "../mobile-tab-header"
+import { MobileTerminalButton } from "../mobile-terminal-drawer"
 
 /**
  * The assistants tab: the roster as a page of its own — the primary on top,
@@ -53,13 +54,16 @@ export function MobileAssistantScreen() {
       <MobileTabHeader
         title={t("tabs.assistant")}
         actions={
-          hidden ? null : (
-            <AssistantsSectionActions
-              dialogs={dialogs.api}
-              className={MOBILE_HEADER_BUTTON}
-              iconClassName={MOBILE_ICON}
-            />
-          )
+          <>
+            <MobileTerminalButton />
+            {hidden ? null : (
+              <AssistantsSectionActions
+                dialogs={dialogs.api}
+                className={MOBILE_HEADER_BUTTON}
+                iconClassName={MOBILE_ICON}
+              />
+            )}
+          </>
         }
       />
       <ScrollArea className="min-h-0 flex-1">

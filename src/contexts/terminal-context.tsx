@@ -204,6 +204,7 @@ function readTerminalSession(): {
 
 interface TerminalContextValue {
   isOpen: boolean
+  setOpen: (open: boolean) => void
   height: number
   minHeight: number
   maxHeight: number
@@ -219,12 +220,14 @@ interface TerminalContextValue {
   createTerminalInDirectory: (
     workingDir: string,
     title?: string,
-    shell?: string
+    shell?: string,
+    folderId?: number
   ) => Promise<string | null>
   createTerminalWithCommand: (
     title: string,
     command: string,
-    commandId?: number
+    commandId?: number,
+    target?: { workingDir: string; folderId: number }
   ) => Promise<string | null>
   closeTerminal: (id: string) => void
   closeOtherTerminals: (id: string) => void
@@ -234,6 +237,10 @@ interface TerminalContextValue {
 }
 
 const TerminalContext = createContext<TerminalContextValue | null>(null)
+
+export function useOptionalTerminalContext(): TerminalContextValue | null {
+  return useContext(TerminalContext)
+}
 
 export function useTerminalContext() {
   const ctx = useContext(TerminalContext)
@@ -479,8 +486,15 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
   }, [folderPath, currentFolderId, resolveTerminalShell])
 
   const createTerminalWithCommand = useCallback(
-    async (title: string, command: string, commandId?: number) => {
-      if (!folderPath) return null
+    async (
+      title: string,
+      command: string,
+      commandId?: number,
+      target?: { workingDir: string; folderId: number }
+    ) => {
+      const dir = target?.workingDir ?? folderPath
+      const targetFolderId = target?.folderId ?? currentFolderId
+      if (!dir) return null
 
       setIsOpen(true)
 
@@ -490,9 +504,9 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
         ...prev,
         {
           id,
-          folderId: currentFolderId,
+          folderId: targetFolderId,
           title,
-          workingDir: folderPath,
+          workingDir: dir,
           shell: resolveTerminalShell(),
           initialCommand: command,
           commandId,
@@ -506,7 +520,12 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
   )
 
   const createTerminalInDirectory = useCallback(
-    async (workingDir: string, title?: string, shell?: string) => {
+    async (
+      workingDir: string,
+      title?: string,
+      shell?: string,
+      folderId?: number
+    ) => {
       if (!workingDir) return null
 
       setIsOpen(true)
@@ -518,7 +537,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
         ...prev,
         {
           id,
-          folderId: currentFolderId,
+          folderId: folderId ?? currentFolderId,
           title: title ?? defaultTitle,
           workingDir,
           shell: resolveTerminalShell(shell),
@@ -678,6 +697,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
   const value = useMemo(
     () => ({
       isOpen,
+      setOpen: setIsOpen,
       height,
       minHeight: MIN_HEIGHT,
       maxHeight: MAX_HEIGHT,

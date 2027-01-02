@@ -13,6 +13,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { useActiveFolder } from "@/contexts/active-folder-context"
+import { useMobileUi } from "@/contexts/mobile-ui-context"
 import { useTerminalContext } from "@/contexts/terminal-context"
 import {
   bootstrapFolderCommandsFromPackageJson,
@@ -28,8 +29,13 @@ import {
   withoutGlobalIds,
 } from "@/lib/global-commands"
 import { getRemoteHostName, isLocalCommand } from "@/lib/local-command"
+import {
+  isRegularProjectFolder,
+  resolveKnownProjectTerminalTargetFromState,
+} from "@/lib/mobile-terminal-target"
 import { isDesktop, isRemoteDesktopMode } from "@/lib/transport"
 import type { FolderCommand } from "@/lib/types"
+import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import {
   commandLinkKey,
   resolveLiveCommandTerminalId,
@@ -58,7 +64,19 @@ function setSelectedCommandId(folderId: number, cmdId: number) {
 
 export function CommandDropdown() {
   const t = useTranslations("Folder.commandDropdown")
-  const { activeFolder: folder } = useActiveFolder()
+  const { activeFolder } = useActiveFolder()
+  const mobileUi = useMobileUi()
+  const fallbackFolder = useAppWorkspaceStore((s) => {
+    if (!mobileUi || isRegularProjectFolder(activeFolder)) return null
+    const target = resolveKnownProjectTerminalTargetFromState(s)
+    if (!target || target.folderId <= 0) return null
+    return s.allFolders.find((f) => f.id === target.folderId) ?? null
+  })
+  const folder =
+    isRegularProjectFolder(activeFolder) || !mobileUi
+      ? activeFolder
+      : fallbackFolder
+  const usingFallbackFolder = Boolean(folder && activeFolder?.id !== folder.id)
   const {
     createTerminalWithCommand,
     exitedTerminals,
@@ -243,11 +261,12 @@ export function CommandDropdown() {
         return
 
       selectCommand(cmd.id)
-      const terminalId = await createTerminalWithCommand(
-        cmd.name,
-        cmd.command,
-        cmd.id
-      )
+      const terminalId = usingFallbackFolder
+        ? await createTerminalWithCommand(cmd.name, cmd.command, cmd.id, {
+            workingDir: folderPath,
+            folderId,
+          })
+        : await createTerminalWithCommand(cmd.name, cmd.command, cmd.id)
       if (!terminalId) return
 
       setLink(linkKey, terminalId)
@@ -260,6 +279,7 @@ export function CommandDropdown() {
       selectCommand,
       setLink,
       t,
+      usingFallbackFolder,
     ]
   )
 
@@ -282,9 +302,17 @@ export function CommandDropdown() {
   )
 
   // The folder's own commands first, then the ones shown in every folder.
+  // On the phone the folder can change by itself (the latest conversation's),
+  // so the last one's are not offered while the new one's load: a tap would
+  // run them there.
   const allCommands = useMemo(
-    () => [...withoutGlobalIds(commands), ...globalCommands],
-    [commands, globalCommands]
+    () => [
+      ...withoutGlobalIds(
+        mobileUi ? commands.filter((c) => c.folder_id === folderId) : commands
+      ),
+      ...globalCommands,
+    ],
+    [commands, folderId, globalCommands, mobileUi]
   )
   const activeCmd = useMemo(
     () =>
