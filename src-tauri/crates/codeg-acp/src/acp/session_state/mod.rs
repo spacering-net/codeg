@@ -1189,11 +1189,18 @@ impl SessionState {
         // The delivery is of the prompt that waits, not of a turn the agent
         // began by itself ahead of it.
         let delivery_id = prompted.then(|| self.collab_delivery.take()).flatten();
+        // Why a prompt was turned down comes as an error beside the turn, in
+        // the words of the agent's service, which may quote a key. This turn's:
+        // one that starts clears the one before. Codeg's own have a code.
+        let turned_down = self.last_error.as_ref().filter(|_| stop_reason == "rejected");
+        let turned_down = turned_down
+            .filter(|error| error.code.is_none())
+            .map(|error| crate::acp::stderr_tail::sanitize_diagnostic(&error.message));
         self.ended_turns.push_back(crate::acp::collab::EndedTurn {
             delivery_id,
             prompted,
             stop_reason: stop_reason.to_owned(),
-            error: self.last_turn_error.clone(),
+            error: self.last_turn_error.clone().or(turned_down),
             reply: self.last_assistant_text.clone(),
             steps: self.finished_steps(),
             at: Utc::now(),

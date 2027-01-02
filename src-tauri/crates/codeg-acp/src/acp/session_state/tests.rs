@@ -2293,6 +2293,25 @@ fn an_ended_turn_is_kept_until_it_is_asked_for() {
     assert!(s.take_ended_turns().is_empty());
 }
 
+/// An agent told that another did not take its message, and not why, asked the
+/// next one of the same kind. A key its service quotes stays out of it.
+#[test]
+fn a_prompt_turned_down_says_why() {
+    let mut s = fresh_state();
+    for (stop_reason, why) in [("rejected", Some("No credit for sk-***.")), ("end_turn", None)] {
+        s.turn_in_flight = true;
+        s.apply_event(&AcpEvent::Error {
+            message: "No credit for sk-0123456789abcdef.".into(),
+            agent_type: "Kimi Code".into(),
+            code: None,
+            details: None,
+            terminal: false,
+        });
+        s.apply_event(&turn_ended(stop_reason));
+        assert_eq!(s.take_ended_turns()[0].error.as_deref(), why, "{stop_reason}");
+    }
+}
+
 #[test]
 fn turn_complete_captures_only_trailing_text_block() {
     // last_assistant_text (what an agent reports to the one that started
