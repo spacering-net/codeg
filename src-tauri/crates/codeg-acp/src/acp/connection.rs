@@ -1943,7 +1943,7 @@ fn transcript_dir_for(agent_type: AgentType) -> Option<&'static str> {
 /// Ensure a Codeg-owned transcript exists with its header. No-op for agents
 /// with native stores, and idempotent per session (a reconnect keeps the original
 /// header, so the session's original cwd/start time survive).
-fn record_transcript_header(agent_type: AgentType, session_id: &str, cwd: &str) {
+pub(crate) fn record_transcript_header(agent_type: AgentType, session_id: &str, cwd: &str) {
     drop(queue_transcript_header(agent_type, session_id, cwd, None));
 }
 
@@ -3360,6 +3360,8 @@ pub struct SpawnSeed {
     pub cli_root: Option<crate::cli_run::RootSeed>,
     /// The personal agent's own connection.
     pub personal_agent: bool,
+    /// Pre-warmed standby connection (silent until claimed by a real session).
+    pub standby: bool,
     /// The extensions' part of this launch (`ext_launch`): why it is started,
     /// and what `session.open.before` decided. `Default`: none.
     pub launch: crate::acp::ext_launch::LaunchExtensions,
@@ -3480,6 +3482,7 @@ pub async fn spawn_agent_connection(
     // The personal agent's connection, the same way: its tool group is decided
     // by the injection below, which reads this.
     initial_state.personal_agent = seed.personal_agent;
+    initial_state.standby = seed.standby;
     // What the extensions' session events name before the first prompt links
     // the row (resuming a saved conversation).
     initial_state.opened_conversation_id = seed.conversation_id;
@@ -12873,7 +12876,6 @@ async fn run_connection(
                 ).await?;
                 let preferred_mode_id =
                     mode_to_replay_after_gate(agent_type, preferred_mode_id.clone());
-                record_transcript_header(agent_type, &sid, &cwd.to_string_lossy());
                 emit_with_state(
                     &state,
                     &emitter_clone,
@@ -12882,6 +12884,12 @@ async fn run_connection(
                     },
                 )
                 .await;
+                // Check `standby` AFTER `SessionStarted` populates `external_id`
+                // so a concurrent `try_claim_standby` cannot race into the gap
+                // where neither side writes the transcript header.
+                if !state.read().await.standby {
+                    record_transcript_header(agent_type, &sid, &cwd.to_string_lossy());
+                }
                 emit_session_modes(&state, &emitter_clone, session.modes()).await;
                 if agent_type == AgentType::ZCode {
                     emit_with_state(&state, &emitter_clone, AcpEvent::ModeChanged {

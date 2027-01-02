@@ -365,6 +365,25 @@ export async function acpConnect(
 }
 
 /**
+ * Silently pre-warm a standby ACP connection for `(agentType, workingDir)` in
+ * the background so the next new conversation opens without waiting for
+ * subprocess startup and `session/new`. Returns whether a new warm-up started.
+ */
+export async function acpPrewarm(
+  agentType: AgentType,
+  workingDir?: string | null,
+  preferredModeId?: string | null,
+  preferredConfigValues?: Record<string, string> | null
+): Promise<boolean> {
+  return getTransport().call("acp_prewarm", {
+    agentType,
+    workingDir: workingDir ?? null,
+    preferredModeId: preferredModeId ?? null,
+    preferredConfigValues: preferredConfigValues ?? null,
+  })
+}
+
+/**
  * Record the composer's pending mode pick on a connection — never sent to the
  * agent; the tab applies it at its next send. `initial` = a draft's one-time
  * hand-over at its first send: applied only while no pick was made on the
@@ -662,16 +681,22 @@ export async function acpAnswerPlanApproval(
 export function acpDisconnect(connectionId: string): Promise<void>
 export function acpDisconnect(
   connectionId: string,
-  onlyIfIdle: true
+  onlyIfIdle: boolean,
+  recycle?: boolean
 ): Promise<boolean>
 export function acpDisconnect(
   connectionId: string,
-  onlyIfIdle?: true
+  onlyIfIdle?: boolean,
+  recycle?: boolean
 ): Promise<void | boolean> {
-  return getTransport().call(
-    "acp_disconnect",
-    onlyIfIdle ? { connectionId, onlyIfIdle } : { connectionId }
-  )
+  if (onlyIfIdle !== undefined || recycle !== undefined) {
+    return getTransport().call("acp_disconnect", {
+      connectionId,
+      ...(onlyIfIdle !== undefined ? { onlyIfIdle } : {}),
+      ...(recycle !== undefined ? { recycle } : {}),
+    })
+  }
+  return getTransport().call("acp_disconnect", { connectionId })
 }
 
 export async function acpTouchConnection(

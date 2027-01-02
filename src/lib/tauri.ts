@@ -120,6 +120,20 @@ export async function acpConnect(
   })
 }
 
+export async function acpPrewarm(
+  agentType: AgentType,
+  workingDir?: string | null,
+  preferredModeId?: string | null,
+  preferredConfigValues?: Record<string, string> | null
+): Promise<boolean> {
+  return invoke("acp_prewarm", {
+    agentType,
+    workingDir: workingDir ?? null,
+    preferredModeId: preferredModeId ?? null,
+    preferredConfigValues: preferredConfigValues ?? null,
+  })
+}
+
 export async function acpPrompt(
   connectionId: string,
   blocks: PromptInputBlock[]
@@ -168,8 +182,16 @@ export async function acpRespondPermission(
   })
 }
 
-export async function acpDisconnect(connectionId: string): Promise<void> {
-  return invoke("acp_disconnect", { connectionId })
+export async function acpDisconnect(
+  connectionId: string,
+  onlyIfIdle?: boolean,
+  recycle?: boolean
+): Promise<void | boolean> {
+  return invoke("acp_disconnect", {
+    connectionId,
+    ...(onlyIfIdle !== undefined ? { onlyIfIdle } : {}),
+    ...(recycle !== undefined ? { recycle } : {}),
+  })
 }
 
 export async function acpListConnections(): Promise<ConnectionInfo[]> {

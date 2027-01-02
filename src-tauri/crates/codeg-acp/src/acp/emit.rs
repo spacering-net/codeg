@@ -82,7 +82,7 @@ pub async fn emit_with_state_built<F>(
 where
     F: FnOnce(&mut SessionState) -> Option<AcpEvent>,
 {
-    let (envelope_arc, stream, evicted, turn_file_jobs) = {
+    let (envelope_arc, stream, evicted, turn_file_jobs, is_standby) = {
         let mut s = state.write().await;
         let Some(payload) = build(&mut s) else {
             return false;
@@ -96,8 +96,15 @@ where
         });
         let evicted = s.push_recent_event(Arc::clone(&envelope));
         let turn_file_jobs = std::mem::take(&mut s.turn_file_jobs);
-        (envelope, s.event_stream(), evicted, turn_file_jobs)
+        (envelope, s.event_stream(), evicted, turn_file_jobs, s.standby)
     };
+
+    // Standby pre-warm connections populate `SessionState` silently so the
+    // snapshot is ready the instant a tab claims them, without leaking events,
+    // toasts, or lifecycle writes to unattached consumers.
+    if is_standby {
+        return true;
+    }
 
     // Office auto-preview: confirm the files this turn's tool calls named.
     // Filesystem work, so off the session lock and off the async workers.
@@ -266,6 +273,31 @@ mod tests {
         assert!(
             rx.try_recv().is_err(),
             "non-status ACP events must not emit on conversation://changed"
+        );
+    }
+
+    #[tokio::test]
+    async fn emit_with_state_suppresses_external_broadcasts_while_standby() {
+        let state = fresh_state();
+        state.write().await.standby = true;
+        let broadcaster = Arc::new(WebEventBroadcaster::new());
+        let mut rx = broadcaster.subscribe();
+        let emitter = EventEmitter::test_web_only(broadcaster.clone());
+        let mut bus_rx = emitter.acp_event_bus().unwrap().subscribe();
+
+        emit_with_state(&state, &emitter, AcpEvent::SelectorsReady).await;
+
+        assert!(
+            state.read().await.selectors_ready,
+            "standby connections must still apply events to SessionState"
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "standby connections must not emit on global broadcaster"
+        );
+        assert!(
+            bus_rx.try_recv().is_err(),
+            "standby connections must not emit on internal event bus"
         );
     }
 }

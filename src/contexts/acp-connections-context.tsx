@@ -36,6 +36,7 @@ import {
 } from "@/lib/tool-call-lifecycle"
 import {
   acpConnect,
+  acpPrewarm,
   acpCursorTrustWorkspace,
   acpGetAgentStatus,
   acpPromptOutcome,
@@ -8270,6 +8271,20 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     ]
   )
 
+  const triggerStandbyPrewarm = useCallback(
+    (agentType: AgentType, workingDir: string | null | undefined) => {
+      if (!workingDir) return
+      const prefs = getSavedPrefsForConnect(agentType)
+      void acpPrewarm(
+        agentType,
+        workingDir,
+        prefs.modeId,
+        prefs.configValues
+      ).catch(() => {})
+    },
+    []
+  )
+
   const connect = useCallback(
     async (
       contextKey: string,
@@ -8461,9 +8476,26 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           ) {
             // A viewer doesn't own the backend connection — detach only, never
             // acpDisconnect (that would kill the owner's agent). Owners are
-            // disconnected normally before re-spawning under new params.
+            // disconnected normally before re-spawning under new params; a
+            // fully-initialized, unsent draft switching agents recycles into
+            // the backend standby pool so switching back is instant.
             if (!existing.isViewer) {
-              await acpDisconnect(existing.connectionId).catch(() => {})
+              // Recycle an unbound, fully-initialized, unsent draft connection
+              // back into the backend standby pool when switching agents so
+              // switching back is instant; pass `onlyIfIdle: false` so any
+              // non-pristine connection still disconnects unconditionally.
+              const canRecycle =
+                conversationId == null &&
+                existing.status === "connected" &&
+                existing.selectorsReady &&
+                !existing.hasPrompted &&
+                !existing.configStale &&
+                existing.agentType !== agentType
+              await (
+                canRecycle
+                  ? acpDisconnect(existing.connectionId, false, true)
+                  : acpDisconnect(existing.connectionId)
+              ).catch(() => {})
             }
             releaseConnectionRoute(existing.connectionId, contextKey)
             teardownAttachSubscription(contextKey)
@@ -8775,6 +8807,12 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
             }
           }
         }
+
+        // Opening an existing conversation in a folder warms a background
+        // standby connection for the next new conversation with this agent.
+        if (conversationId != null && conversationId > 0 && nextWorkingDir) {
+          triggerStandbyPrewarm(agentType, nextWorkingDir)
+        }
       } catch (err) {
         const pendingRequest = pendingConnectRequestsRef.current.get(contextKey)
         const superseded =
@@ -8860,6 +8898,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     [
       applyMappedEnvelope,
       bindConnectionRoute,
+      triggerStandbyPrewarm,
       captureIdentityBeforeRemoval,
       connectAsViewer,
       consumeBufferedEvents,
@@ -9284,6 +9323,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
         admittedOrThrow(
           await acpPromptOutcome(conn.connectionId, send.blocks, send.options)
         )
+        triggerStandbyPrewarm(conn.agentType, conn.workingDir)
       } catch (e) {
         // Same reasoning as `cancel`: the backend disowning this id proves the
         // local state is stale. Settle it (the caller still gets the error and
@@ -9296,7 +9336,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       }
       return true
     },
-    [markConnectionGone]
+    [markConnectionGone, triggerStandbyPrewarm]
   )
 
   // Never writes the new-conversation default: this mostly runs as a send's

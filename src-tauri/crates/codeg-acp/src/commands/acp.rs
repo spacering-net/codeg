@@ -13774,6 +13774,80 @@ pub async fn acp_connect(
     Ok(spawned.connection_id)
 }
 
+/// Shared core for `acp_prewarm` (desktop Tauri command and Axum web handler).
+///
+/// Silently warms a standby connection for `(agent_type, working_dir)` in the
+/// background if the agent is installed, enabled, and not already warm/warming.
+/// Never triggers an install or surfaces a user-facing error on failure.
+#[allow(clippy::too_many_arguments)]
+#[codeg_macros::boxed_async]
+pub async fn acp_prewarm_core(
+    manager: &ConnectionManager,
+    db: &AppDatabase,
+    data_dir: &std::path::Path,
+    agent_type: AgentType,
+    working_dir: Option<String>,
+    owner_window_label: String,
+    emitter: EventEmitter,
+    preferred_mode_id: Option<String>,
+    preferred_config_values: BTreeMap<String, String>,
+) -> Result<bool, AcpError> {
+    // Best-effort check: if the agent isn't installed or is disabled, silently
+    // decline prewarm instead of raising an error toast.
+    if verify_agent_installed(agent_type).await.is_err() {
+        return Ok(false);
+    }
+    let runtime_env = match build_session_runtime_env(db, agent_type, None, data_dir).await {
+        Ok(env) => env,
+        Err(_) => return Ok(false),
+    };
+    Ok(manager
+        .prewarm_agent(
+            agent_type,
+            working_dir,
+            runtime_env,
+            owner_window_label,
+            emitter,
+            preferred_mode_id,
+            preferred_config_values,
+        )
+        .await)
+}
+
+#[cfg(feature = "tauri-runtime")]
+#[cfg_attr(feature = "tauri-runtime", tauri::command)]
+#[allow(clippy::too_many_arguments)]
+#[codeg_macros::boxed_async]
+pub async fn acp_prewarm(
+    agent_type: AgentType,
+    working_dir: Option<String>,
+    preferred_mode_id: Option<String>,
+    preferred_config_values: Option<BTreeMap<String, String>>,
+    manager: State<'_, ConnectionManager>,
+    db: State<'_, AppDatabase>,
+    app_handle: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<bool, AcpError> {
+    let app_data_dir = app_handle
+        .path()
+        .app_data_dir()
+        .map(|p| crate::paths::resolve_effective_data_dir(&p))
+        .unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let emitter = EventEmitter::from_app(&app_handle);
+    acp_prewarm_core(
+        &manager,
+        &db,
+        &app_data_dir,
+        agent_type,
+        working_dir,
+        window.label().to_string(),
+        emitter,
+        preferred_mode_id,
+        preferred_config_values.unwrap_or_default(),
+    )
+    .await
+}
+
 /// Record the composer's pending mode pick on a connection (never sent to the
 /// agent; the tab applies it at its next send). `initial` = a draft's
 /// one-time hand-over at its first send. Returns whether it applied.
@@ -14098,20 +14172,43 @@ pub async fn acp_answer_plan_approval(
         .await
 }
 
+/// Shared core for `acp_disconnect` (desktop Tauri command and Axum web handler).
+///
+/// Passive idle releases (`only_if_idle == true`, unless `recycle == Some(false)`)
+/// and explicit recycle requests (`recycle == Some(true)`) attempt to park a
+/// pristine, unused draft connection into the standby pool before falling back
+/// to teardown.
+#[codeg_macros::boxed_async]
+pub async fn acp_disconnect_core(
+    manager: &ConnectionManager,
+    connection_id: &str,
+    only_if_idle: bool,
+    recycle: Option<bool>,
+) -> Result<Option<bool>, AcpError> {
+    if recycle == Some(true) || (only_if_idle && recycle != Some(false)) {
+        return manager
+            .recycle_or_release(connection_id, only_if_idle)
+            .await
+            .map(Some);
+    }
+    if only_if_idle {
+        return manager
+            .release_idle(connection_id, chrono::Utc::now())
+            .await
+            .map(Some);
+    }
+    manager.disconnect(connection_id).await.map(|()| None)
+}
+
 #[cfg(feature = "tauri-runtime")]
 #[cfg_attr(feature = "tauri-runtime", tauri::command)]
 pub async fn acp_disconnect(
     connection_id: String,
     only_if_idle: Option<bool>,
+    recycle: Option<bool>,
     manager: State<'_, ConnectionManager>,
 ) -> Result<Option<bool>, AcpError> {
-    if only_if_idle == Some(true) {
-        return manager
-            .release_idle(&connection_id, chrono::Utc::now())
-            .await
-            .map(Some);
-    }
-    manager.disconnect(&connection_id).await.map(|()| None)
+    acp_disconnect_core(&manager, &connection_id, only_if_idle == Some(true), recycle).await
 }
 
 #[cfg(feature = "tauri-runtime")]

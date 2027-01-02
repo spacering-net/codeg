@@ -161,6 +161,7 @@ vi.mock("@/lib/api", () => ({
   acpGetAgentStatus: vi.fn(),
   acpFindConnectionForConversation: vi.fn(),
   acpConnect: vi.fn(),
+  acpPrewarm: vi.fn(async () => true),
   acpDisconnect: vi.fn(),
   acpGetSessionSnapshot: vi.fn(),
   acpTouchConnection: vi.fn(),
