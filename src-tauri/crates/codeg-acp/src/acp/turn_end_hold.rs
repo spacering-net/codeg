@@ -388,9 +388,10 @@ pub async fn should_hold(
         return None;
     }
     let mut probe = manager.turn_end_probe(conn_id).await?;
-    let held_by = probe.waits_for(timing);
-    if held_by.is_none() && manager.agents_hold(conn_id).await {
-        probe.blocker = Some(ConnectionBusy::DelegatedChild);
+    // Also where work of its own holds it already: some callers wait for what
+    // the agents have left alone.
+    if !probe.agents_left && manager.agents_hold(conn_id).await {
+        probe.blocker.get_or_insert(ConnectionBusy::DelegatedChild);
         probe.agents_left = true;
     }
     let held_by = probe.waits_for(timing);

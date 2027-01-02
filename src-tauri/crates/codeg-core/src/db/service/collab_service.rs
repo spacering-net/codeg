@@ -984,8 +984,9 @@ pub async fn last_message<C: ConnectionTrait>(
 }
 
 /// What the sessions of the tree of `root_id` wrote last to each one outside it
-/// since `since`, where that hasn't written back. Nothing that went nowhere, or
-/// that was written before its sender was stopped.
+/// since `since`, where that hasn't written back: what it wrote before it had
+/// read that is no answer. Nothing that went nowhere, or that was written before
+/// its sender was stopped.
 pub async fn unanswered<C: ConnectionTrait>(
     conn: &C,
     root_id: i32,
@@ -1013,7 +1014,7 @@ pub async fn unanswered<C: ConnectionTrait>(
             continue;
         }
         let back = last_message(conn, row.to_id, from).await?;
-        if back.is_none_or(|back| back.id < row.id) {
+        if back.is_none_or(|back| back.id < row.id || back.crossed) {
             asked.push(row);
         }
     }

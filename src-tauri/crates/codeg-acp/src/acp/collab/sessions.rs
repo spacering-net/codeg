@@ -164,6 +164,9 @@ pub trait Sessions: Send + Sync + 'static {
     /// began, where that is known.
     async fn in_a_turn(&self) -> Vec<(i32, Option<chrono::DateTime<chrono::Utc>>)>;
 
+    /// Whether the turn that `conversation_id` was in at `since` still runs.
+    async fn still_at(&self, conversation_id: i32, since: chrono::DateTime<chrono::Utc>) -> bool;
+
     /// When the agent last did anything, and what; `None` where it isn't open.
     async fn last_step(&self, conversation_id: i32) -> Option<LastStep>;
 

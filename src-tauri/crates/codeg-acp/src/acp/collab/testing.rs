@@ -88,6 +88,10 @@ impl Sessions for Standing {
         Vec::new()
     }
 
+    async fn still_at(&self, _: i32, _: chrono::DateTime<chrono::Utc>) -> bool {
+        false
+    }
+
     async fn last_step(&self, _: i32) -> Option<LastStep> {
         None
     }

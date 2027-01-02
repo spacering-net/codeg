@@ -869,9 +869,11 @@ impl Collab {
     pub async fn holds_open(&self, conversation_id: i32) -> bool {
         match svc::session(self.db(), conversation_id).await {
             Ok(Some(own)) if own.parent_id.is_some() => false,
+            // In this order: an answer that comes in between is there for the
+            // second.
             _ => {
-                !self.is_through(conversation_id).await
-                    || self.may_hear_back(conversation_id).await
+                self.may_hear_back(conversation_id).await
+                    || !self.is_through(conversation_id).await
             }
         }
     }
@@ -890,24 +892,16 @@ impl Collab {
                 return false;
             }
         };
-        if asked.is_empty() {
-            return false;
-        }
-        let turns: HashMap<i32, _> = self.sessions().in_a_turn().await.into_iter().collect();
-        asked.iter().any(|row| {
-            let Some(there) = row.settled_at else {
+        for row in asked {
+            let at_it = match row.settled_at {
+                Some(there) => self.sessions().still_at(row.to_id, there).await,
+                None => true,
+            };
+            if at_it {
                 return true;
-            };
-            let Some(began) = turns.get(&row.to_id) else {
-                return false;
-            };
-            if row.channel == Some(Channel::Turn) {
-                let state = self.state();
-                let begun = state.begun.get(&row.to_id);
-                return begun.is_some_and(|begun| Some(&begun.delivery_id) == row.delivery_id.as_ref());
             }
-            began.is_none_or(|began| began <= there)
-        })
+        }
+        false
     }
 
     /// Whether the user stopped `conversation_id` and hasn't written to it since.

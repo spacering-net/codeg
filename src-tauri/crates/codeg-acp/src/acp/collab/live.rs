@@ -897,6 +897,21 @@ impl Sessions for LiveSessions {
         out
     }
 
+    async fn still_at(&self, conversation_id: i32, since: DateTime<Utc>) -> bool {
+        let Some(live) = self.manager.connection_of(conversation_id).await else {
+            return false;
+        };
+        if self.turn_of(&live).await.is_none() {
+            return false;
+        }
+        // None ended since. When this one began nothing says for sure: what is
+        // kept is its first output.
+        let status = session_host::of(&live.id).map(|host| host.shell().turn_status());
+        let last = status.and_then(|status| status.last_terminal).map(|last| last.at);
+        let ended = last.max(live.state.read().await.last_turn_completed_at);
+        ended.is_none_or(|ended| ended <= since)
+    }
+
     async fn last_step(&self, conversation_id: i32) -> Option<LastStep> {
         let live = self.manager.connection_of(conversation_id).await?;
         let state = live.state.read().await;

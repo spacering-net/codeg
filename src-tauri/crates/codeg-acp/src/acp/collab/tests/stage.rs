@@ -51,6 +51,8 @@ struct Agent {
     turn: Option<Turn>,
     /// The turns that ended, till the engine takes them.
     ended: Vec<EndedTurn>,
+    /// When the last one did.
+    ended_at: Option<chrono::DateTime<Utc>>,
     held: bool,
     takes: Takes,
     waits_for_user: Option<String>,
@@ -64,6 +66,7 @@ impl Default for Agent {
             turns: 0,
             turn: None,
             ended: Vec::new(),
+            ended_at: None,
             held: false,
             takes: Takes::Nothing,
             waits_for_user: None,
@@ -174,6 +177,7 @@ impl Stage {
             return;
         };
         agent.turns += 1;
+        agent.ended_at = Some(Utc::now());
         agent.ended.push(EndedTurn {
             delivery_id: turn.delivery_id,
             prompted: !turn.own,
@@ -504,6 +508,12 @@ impl Sessions for Stage {
         let inner = self.inner();
         let agents = inner.agents.iter().filter(|(_, agent)| agent.turn.is_some());
         agents.map(|(id, _)| (*id, None)).collect()
+    }
+
+    async fn still_at(&self, id: i32, since: chrono::DateTime<Utc>) -> bool {
+        let inner = self.inner();
+        let agent = inner.agents.get(&id).filter(|agent| agent.turn.is_some());
+        agent.is_some_and(|agent| agent.ended_at.is_none_or(|ended| ended <= since))
     }
 
     async fn last_step(&self, id: i32) -> Option<LastStep> {

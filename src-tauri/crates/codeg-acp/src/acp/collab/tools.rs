@@ -374,12 +374,13 @@ impl Collab {
             return Ok(Some(STOPPED));
         }
         // An agent closes once it is through, and is opened again for the
-        // answer to what it asked. What the user closed stays so, and a run of
-        // Codeg's that is over, with all there was in it.
-        if self.sessions().connection_of(root_id).await.is_none()
-            && (root_id == id || self.is_through(root_id).await)
-        {
-            return Ok(Some("it is not open."));
+        // answer to what it asked. What the user closed stays so, and so does
+        // what there was in a tree that is over and closed.
+        if self.sessions().connection_of(id).await.is_none() {
+            let root_open = self.sessions().connection_of(root_id).await.is_some();
+            if !root_open && (root_id == id || self.is_through(root_id).await) {
+                return Ok(Some("it is not open."));
+            }
         }
         if !self.runs(root_id).await {
             return Ok(Some("another Codeg on this computer runs it."));

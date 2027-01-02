@@ -1218,6 +1218,30 @@ async fn one_that_asked_a_session_elsewhere_is_held_open_for_the_answer() {
     }
 }
 
+#[tokio::test]
+async fn what_crossed_a_question_is_no_answer_to_it() {
+    use crate::db::test_helpers::seed_conversation;
+    use crate::models::agent::AgentType;
+
+    let rig = Rig::new().await;
+    let other = seed_conversation(&rig.db, rig.folder, AgentType::ClaudeCode).await;
+    rig.stage.opens(other);
+    rig.stage.user_begins(other).await;
+    // It waits for the end of a turn that takes nothing.
+    rig.tells(rig.root, other, "Which port?").await;
+    rig.tells(other, rig.root, "I changed the schema.").await;
+    rig.got(rig.root, 1).await;
+    rig.stage.ends(rig.root, "Noted.").await;
+    rig.calm().await;
+    assert!(rig.collab.holds_open(rig.root).await);
+    rig.stage.ends(other, "to the user").await;
+    rig.got(other, 1).await;
+    assert!(rig.collab.holds_open(rig.root).await);
+    rig.stage.ends(other, "to the user").await;
+    rig.calm().await;
+    assert!(!rig.collab.holds_open(rig.root).await);
+}
+
 /// An agent is opened again for the answer to what it asked, as long as there is
 /// somebody to report to: a run that is over doesn't begin anew.
 #[tokio::test]
@@ -1245,6 +1269,10 @@ async fn an_answer_to_an_agent_comes_too_late_once_its_tree_is_over_and_closed()
     assert!(late.is_error && late.text.contains("it is not open."), "{}", late.text);
     rig.calm().await;
     assert_eq!((rig.count(ui), rig.stage.is_open(ui)), (1, false));
+    // The user has it open, and talks to it.
+    rig.stage.opens(ui);
+    rig.tells(other, ui, "8080.").await;
+    rig.got(ui, 2).await;
 }
 
 #[tokio::test]
