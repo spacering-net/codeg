@@ -731,9 +731,20 @@ pub enum RespondError {
 /// answered) under: `g<fence>:<native id>`. A protocol's ids start over with
 /// its process (JSON-RPC), so a later generation may open another request
 /// under the same native id; the published ids still differ, and an answer
-/// names the generation it was given for.
+/// names the generation it was given for. They differ between connections too
+/// ([`first_generation`]): a published id is kept after its connection is gone
+/// (an assistant's timeline, a page that is still open), where the same one
+/// again would be taken for the request it was.
 pub fn request_id_for(fence: Fence, native: &RequestId) -> RequestId {
     RequestId::new(format!("g{}:{}", fence.0, native.as_str()))
+}
+
+/// The number a connection's generations start at: its own, from its id (a
+/// random UUID).
+fn first_generation(connection_id: &str) -> Fence {
+    const BITS: u128 = (1 << 48) - 1;
+    let own = uuid::Uuid::parse_str(connection_id).map(|id| (id.as_u128() & BITS) as u64);
+    Fence(own.unwrap_or(1))
 }
 
 /// The generation and native id of a published request id.
@@ -840,7 +851,7 @@ impl<C: LaneCommand> ConnectionShell<C> {
     /// connection's first generation.
     pub fn new(connection_id: impl Into<String>, commands: mpsc::Receiver<C>) -> Self {
         let connection_id = connection_id.into();
-        let fence = Fence(1);
+        let fence = first_generation(&connection_id);
         let published = Arc::new(Published::new(connection_id.clone(), fence));
         let events: Arc<dyn EventSink> = published.clone();
         let requests = Arc::new(RequestBroker::new(fence, Arc::clone(&events)));
@@ -2139,6 +2150,27 @@ mod tests {
         assert!(shell.is_current(second));
         assert!(!shell.is_current(first), "the old generation is stale");
         assert!(!shell.is_current(Fence(3)), "a future fence isn't current either");
+    }
+
+    /// Codex's first request after a restart is `codex:1:0` again (#1641).
+    #[test]
+    fn no_two_connections_publish_a_request_under_the_same_id() {
+        let connection = |id: &str| {
+            let (_tx, rx) = mpsc::channel::<Cmd>(1);
+            ConnectionShell::new(id, rx)
+        };
+        let native = RequestId::new("codex:1:0");
+        let before = connection("6f0c1e0a-3c1b-4b52-9d0e-2a7f5c9e1b01");
+        let after = connection("b2d94c77-08a5-4f3e-8a61-90c4de13f7a2");
+        let asked_before = request_id_for(before.current(), &native);
+        let asked_after = request_id_for(after.current(), &native);
+        assert_ne!(asked_before, asked_after);
+
+        // Each names the generation it was asked under, and no other's.
+        let (fence, named) = native_request(&asked_before).unwrap();
+        assert_eq!((fence, &named), (before.current(), &native));
+        assert!(!after.is_current(fence));
+        assert_ne!(request_id_for(before.begin_generation(), &native), asked_before);
     }
 
     // ── Close cause ─────────────────────────────────────────────────────
