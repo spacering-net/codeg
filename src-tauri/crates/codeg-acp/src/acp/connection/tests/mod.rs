@@ -1405,6 +1405,9 @@ struct GrokLoop {
     interjections: Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
     /// How many `session/prompt` requests the agent received.
     prompts: Arc<std::sync::atomic::AtomicUsize>,
+    /// "prompt" and "cancel", as the agent received them.
+    heard: Arc<std::sync::Mutex<Vec<&'static str>>>,
+    terminals: Arc<TerminalRuntime>,
     go: Arc<tokio::sync::Notify>,
     respond: Arc<tokio::sync::Notify>,
     after: Arc<tokio::sync::Notify>,
@@ -1439,6 +1442,10 @@ impl GrokLoop {
         let agent_interjections = Arc::clone(&interjections);
         let prompts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let agent_prompts = Arc::clone(&prompts);
+        let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (prompt_heard, cancel_heard) = (Arc::clone(&heard), Arc::clone(&heard));
+        let terminals = Arc::new(TerminalRuntime::with_base_env(BTreeMap::new()));
+        let loop_terminals = Arc::clone(&terminals);
         let agent = tokio::spawn(async move {
             let _ = Agent
                 .builder()
@@ -1473,6 +1480,7 @@ impl GrokLoop {
                                 responder: Responder<PromptResponse>,
                                 cx: ConnectionTo<Client>| {
                         let seen = agent_prompts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        prompt_heard.lock().unwrap().push("prompt");
                         if seen < prompt_script.refuse_busy {
                             responder.respond_with_error(
                                 agent_client_protocol::Error::new(
@@ -1508,6 +1516,7 @@ impl GrokLoop {
                 )
                 .on_receive_notification(
                     async move |_cancel: CancelNotification, cx: ConnectionTo<Client>| {
+                        cancel_heard.lock().unwrap().push("cancel");
                         send_grok_frames(&cx, &cancel_script.on_cancel)
                     },
                     on_receive_notification!(),
@@ -1582,7 +1591,7 @@ impl GrokLoop {
                         agent_type,
                         &perms,
                         &shell,
-                        Arc::new(TerminalRuntime::with_base_env(BTreeMap::new())),
+                        loop_terminals,
                         "/tmp",
                         supports_fork,
                         &[],
@@ -1604,6 +1613,8 @@ impl GrokLoop {
             set_models,
             interjections,
             prompts,
+            heard,
+            terminals,
             go,
             respond,
             after,
@@ -2564,6 +2575,7 @@ struct CustomLoop {
     /// What the agent answers the next `_session/steering` requests with,
     /// in order; `injected` once these run out.
     steer_outcomes: Arc<std::sync::Mutex<VecDeque<serde_json::Value>>>,
+    terminals: Arc<TerminalRuntime>,
     client: tokio::task::JoinHandle<()>,
     agent: tokio::task::JoinHandle<()>,
 }
@@ -2706,6 +2718,8 @@ impl CustomLoop {
         // parks there.
         let perms = PendingPermissions::default();
         let loop_perms = Arc::clone(&perms);
+        let terminals = Arc::new(TerminalRuntime::with_base_env(BTreeMap::new()));
+        let loop_terminals = Arc::clone(&terminals);
         let permission_state = Arc::clone(&state);
         let client = tokio::spawn(async move {
             let _ = Client
@@ -2750,7 +2764,7 @@ impl CustomLoop {
                         agent_type,
                         &perms,
                         &shell,
-                        Arc::new(TerminalRuntime::with_base_env(BTreeMap::new())),
+                        loop_terminals,
                         "/tmp",
                         false,
                         &[],
@@ -2771,6 +2785,7 @@ impl CustomLoop {
             unprompted,
             respond,
             steer_outcomes,
+            terminals,
             client,
             agent,
         }

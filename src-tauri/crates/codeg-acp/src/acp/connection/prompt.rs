@@ -164,6 +164,27 @@ pub(super) const CODEBUDDY_CANCEL_BARRIER: std::time::Duration = std::time::Dura
 /// Bound the idle hold if the agent never answers its cancelled prompt.
 pub(super) const CANCEL_ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// How long after a Stop a turn the agent starts by itself is put down to the
+/// commands that Stop ended. Its first words are as far off as the model.
+const ENDED_COMMAND_WAKES_WITHIN: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Until when a Stop is meant for what the agent starts by itself as well, if
+/// it is at all (`AcpDialect::stops_its_own_turns`). `ended_commands`: the Stop
+/// ended one that was running.
+pub(super) async fn stop_goes_on_until(
+    dialect: &dyn crate::acp::dialect::AcpDialect,
+    state: &Arc<RwLock<SessionState>>,
+    ended_commands: bool,
+) -> Option<tokio::time::Instant> {
+    let agent = state.read().await.agent_info.clone();
+    let wakes = agent.is_some_and(|(_, version)| dialect.stops_its_own_turns(&version));
+    (ended_commands && wakes).then(|| tokio::time::Instant::now() + ENDED_COMMAND_WAKES_WITHIN)
+}
+
+pub(super) fn is_ahead(until: Option<tokio::time::Instant>) -> bool {
+    until.is_some_and(|until| tokio::time::Instant::now() < until)
+}
+
 /// A cancelled turn whose outstanding responses must settle before the next prompt.
 pub(super) struct PendingPromptCancel {
     pub(super) after_answer: std::time::Duration,

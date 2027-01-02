@@ -205,11 +205,12 @@ impl TerminalInstance {
         }
     }
 
+    fn is_running(&self) -> bool {
+        !matches!(*self.completion.borrow(), TerminalCompletion::Exited(_))
+    }
+
     async fn kill_command(&self) -> Result<(), TerminalRuntimeError> {
-        if matches!(
-            *self.completion.borrow(),
-            TerminalCompletion::Exited(_)
-        ) {
+        if !self.is_running() {
             return Ok(());
         }
 
@@ -836,7 +837,8 @@ impl TerminalRuntime {
         Ok(ReleaseTerminalResponse::new())
     }
 
-    pub async fn release_all_for_session(&self, session_id: &str) {
+    /// Whether one of them was still running.
+    pub async fn release_all_for_session(&self, session_id: &str) -> bool {
         let removed = {
             let mut terminals = self.terminals.lock().await;
             let ids: Vec<String> = terminals
@@ -854,7 +856,9 @@ impl TerminalRuntime {
             removed
         };
 
+        let was_running = removed.iter().any(|terminal| terminal.is_running());
         kill_released(removed).await;
+        was_running
     }
 
     /// Kill every terminal still held here, whatever session it was started

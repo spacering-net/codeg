@@ -658,10 +658,110 @@ async fn stopping_a_kimi_turn_of_its_own_ends_it_once_and_ignores_the_rest_of_it
     assert!(rest < edges[1] && edges[1] < next, "{seen:#?}");
     assert_eq!(
         kimi.reclaimed_asks(),
-        (1, 1),
-        "a question or plan approval the stopped turn was parked on is answered"
+        (2, 2),
+        "a question or plan approval of the stopped turn is answered, at the Stop and at its end"
     );
     assert!(!kimi.state.read().await.turn_in_flight);
+    kimi.shutdown().await;
+}
+
+/// A Kimi of `version`, with a command it left running in the background.
+async fn kimi_runs_a_command(
+    state: &RwLock<SessionState>,
+    terminals: &TerminalRuntime,
+    version: &str,
+) {
+    state.write().await.agent_info = Some(("Kimi Code CLI".into(), version.into()));
+    let command = if cfg!(windows) { "ping -n 60 127.0.0.1" } else { "sleep 60" };
+    let request = CreateTerminalRequest::new(SessionId::new("s1"), command.to_string());
+    terminals.create_terminal(request).await.expect("a terminal");
+}
+
+/// A Stop that ends a command in the background holds for the turns Kimi starts
+/// over it as well: each is cancelled as it shows, and none is on screen. One
+/// after the next prompt is Kimi's own again.
+#[tokio::test]
+async fn a_stop_holds_for_the_turns_kimi_starts_over_the_commands_it_ended() {
+    let mut kimi = GrokLoop::start_for(
+        GrokScript {
+            later: vec![
+                kimi_thought("The command failed. Again, then."),
+                kimi_usage(),
+                kimi_thought("So did the other one."),
+                kimi_usage(),
+                grok_barrier(),
+            ],
+            in_turn: vec![kimi_thought("Hello.")],
+            after_response: vec![kimi_thought("A task finished."), kimi_usage(), grok_barrier()],
+            ..GrokScript::default()
+        },
+        AgentType::KimiCode,
+    )
+    .await;
+    kimi_runs_a_command(&kimi.state, &kimi.terminals, "2.12.0").await;
+    kimi.send(ConnectionCommand::Cancel).await;
+    kimi.release_later();
+    kimi.until_barrier().await;
+    assert!(prompting_edges(&kimi.seen).is_empty(), "{:#?}", kimi.seen);
+    assert!(turn_completes(&kimi.seen).is_empty(), "{:#?}", kimi.seen);
+    assert!(!kimi.state.read().await.turn_in_flight);
+
+    kimi.prompt("hello").await;
+    kimi.after_turn_end().await;
+    kimi.until_barrier().await;
+    assert_eq!(*kimi.heard.lock().unwrap(), ["cancel", "cancel", "cancel", "cancel", "prompt"]);
+    assert_eq!(
+        turn_origins(&kimi.seen),
+        [TurnCompletionOrigin::Prompt, TurnCompletionOrigin::AgentInitiated]
+    );
+    kimi.shutdown().await;
+}
+
+/// The prompt after such a Stop would wait behind a turn that doesn't show yet,
+/// so that is cancelled ahead of it. Not in a Kimi that runs such a turn to its
+/// end, nor when the Stop ended no command.
+#[tokio::test]
+async fn a_prompt_after_a_stop_goes_ahead_of_the_turn_over_the_ended_command() {
+    for (version, ended, heard) in [
+        ("2.12.0", true, vec!["cancel", "cancel", "prompt"]),
+        ("2.12.0", false, vec!["cancel", "prompt"]),
+        ("2.11.1", true, vec!["cancel", "prompt"]),
+    ] {
+        let script = GrokScript { in_turn: vec![kimi_thought("Hello.")], ..GrokScript::default() };
+        let mut kimi = GrokLoop::start_for(script, AgentType::KimiCode).await;
+        kimi_runs_a_command(&kimi.state, &kimi.terminals, version).await;
+        if !ended {
+            kimi.terminals.release_all().await;
+        }
+        kimi.send(ConnectionCommand::Cancel).await;
+        kimi.prompt("hello").await;
+        kimi.after_turn_end().await;
+        assert_eq!(*kimi.heard.lock().unwrap(), heard, "{version}, {ended}");
+        kimi.shutdown().await;
+    }
+}
+
+/// What a turn stopped out of sight still asked is taken back once it is over:
+/// Kimi leaves that to the client.
+#[tokio::test]
+async fn what_a_stopped_kimi_turn_still_asked_is_taken_back() {
+    let mut kimi = CustomLoop::start_for(AgentType::KimiCode, Vec::new()).await;
+    kimi_runs_a_command(&kimi.state, &kimi.terminals, "2.12.0").await;
+    kimi.cmd_tx.send(ConnectionCommand::Cancel).await.expect("the loop is running");
+    let asks = serde_json::json!({
+        "sessionId": "s1",
+        "toolCall": {"toolCallId": "1:Bash_0", "title": "Bash", "kind": "execute"},
+        "options": [{"optionId": "approve_once", "name": "Approve once", "kind": "allow_once"}],
+    });
+    // The Stop itself is through by then: it takes back what was asked as well.
+    kimi.agent_sends(vec![kimi_thought("Again, then."), grok_barrier()]);
+    kimi.until_barrier().await;
+    kimi.agent_sends(vec![(PERMISSION_REQUEST_FRAME, asks)]);
+    kimi.until("the card", |e| matches!(e, AcpEvent::PermissionRequest { .. })).await;
+    kimi.agent_sends(vec![kimi_usage()]);
+    kimi.until("its end", |e| matches!(e, AcpEvent::PermissionResolved { .. })).await;
+    assert!(kimi.state.read().await.pending_permission.is_none());
+    assert!(prompting_edges(&kimi.seen).is_empty(), "{:#?}", kimi.seen);
     kimi.shutdown().await;
 }
 

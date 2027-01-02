@@ -2839,6 +2839,11 @@ async fn run_conversation_loop(
     // it gets there, and ends every turn with a `usage_update`, which clears
     // this.
     let mut kimi_turn_tail = false;
+    // Until when a turn the agent starts by itself is the work of a command
+    // the last Stop ended (`AcpDialect::stops_its_own_turns`). The Stop means
+    // that turn too: it is cancelled once it shows, or ahead of the next
+    // prompt, which would wait behind it.
+    let mut stop_goes_on: Option<tokio::time::Instant> = None;
     // The same read takes the connection's extension host-tool queue, for
     // the cancel paths below (no lock of its own).
     let (agy_dir, host_tool_queue) = {
@@ -3027,11 +3032,14 @@ async fn run_conversation_loop(
                     // `Prompting` the frontend drops it), and ends on the
                     // `usage_update` closing it, AFTER that is emitted.
                     let kimi_frame = kimi_idle_frame(&dispatch, agent_type);
-                    if kimi_frame == Some(KimiIdleFrame::Output)
+                    let begins = kimi_frame == Some(KimiIdleFrame::Output)
                         && !kimi_agent_turn
-                        && !kimi_turn_tail
-                        && st.write().await.begin_agent_initiated_turn()
-                    {
+                        && !kimi_turn_tail;
+                    if begins && is_ahead(stop_goes_on) {
+                        let sid = SessionId::new(agent_turn_session_id.clone());
+                        let _ = client.send_notification_to(Agent, CancelNotification::new(sid));
+                        kimi_turn_tail = true;
+                    } else if begins && st.write().await.begin_agent_initiated_turn() {
                         kimi_agent_turn = true;
                         agent_turn_began_at_ms = Some(crate::acp_transcript::now_epoch_ms());
                         dialect.turn_started(&mut cb_state.dialect_state);
@@ -3138,7 +3146,12 @@ async fn run_conversation_loop(
                         }
                     }
                     if kimi_frame == Some(KimiIdleFrame::TurnEnd) {
-                        kimi_turn_tail = false;
+                        // What the stopped turn still asked, nobody waits for:
+                        // Kimi leaves it to the client to take it back.
+                        if std::mem::take(&mut kimi_turn_tail) {
+                            drain_permissions(perms, &st, &h).await;
+                            cancel_agent_initiated_turn_asks(delegation_injection, conn_id).await;
+                        }
                         if std::mem::take(&mut kimi_agent_turn) {
                             emit_agent_initiated_turn_end(
                                 &st, &h, perms, agent_type, &agent_turn_session_id, "end_turn",
@@ -3521,6 +3534,11 @@ async fn run_conversation_loop(
                 // the whole turn: a background task can keep it open for hours.
                 let steer_via_queue = after_antigravity_cancel;
                 let (prompt_sent, prompt_sent_at) = tokio::sync::watch::channel(None);
+                if is_ahead(stop_goes_on.take()) {
+                    let _ = cx.send_notification_to(Agent, CancelNotification::new(sid.clone()));
+                    drain_permissions(perms, state, emitter).await;
+                    cancel_agent_initiated_turn_asks(delegation_injection, conn_id).await;
+                }
                 let mut prompt_response: PromptAnswer =
                     if std::mem::take(&mut after_antigravity_cancel) {
                         Box::pin(mid_turn_prompts::prompt_after_antigravity_cancel(
@@ -4742,9 +4760,13 @@ async fn run_conversation_loop(
                                     // Also terminate any command runtimes created for this
                                     // session so cancellation does not hang on long-running
                                     // terminal tools.
-                                    terminal_runtime
+                                    let ended_commands = terminal_runtime
                                         .release_all_for_session(sid.0.as_ref())
                                         .await;
+                                    stop_goes_on =
+                                        stop_goes_on_until(dialect, state, ended_commands)
+                                            .await
+                                            .or(stop_goes_on);
                                     tracked_terminal_tool_calls.clear();
                                     // No turn end is recorded here, for any
                                     // agent whose history is codeg's
@@ -5073,9 +5095,12 @@ async fn run_conversation_loop(
                 if crate::acp::ext_bridge::is_installed() {
                     host_tool_queue.cancel_pending();
                 }
-                terminal_runtime
+                let ended_commands = terminal_runtime
                     .release_all_for_session(sid.0.as_ref())
                     .await;
+                stop_goes_on = stop_goes_on_until(dialect, state, ended_commands)
+                    .await
+                    .or(stop_goes_on);
                 // The Stop button on a turn Grok is running on its own ends it
                 // now, like the mid-turn Cancel does — without waiting on the
                 // agent's own `turn_completed`, which the closed turn then
@@ -5091,9 +5116,9 @@ async fn run_conversation_loop(
                     &mut cb_state,
                 )
                 .await;
-                // Kimi Code ignores `session/cancel` for a turn of its own and
-                // runs it to the end, so the Stop ends only what is on screen;
-                // the rest of that turn opens no new one.
+                // Kimi Code stops a turn of its own once it gets to the cancel
+                // (before 2.12.0 it ran it to the end), so the Stop ends what
+                // is on screen; the rest of that turn opens no new one.
                 let closed_kimi_turn = std::mem::take(&mut kimi_agent_turn);
                 if closed_kimi_turn {
                     kimi_turn_tail = true;

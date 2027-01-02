@@ -18,7 +18,9 @@
 //!   outside any `session/prompt` ([`TurnFrame::IdleOutput`], ended by
 //!   [`TurnFrame::TurnEnd`]). A prompt sent meanwhile waits behind it from
 //!   2.12.0; before, Kimi refuses it ([`is_turn_busy`]) and it is sent again
-//!   once that turn ends. A turn told to stop keeps streaming its tail.
+//!   once that turn ends. A turn told to stop keeps streaming its tail. From
+//!   2.12.0 `session/cancel` stops one of these too; before, Kimi ran it to its
+//!   end.
 //! * **Cut-off replies.** Through 2.11.1, a turn whose reply the output token
 //!   limit cut off is answered with a bare `end_turn`; the reason is read off
 //!   Kimi's session log ([`cut_off_stop`]).
@@ -442,6 +444,12 @@ impl AcpDialect for KimiCode {
         // ends; and Kimi does not stop a turn on `session/cancel` until it
         // gets there, so what it streams after a Stop is that turn's tail.
         matches!(flag, TurnFlag::ResendsWhenBusy | TurnFlag::StopLeavesTail)
+    }
+
+    /// To Kimi, a command in the background that a Stop ended has failed, and
+    /// the notification of that starts a turn.
+    fn stops_its_own_turns(&self, version: &str) -> bool {
+        crate::acp::connection::version_at_least(version, "2.12.0")
     }
 }
 
@@ -1085,6 +1093,8 @@ mod tests {
 
         assert!(KimiCode.turn_flag(TurnFlag::ResendsWhenBusy));
         assert!(KimiCode.turn_flag(TurnFlag::StopLeavesTail));
+        assert!(KimiCode.stops_its_own_turns("2.12.0"));
+        assert!(!KimiCode.stops_its_own_turns("2.11.1"));
         for flag in [
             TurnFlag::JournalsTurnTimings,
             TurnFlag::HoldsCancel,

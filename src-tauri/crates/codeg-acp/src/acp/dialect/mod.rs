@@ -1174,6 +1174,13 @@ pub trait AcpDialect: Send + Sync {
         false
     }
 
+    /// Whether the agent, in this `version`, starts a turn of its own over a
+    /// command a Stop ended, and stops that turn when it is told to: the Stop
+    /// is then meant for it as well.
+    fn stops_its_own_turns(&self, version: &str) -> bool {
+        false
+    }
+
     // -- errors ------------------------------------------------------------
 
     /// A failed `session/new` / `session/load` / `session/resume`.
@@ -1875,6 +1882,7 @@ mod tests {
         ] {
             assert!(!d.turn_flag(flag), "{flag:?}");
         }
+        assert!(!d.stops_its_own_turns("99.0.0"));
 
         // errors and usage
         let error = agent_client_protocol::Error::new(-32003, "usage limit");
