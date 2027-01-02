@@ -821,7 +821,7 @@ async fn a_message_to_another_tree_is_part_of_that_one() {
     // One the user stopped goes on for its own tree alone.
     stop(tree.conn(), ui, StoppedBy::User, false, &HashSet::new()).await.unwrap();
     let epoch = tree.epoch(other).await;
-    let refused = super::tell(tree.conn(), (other, epoch), ui, "go on", 8).await.unwrap();
+    let refused = super::tell(tree.conn(), (other, epoch), ui, "go on", 8, None).await.unwrap();
     assert!(matches!(refused, Sent::Paused));
     tell(tree.conn(), tree.root, ui, "go on").await.unwrap();
 
@@ -973,7 +973,7 @@ async fn a_message_somebody_set_out_to_send_before_they_were_stopped_wakes_nobod
     let (b, _) = tree.at_work(tree.root, "b").await;
     let none = HashSet::new();
     stop(tree.conn(), a, StoppedBy::User, false, &none).await.unwrap();
-    let sent = super::tell(tree.conn(), (a, 0), b, "look", 64).await.unwrap();
+    let sent = super::tell(tree.conn(), (a, 0), b, "look", 64, None).await.unwrap();
     assert!(matches!(sent, Sent::Stopped));
     assert!(inbox(tree.conn(), b).await.unwrap().is_empty());
 }

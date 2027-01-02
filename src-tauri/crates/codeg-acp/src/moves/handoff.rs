@@ -949,6 +949,7 @@ mod tests {
             from_parent: false,
             can_answer: true,
             again: false,
+            crossed: false,
             report: None,
         };
         let report = |from, body: &str, state| Told {
