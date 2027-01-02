@@ -345,6 +345,14 @@ impl Default for DeepSeekParser {
 }
 
 impl AgentParser for DeepSeekParser {
+    fn own_record_contains(&self, conversation_id: &str, needle: &str) -> Option<bool> {
+        let dir = self.find_session_dir(conversation_id)?;
+        let (path, encoding) = resolve_generation_log_path(&dir)?;
+        let log = SessionLog::open(&path, encoding).ok()?;
+        let found = log.lines().any(|line| line.contains(needle));
+        (found || !log.unreadable.get()).then_some(found)
+    }
+
     fn list_conversations(&self) -> Result<Vec<ConversationSummary>, ParseError> {
         let mut conversations = Vec::new();
         if !self.base_dir.is_dir() {
@@ -2666,6 +2674,20 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn its_own_record_says_which_prompts_it_got() {
+        let dir = scratch_dir("record");
+        let log = r#"{"type":"user/message","data":{"content":[{"type":"text","text":"Do. cd-1"}]}}"#;
+        for (id, filename) in [("s-1", "session.v4.jsonl.zstd"), ("s-2", "session.v4.jsonl")] {
+            write_log(&dir, "b", id, filename, &format!("{log}\n"));
+            let parser = DeepSeekParser::with_base_dir(dir.clone());
+            assert_eq!(parser.own_record_contains(id, "cd-1"), Some(true), "{filename}");
+            assert_eq!(parser.own_record_contains(id, "cd-2"), Some(false), "{filename}");
+            assert_eq!(parser.own_record_contains("s-3", "cd-1"), None);
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

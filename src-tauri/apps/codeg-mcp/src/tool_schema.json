@@ -80,7 +80,8 @@
       "type": "object",
       "properties": {
         "cursor": {
-          "type": "string"
+          "type": "string",
+          "description": "Only for more that ended earlier: what the last line of a list gives."
         }
       }
     }

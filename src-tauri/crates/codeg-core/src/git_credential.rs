@@ -14,8 +14,8 @@ const HELPER_MODE: u32 = 0o755;
 /// Wrap a value as a POSIX-sh single-quoted literal so it survives shell
 /// evaluation regardless of which characters it contains. Internal `'`
 /// is closed, escaped, and reopened (`'\''`). Used both inside the
-/// generated helper script and inside `GIT_CONFIG_VALUE_0` (which git
-/// hands to `sh -c`).
+/// generated helper script and for `GIT_CONFIG_PARAMETERS`, whose value git
+/// hands to `sh -c`.
 pub fn sh_single_quote(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('\'');

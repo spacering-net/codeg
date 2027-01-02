@@ -300,6 +300,11 @@ impl Default for KimiCodeParser {
 }
 
 impl AgentParser for KimiCodeParser {
+    fn own_record_contains(&self, conversation_id: &str, needle: &str) -> Option<bool> {
+        let dir = self.find_session_dir(conversation_id)?;
+        super::file_lines_contain(&main_wire_path(&dir), needle)
+    }
+
     fn list_conversations(&self) -> Result<Vec<ConversationSummary>, ParseError> {
         let mut conversations = Vec::new();
         if !self.base_dir.is_dir() {
@@ -2444,6 +2449,18 @@ mod tests {
             .join(format!("codeg-kimi-{tag}-{}", uuid::Uuid::new_v4()))
             .join(".kimi-code")
             .join("sessions")
+    }
+
+    #[test]
+    fn its_own_record_says_which_prompts_it_got() {
+        let root = unique_root("record");
+        let wire = [json!({"type": "turn.prompt", "input": [{"type": "text", "text": "Do. cd-1"}]})];
+        write_session(&root, "wd_x", "session_1", &json!({}), &wire);
+        let parser = KimiCodeParser::with_base_dir(root.clone());
+        assert_eq!(parser.own_record_contains("session_1", "cd-1"), Some(true));
+        assert_eq!(parser.own_record_contains("session_1", "cd-2"), Some(false));
+        assert_eq!(parser.own_record_contains("session_2", "cd-1"), None);
+        let _ = std::fs::remove_dir_all(root.parent().and_then(Path::parent).unwrap());
     }
 
     /// A representative single-turn session: user prompt → thinking → tool call →

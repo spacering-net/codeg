@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -32,7 +32,7 @@ use crate::acp::ext_launch::LaunchPurpose;
 use crate::acp::manager::{ConnectionBusy, ConnectionManager, LiveConnection};
 use crate::acp::prompt_admission;
 use crate::acp::prompt_receipt::{PromptReceipt, PromptReceiptSink, ReceiptVia};
-use crate::acp::session_state::SessionState;
+use crate::acp::session_state::{SessionState, StartFailure};
 use crate::acp::turn_end_hold::{
     should_hold, wait_until_settled, HoldOutcome, HoldTiming,
 };
@@ -53,6 +53,12 @@ use crate::models::agent::AgentType;
 use crate::sources::start::OWNER;
 use crate::sources::{before, switch};
 use crate::web::event_bridge::{emit_event, EventEmitter};
+
+/// What an agent said as it ended before its session was open.
+fn said_by(failure: &StartFailure) -> Option<String> {
+    let failure = failure.lock().unwrap_or_else(PoisonError::into_inner);
+    failure.as_ref().map(|failure| failure.message.clone())
+}
 
 /// How long an agent that is open may take to say what can be set.
 const OPTIONS_WAIT: Duration = Duration::from_secs(60);
@@ -185,6 +191,7 @@ impl LiveSessions {
             folder_id: Some(folder_id),
             ..SpawnSeed::default()
         };
+        let failure = Arc::clone(&seed.start_failure);
         let live = self
             .spawn(&on, dir, None, setup.mode, setup.config, seed, row.root_id)
             .await?;
@@ -196,13 +203,25 @@ impl LiveSessions {
         }
         let named = options::parse(row.options.as_deref().unwrap_or_default())?;
         if let Err(why) = self.set_named(&live, &named).await {
+            let why = self.why_gone(&live, &failure).await.unwrap_or(why);
             let _ = self.manager.let_go(&live).await;
             return Err(why);
         }
-        self.manager
-            .bind_selection_conversation(&live, id, None)
-            .await
-            .map_err(|error| error.to_string())
+        let bound = self.manager.bind_selection_conversation(&live, id, None).await;
+        match bound {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                let why = self.why_gone(&live, &failure).await;
+                Err(why.unwrap_or_else(|| error.to_string()))
+            }
+        }
+    }
+
+    /// What the agent of `connection_id` said as it went, when it is gone: whoever
+    /// turns to the connection then hears only that there is none.
+    async fn why_gone(&self, connection_id: &str, failure: &StartFailure) -> Option<String> {
+        let gone = self.manager.get_state(connection_id).await.is_none();
+        said_by(failure).filter(|_| gone)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -253,13 +272,7 @@ impl LiveSessions {
         if open {
             return Ok(id);
         }
-        let said = spawned.failure.or_else(|| {
-            failure
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone()
-        });
-        let said = said.map(|failure| failure.message);
+        let said = spawned.failure.map(|failure| failure.message).or_else(|| said_by(&failure));
         let _ = self.manager.let_go(&id).await;
         Err(said.unwrap_or_else(|| "its session did not open.".to_owned()))
     }
@@ -387,6 +400,7 @@ impl LiveSessions {
             folder_id: Some(there.folder_id),
             ..SpawnSeed::default()
         };
+        let failure = Arc::clone(&seed.start_failure);
         let opened = self
             .spawn(
                 &on,
@@ -403,10 +417,17 @@ impl LiveSessions {
                 if let Some(picked) = selection.picked_mode {
                     self.manager.note_picked_mode(&connection_id, &picked).await;
                 }
-                self.manager
+                let bound = self
+                    .manager
                     .bind_selection_conversation(&connection_id, id, selection.composer_mode_id)
-                    .await
-                    .map_err(|error| error.to_string())
+                    .await;
+                match bound {
+                    Ok(()) => Ok(()),
+                    Err(error) => {
+                        let why = self.why_gone(&connection_id, &failure).await;
+                        Err(why.unwrap_or_else(|| error.to_string()))
+                    }
+                }
             }
             Err(why) => {
                 tracing::info!(target: "codeg_lib::acp::collab::live",

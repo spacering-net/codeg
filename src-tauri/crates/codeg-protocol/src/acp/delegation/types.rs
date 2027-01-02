@@ -141,9 +141,10 @@ pub enum DelegationTargetError {
 /// it to start the agent, and the companion to tell an assistant call from an
 /// agent one — so the two can never disagree about which kind a call is.
 ///
-/// `bot` first, then `assistant_id`, then `agent_type`. A present, non-null
-/// `bot` or `assistant_id` decides, valid or not: falling through would
-/// quietly run a call meant for an assistant on a bare agent. `assistant_id`
+/// `bot` first, then `assistant_id`, then `agent_type`. Either of the first
+/// two decides, valid or not, unless it is null or blank (some models fill in
+/// every field of a call, `""` in those they have nothing for): falling through
+/// would quietly run a call meant for an assistant on a bare agent. `assistant_id`
 /// may be an integer or a string of digits (some hosts stringify every
 /// argument). `agent_type` names an agent instance: `kind` for the kind's
 /// default (so every value from before instances still parses as what it
@@ -151,8 +152,15 @@ pub enum DelegationTargetError {
 pub fn delegation_target_from_args(
     args: &serde_json::Value,
 ) -> Result<DelegationTarget, DelegationTargetError> {
-    match args.get("bot") {
-        None | Some(serde_json::Value::Null) => {}
+    let given = |key: &str| {
+        args.get(key).filter(|value| match value {
+            serde_json::Value::Null => false,
+            serde_json::Value::String(text) => !text.trim().is_empty(),
+            _ => true,
+        })
+    };
+    match given("bot") {
+        None => {}
         Some(serde_json::Value::String(raw)) if bot_uid_ok(raw.trim()) => {
             return Ok(DelegationTarget::Bot(raw.trim().to_string()));
         }
@@ -161,12 +169,12 @@ pub fn delegation_target_from_args(
         }
         Some(other) => return Err(DelegationTargetError::InvalidBot(other.to_string())),
     }
-    match args.get("assistant_id") {
-        None | Some(serde_json::Value::Null) => {}
+    match given("assistant_id") {
+        None => {}
         Some(raw) => return assistant_id_from_value(raw).map(DelegationTarget::Assistant),
     }
-    match args.get("agent_type") {
-        None | Some(serde_json::Value::Null) => Err(DelegationTargetError::Missing),
+    match given("agent_type") {
+        None => Err(DelegationTargetError::Missing),
         Some(serde_json::Value::String(raw)) => raw
             .parse::<AgentInstanceId>()
             .map(DelegationTarget::Agent)
@@ -260,6 +268,22 @@ mod target_tests {
                     Err(DelegationTargetError::InvalidAssistantId(_))
                 ),
                 "{bad} must not resolve"
+            );
+        }
+    }
+
+    #[test]
+    fn what_is_left_blank_was_left_out() {
+        for blank in [json!(""), json!("  "), json!(null)] {
+            assert_eq!(
+                delegation_target_from_args(
+                    &json!({"bot": blank, "assistant_id": blank, "agent_type": "codex"})
+                ),
+                Ok(default_of(AgentType::Codex))
+            );
+            assert_eq!(
+                delegation_target_from_args(&json!({"bot": blank, "agent_type": blank})),
+                Err(DelegationTargetError::Missing)
             );
         }
     }

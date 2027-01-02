@@ -136,8 +136,10 @@ fn text_of<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
 pub(super) fn copy_name(args: &Value) -> Result<Option<&str>, String> {
     match args.get("worktree") {
         None | Some(Value::Null | Value::Bool(false)) => Ok(None),
+        // Blank is how some models leave a field out. Refused, they make up a
+        // name, and with it a copy nobody asked for.
+        Some(Value::String(name)) => Ok(Some(name.trim()).filter(|name| !name.is_empty())),
         // Never taken for no copy: it would work in the repository itself.
-        Some(Value::String(name)) if !name.trim().is_empty() => Ok(Some(name.trim())),
         Some(_) => {
             Err("`worktree` is a short English name for the copy, e.g. 'fix-login'.".to_owned())
         }
@@ -195,16 +197,12 @@ struct Entry {
     ended: Option<DateTime<Utc>>,
 }
 
-/// What of the done is listed: those that ended before the cursor.
-fn cursor_of(args: &Value) -> Result<Option<(i64, i32)>, String> {
-    let Some(cursor) = text_of(args, "cursor") else {
-        return Ok(None);
-    };
-    let read = cursor.split_once('-').and_then(|(at, id)| {
-        Some((at.parse::<i64>().ok()?, id.parse::<i32>().ok()?))
-    });
-    let wrong = || "`cursor` comes from the last line of a list. Leave it out to begin.".to_owned();
-    read.ok_or_else(wrong).map(Some)
+/// What of the done is listed: those that ended before the cursor. What is none
+/// of a list's counts as left out: some models can't leave a field out, and
+/// refused, they try again with the same.
+fn cursor_of(args: &Value) -> Option<(i64, i32)> {
+    let (at, id) = text_of(args, "cursor")?.split_once('-')?;
+    Some((at.parse().ok()?, id.parse().ok()?))
 }
 
 impl Collab {
@@ -367,7 +365,7 @@ impl Collab {
         let row = svc::session(self.db(), id).await?;
         let root_id = row.as_ref().map_or(id, |row| row.root_id);
         if svc::users_own(self.db(), &[root_id]).await?.is_empty() {
-            return Ok(Some("Codeg runs it for a task, an automation or an assistant."));
+            return Ok(Some("Codeg runs it for a task, an automation, an assistant or a command."));
         }
         if row.as_ref().is_some_and(|row| row.paused_at.is_some()) {
             return Ok(Some(STOPPED));
@@ -513,8 +511,7 @@ impl Collab {
     // -----------------------------------------------------------------------
 
     async fn list(&self, caller: &Caller, args: &Value) -> Said {
-        let before = cursor_of(args)?;
-        self.listed(caller, before).await.map_err(failed)
+        self.listed(caller, cursor_of(args)).await.map_err(failed)
     }
 
     async fn listed(
@@ -632,8 +629,7 @@ impl Collab {
         } else {
             under.extend(self.place(row, there.folder_id, here).await?);
         }
-        let is_open = |m: &&MessageRow| MessageState::OPEN.contains(&m.state);
-        let mut open = messages.iter().filter(is_open);
+        let mut open = messages.iter().filter(|m| self.still_out(m));
         if open.clone().any(|m| m.from_id == Some(caller.conversation_id) && m.to_id == id) {
             under.push("your message has not reached it yet".to_owned());
         }
@@ -651,6 +647,16 @@ impl Collab {
             // The one above is there whatever became of its last run.
             ended: run.and_then(|run| run.ended_at).filter(|_| how != Relation::Parent),
         }))
+    }
+
+    /// Whether `row` still has to get to its reader. One that a turn was begun
+    /// with is with the agent, which may not confirm it before that turn ends.
+    fn still_out(&self, row: &MessageRow) -> bool {
+        let state = self.state();
+        let written = state.flights.get(&row.to_id).is_some_and(|flight| {
+            flight.attempted && row.delivery_id.as_ref() == Some(&flight.claimed.delivery_id)
+        });
+        MessageState::OPEN.contains(&row.state) && !written
     }
 
     /// Where the agent of `row` works, when that isn't `here`.

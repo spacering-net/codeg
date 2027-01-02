@@ -95,7 +95,6 @@ async fn a_call_that_lacks_something_says_what() {
         (TELL, json!({ "session_id": 9999, "message": "x" }), "There is no session 9999. list"),
         (TELL, json!({ "session_id": rig.root, "message": "x" }), "is this one."),
         (STOP, json!({ "session_id": 9999 }), "There is no session 9999."),
-        (LIST, json!({ "cursor": "x" }), "`cursor` comes from the last line of a list."),
     ] {
         let refused = rig.call(rig.root, tool, args).await;
         assert!(refused.is_error && refused.text.contains(why), "{}", refused.text);
@@ -104,6 +103,20 @@ async fn a_call_that_lacks_something_says_what() {
     let ui = rig.start(rig.root, "ui").await;
     let args = json!({ "session_id": ui.to_string(), "message": "x" });
     rig.done(rig.root, TELL, args).await;
+}
+
+#[tokio::test]
+async fn what_a_call_leaves_blank_it_left_out() {
+    let rig = Rig::new().await;
+    // Some models fill in every field.
+    let args = json!({
+        "agent_type": "codex", "title": "ui", "task": "x",
+        "options": "", "working_dir": "", "worktree": " ",
+    });
+    let said = rig.done(rig.root, START, args).await;
+    let id = said["session_id"].as_i64().unwrap() as i32;
+    let row = svc::session(&rig.db.conn, id).await.unwrap().unwrap();
+    assert_eq!(row.worktree_branch, None);
 }
 
 #[tokio::test]
@@ -1208,6 +1221,26 @@ async fn the_list_says_how_each_stands_and_leaves_those_long_done_for_later() {
     assert!(lines[0].starts_with(&format!("  {} · done-1 · ", done[1])), "{earlier}");
     assert!(lines[1].starts_with(&format!("  {} · done-0 · ", done[0])), "{earlier}");
     assert!(!earlier.contains("more ended earlier"));
+    // What is no cursor was left out.
+    for cursor in ["", "x", &ui.to_string()] {
+        let again = rig.lists(rig.root, json!({ "cursor": cursor })).await;
+        assert!(again.contains("2 more ended earlier"), "{again}");
+    }
+}
+
+#[tokio::test]
+async fn what_a_turn_was_begun_with_isnt_said_to_be_on_its_way() {
+    let rig = Rig::new().await;
+    // It confirms what it got only as its turn ends.
+    rig.stage.inner().acknowledges = false;
+    let ui = rig.start(rig.root, "ui").await;
+    let said = rig.lists(rig.root, json!({})).await;
+    assert!(said.contains(&format!("{ui} · ui · codex · ")), "{said}");
+    assert!(!said.contains("has not reached it yet"), "{said}");
+    rig.stage.ends(ui, "done").await;
+    rig.got(rig.root, 1).await;
+    let said = rig.lists(rig.root, json!({})).await;
+    assert!(said.contains(" · completed ") && !said.contains("on its way to you"), "{said}");
 }
 
 // ---------------------------------------------------------------------------
