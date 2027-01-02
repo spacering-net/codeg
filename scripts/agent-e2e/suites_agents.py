@@ -336,7 +336,7 @@ def not_to_be_had(r):
     """A model that isn't offered: no agent is started, on another one either."""
     conv, c, _ = parent(r)
     says(r, c, conv, "START wrong ?model=no-such SAY anything", "an agent is asked for with a model there isn't")
-    told = is_told(r, c, "<codeg-notice ", "its conversation is told")
+    told = is_told(r, c, f'title="{titled("wrong")}">', "its conversation is told")
     r.check(told and "`no-such` is not available" in told[-1], "why", told and told[-1][-600:])
     r.check(not look(r, conv, "wrong")[0], "nothing is left of it", tree(r, conv)["agents"])
     r.check(not r.llm_log("anything"), "and no model was asked", r.llm_log("anything"))
