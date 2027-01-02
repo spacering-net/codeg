@@ -66,6 +66,20 @@ describe("parseAgentMessages", () => {
     ])
   })
 
+  it("takes the notes off a message", () => {
+    const text =
+      '<codeg-message session_id="8" title="Page">\n' +
+      "(You may have received this before.)\n" +
+      "(The sender had not read your last message when it wrote this.)\n" +
+      "Which port?\n</codeg-message>"
+    const plain =
+      '<codeg-message session_id="8">\nWhich port?\n</codeg-message>'
+    expect(parseAgentMessages(`${text}\n\n${plain}`)).toMatchObject([
+      { again: true, crossed: true, body: "Which port?" },
+      { again: false, crossed: false, body: "Which port?" },
+    ])
+  })
+
   it("gives the words back as they were written, and the titles", () => {
     const [message] = parseAgentMessages(
       '<codeg-message session_id="8" title="a &quot;b&quot; &amp;amp; &lt;c&gt;">\n' +

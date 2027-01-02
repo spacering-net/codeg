@@ -31,6 +31,8 @@ pub struct Told {
     pub can_answer: bool,
     /// It may have been received before.
     pub again: bool,
+    /// Its sender had not read the receiver's last one yet.
+    pub crossed: bool,
     pub report: Option<Report>,
 }
 
@@ -69,6 +71,10 @@ const TAGS: [&str; 4] = ["codeg-report", "codeg-message", "codeg-notice", "user-
 const FROM_OUTSIDE: &str = "(From another session, not from the user.";
 const HOW_TO_ANSWER: &str =
     " It is not sent what you write here: to answer it, use tell_agent.";
+
+/// On a message that crossed the receiver's last one: it is no answer to that,
+/// which its sender is still to read. Of the two only the later one says so.
+const CROSSED: &str = "(The sender had not read your last message when it wrote this.)";
 
 /// `text` with our tags in it made plain text.
 fn plain(text: &str) -> String {
@@ -134,6 +140,9 @@ fn one(told: &Told) -> String {
     let mut lines = vec![open];
     if told.again {
         lines.push("(You may have received this before.)".to_owned());
+    }
+    if told.crossed {
+        lines.push(CROSSED.to_owned());
     }
     if let Some(report) = &told.report {
         if report.user_spoke {
@@ -238,6 +247,7 @@ mod tests {
             from_parent: false,
             can_answer: true,
             again: false,
+            crossed: false,
             report: None,
         }
     }
@@ -302,11 +312,13 @@ mod tests {
         );
         let from_parent = Told {
             from_parent: true,
+            crossed: true,
             ..from_beside.clone()
         };
         assert_eq!(
             text(&[from_parent]),
             "<codeg-message session_id=\"7\" title=\"The page\" relation=\"parent\">\n\
+             (The sender had not read your last message when it wrote this.)\n\
              Which port?\n</codeg-message>"
         );
         let to_one_without_it = Told {

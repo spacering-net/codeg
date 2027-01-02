@@ -2382,6 +2382,7 @@ async fn a_message_between_agents_is_one_that_was_delivered() {
         channel: Set(Some(Channel::Turn)),
         epoch: Set(0),
         again: Set(lost.is_some()),
+        crossed: Set(false),
         created_at: Set(Utc::now()),
         settled_at: Set(None),
     };

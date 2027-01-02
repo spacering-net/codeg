@@ -4443,6 +4443,7 @@
         },
         "denied": "Recusado: ninguém aprovou a tempo",
         "again": "Talvez já tenha recebido isto antes.",
+        "crossed": "Ao escrever isto, ainda não tinha lido a última mensagem daqui.",
         "userSpoke": "Você escreveu para ele enquanto trabalhava.",
         "refused": "Recusado, ninguém aprovou a tempo: {what}"
       }

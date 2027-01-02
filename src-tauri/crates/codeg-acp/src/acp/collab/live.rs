@@ -49,6 +49,7 @@ use crate::db::service::collab_service as svc;
 use crate::db::service::pending_question_service::{self, QuestionState};
 use crate::db::service::{conversation_service, conversation_stop_service, folder_service};
 use crate::db::AppDatabase;
+use crate::driver::turn::SteerState;
 use crate::models::agent::AgentType;
 use crate::sources::start::OWNER;
 use crate::sources::{before, switch};
@@ -721,6 +722,13 @@ impl Sessions for LiveSessions {
 
     fn screens(&self) -> bool {
         prompt_admission::admits_prompts()
+    }
+
+    async fn has_read(&self, conversation_id: i32, delivery_id: &str) -> Option<bool> {
+        let live = self.manager.connection_of(conversation_id).await?;
+        let open = session_host::of(&live.id)?.shell().turn_status().open?;
+        let steer = open.steers.iter().find(|steer| steer.op_id == delivery_id)?;
+        Some(steer.state == SteerState::Consumed)
     }
 
     async fn own_record_names(&self, conversation_id: i32, delivery_id: &str) -> bool {

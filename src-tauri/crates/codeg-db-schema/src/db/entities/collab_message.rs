@@ -126,6 +126,9 @@ pub struct Model {
     pub epoch: i32,
     /// It may have been received before.
     pub again: bool,
+    /// As it was written, its sender had not read the last message of the one
+    /// it is to.
+    pub crossed: bool,
     pub created_at: DateTimeUtc,
     pub settled_at: Option<DateTimeUtc>,
 }

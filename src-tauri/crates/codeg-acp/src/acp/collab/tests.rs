@@ -1001,6 +1001,59 @@ async fn two_that_ask_each_other_both_get_their_answers_and_are_through() {
     assert_eq!(of(b), ["Both are fine."]);
 }
 
+/// Of two that wrote at the same time the later one is no answer, and says so.
+#[tokio::test]
+async fn a_message_says_when_its_sender_had_not_read_the_last_one() {
+    const CROSSED: &str = "(The sender had not read your last message when it wrote this.)";
+    let rig = Rig::new().await;
+    let a = rig.start(rig.root, "a").await;
+    let b = rig.start(rig.root, "b").await;
+    rig.stage.takes(a, Takes::Steer);
+    // It waits for the end of a turn that takes nothing.
+    rig.tells(a, b, "Call it `fee`.").await;
+    rig.tells(b, a, "Call it `cost`.").await;
+    let second = rig.got(a, 2).await;
+    assert!(second.text.contains(&format!("\n{CROSSED}\nCall it `cost`.")), "{}", second.text);
+    rig.stage.ends(b, "I asked `a`.").await;
+    let first = rig.got(b, 2).await.text;
+    assert!(first.contains("`fee`") && !first.contains(CROSSED), "{first}");
+
+    // It is in the turn of `a`, which hasn't got to it.
+    rig.stage.takes(b, Takes::Steer);
+    rig.stage.inner().read = Some(Default::default());
+    rig.tells(a, b, "Done with mine.").await;
+    assert!(rig.got(b, 3).await.text.contains(CROSSED));
+    rig.stage.inner().read = Some([second.delivery_id].into());
+    rig.tells(a, b, "`cost` it is.").await;
+    assert!(!rig.got(b, 4).await.text.contains(CROSSED));
+}
+
+/// Most don't say when they get to what was put into their turn.
+#[tokio::test]
+async fn an_answer_no_agent_writes_that_fast_was_written_before_it_read() {
+    for (reply, crossed) in [(Duration::ZERO, false), (Duration::from_secs(3600), true)] {
+        let rig = Rig::timed(Timing { reply, ..TIMING }).await;
+        let a = rig.start(rig.root, "a").await;
+        let b = rig.start(rig.root, "b").await;
+        for id in [a, b] {
+            rig.stage.takes(id, Takes::Steer);
+        }
+        rig.tells(a, b, "Which port?").await;
+        rig.got(b, 2).await;
+        rig.tells(b, a, "8080.").await;
+        let said = rig.got(a, 2).await.text;
+        assert_eq!(said.contains("had not read your last message"), crossed, "{said}");
+        // What a turn was begun with was read first.
+        rig.stage.takes(a, Takes::Nothing);
+        rig.tells(b, a, "Or 8081.").await;
+        rig.stage.ends(a, "I asked `b`.").await;
+        rig.got(a, 3).await;
+        rig.tells(a, b, "8081.").await;
+        let said = rig.got(b, 3).await.text;
+        assert!(!said.contains("had not read your last message"), "{said}");
+    }
+}
+
 /// Any session of the user's that is open, whatever it may do itself: what
 /// comes of it is for that one to judge.
 #[tokio::test]

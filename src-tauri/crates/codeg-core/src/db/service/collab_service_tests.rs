@@ -10,7 +10,7 @@ struct Tree {
     root: i32,
 }
 
-/// [`super::tell`], by one that wasn't stopped meanwhile.
+/// [`super::tell`], by one that wasn't stopped meanwhile and has read all it got.
 async fn tell(
     conn: &DatabaseConnection,
     from: i32,
@@ -18,7 +18,8 @@ async fn tell(
     text: &str,
 ) -> Result<MessageRow, DbError> {
     let epoch = session(conn, from).await?.map_or(0, |own| own.stop_epoch);
-    match super::tell(conn, (from, epoch), to, text, 64).await? {
+    let read = last_message(conn, to, from).await?.map(|last| last.id);
+    match super::tell(conn, (from, epoch), to, text, 64, read).await? {
         Sent::Yes(sent) => Ok(*sent),
         refused => panic!("it was not sent: {refused:?}"),
     }
@@ -192,7 +193,7 @@ async fn a_message_to_one_that_has_finished_takes_a_place_and_to_one_at_work_non
     let first = tree.done(tree.root, "first").await;
     let second = tree.done(tree.root, "second").await;
     let tell = |to: i32, places: usize| {
-        super::tell(tree.conn(), (tree.root, 0), to, "go on", places)
+        super::tell(tree.conn(), (tree.root, 0), to, "go on", places, None)
     };
 
     let refused = tell(first, 1).await.unwrap();
@@ -217,7 +218,7 @@ async fn a_message_to_one_that_has_finished_takes_a_place_and_to_one_at_work_non
     assert!(matches!(tell(second, 2).await.unwrap(), Sent::Yes(_)));
     assert!(matches!(tell(busy, 2).await.unwrap(), Sent::Yes(_)));
     // Nor is there a limit for the user's own conversation.
-    let up = super::tell(tree.conn(), (first, 0), tree.root, "a question", 1).await.unwrap();
+    let up = super::tell(tree.conn(), (first, 0), tree.root, "a question", 1, None).await.unwrap();
     assert!(matches!(up, Sent::Yes(_)));
 }
 
@@ -779,7 +780,7 @@ async fn one_that_is_being_deleted_takes_nothing_on() {
     let (id, _) = tree.at_work(tree.root, "ui").await;
     stop(tree.conn(), id, StoppedBy::User, true, &HashSet::new()).await.unwrap();
     assert!(tree.is_there(id).await, "the row is still there");
-    let sent = super::tell(tree.conn(), (tree.root, 0), id, "go on", 8).await.unwrap();
+    let sent = super::tell(tree.conn(), (tree.root, 0), id, "go on", 8, None).await.unwrap();
     assert!(matches!(sent, Sent::Gone));
     assert!(matches!(tree.reserve(id, "below", 8, 8).await, Reserved::ParentGone));
 }

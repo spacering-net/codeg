@@ -40,6 +40,8 @@ export type AgentMessage =
       /** From the one that started this agent. */
       fromParent: boolean
       again: boolean
+      /** Its sender had not read the last message from here yet. */
+      crossed: boolean
       body: string
     })
   /** Codeg's word on what happened to an agent. */
@@ -78,6 +80,8 @@ const TAGGED =
 const ATTRIBUTE = /([a-z_]+)="([^"\n]*)"/g
 
 const AGAIN = "(You may have received this before.)"
+const CROSSED =
+  "(The sender had not read your last message when it wrote this.)"
 const USER_SPOKE = "(The user wrote to it while it worked.)"
 const DENIED =
   /^\(Nobody answered this within 10 minutes, so it was refused: ([\s\S]*?)\)$/
@@ -137,11 +141,14 @@ function messageOf(
   }
   if (tag === "codeg-message") {
     const fromParent = attributes.relation === "parent"
+    const crossed = line() === CROSSED
+    if (crossed) next()
     return {
       kind: "message",
       ...from,
       fromParent,
       again,
+      crossed,
       body: unescaped(rest),
     }
   }

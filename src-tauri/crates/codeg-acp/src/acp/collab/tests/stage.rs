@@ -35,6 +35,7 @@ pub const TIMING: Timing = Timing {
     tell: Duration::from_millis(200),
     answer: Duration::from_secs(3600),
     adrift: Duration::from_secs(3600),
+    reply: Duration::ZERO,
 };
 
 struct Turn {
@@ -108,6 +109,9 @@ pub struct Inner {
     pub acknowledges: bool,
     /// What the agents wrote down themselves: the deliveries they name.
     pub records: HashSet<String>,
+    /// The agents say when they get to what was put into their turn: these
+    /// deliveries they did. `None`: they say nothing.
+    pub read: Option<HashSet<String>>,
     /// What an agent said last, and after which delivery.
     pub last_replies: HashMap<i32, (String, String)>,
     /// What runs on behind the next turn that ends.
@@ -140,6 +144,7 @@ impl Stage {
                 ends_at_once: false,
                 acknowledges: true,
                 records: HashSet::new(),
+                read: None,
                 last_replies: HashMap::new(),
                 behind: HashMap::new(),
                 dead: false,
@@ -406,6 +411,10 @@ impl Sessions for Stage {
         }
         inner.got.push(got(message, true));
         Ok(())
+    }
+
+    async fn has_read(&self, _: i32, delivery_id: &str) -> Option<bool> {
+        Some(self.inner().read.as_ref()?.contains(delivery_id))
     }
 
     async fn own_record_names(&self, _: i32, delivery_id: &str) -> bool {

@@ -4443,6 +4443,7 @@
         },
         "denied": "Refused, as nobody approved it in time",
         "again": "It may have received this before.",
+        "crossed": "It hadn't read the last message from here when it wrote this.",
         "userSpoke": "You wrote to it while it worked.",
         "refused": "Refused, as nobody approved it in time: {what}"
       }

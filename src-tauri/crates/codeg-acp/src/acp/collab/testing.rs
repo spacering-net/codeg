@@ -35,6 +35,10 @@ impl Sessions for Standing {
         Err(SendError::NotNow)
     }
 
+    async fn has_read(&self, _: i32, _: &str) -> Option<bool> {
+        None
+    }
+
     async fn own_record_names(&self, _: i32, _: &str) -> bool {
         false
     }

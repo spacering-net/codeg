@@ -187,6 +187,7 @@ export function notesOf(
 ): string[] {
   const notes: string[] = []
   if ("again" in message && message.again) notes.push(t("again"))
+  if (message.kind === "message" && message.crossed) notes.push(t("crossed"))
   if (message.kind === "report") {
     const place = [message.branch, message.directory].filter(Boolean)
     if (place.length > 0) notes.push(place.join(" · "))

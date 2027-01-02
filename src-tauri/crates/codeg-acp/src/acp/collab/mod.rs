@@ -8,7 +8,8 @@
 //! - Its last reply goes back to the one that started it, and to nobody else,
 //!   as a report: once it is through, with all it set going.
 //! - Everything else is a message, one at a time, and goes on where the one it
-//!   is to left off. An answer is another one.
+//!   is to left off. An answer is another one. One that was written before its
+//!   sender had read the other's last says so.
 //!
 //! What is kept is in the database (`collab_service`): who is whose, what each
 //! works on (a *run*, from the message that asks for it to its report) and
@@ -160,6 +161,9 @@ pub struct Timing {
     /// How long a run may have nothing that works on it before it counts as
     /// cut off.
     pub adrift: Duration,
+    /// No agent reads a message and has written its answer sooner: for those
+    /// that don't say when they get to what was put into their turn.
+    pub reply: Duration,
 }
 
 impl Default for Timing {
@@ -170,6 +174,7 @@ impl Default for Timing {
             tell: Duration::from_secs(3),
             answer: Duration::from_secs(10),
             adrift: Duration::from_secs(60),
+            reply: Duration::from_millis(1500),
         }
     }
 }

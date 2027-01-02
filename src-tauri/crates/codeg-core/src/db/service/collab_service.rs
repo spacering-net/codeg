@@ -867,6 +867,7 @@ struct NewMessage {
     asked_in: Option<String>,
     run_id: Option<String>,
     question_id: Option<String>,
+    crossed: bool,
 }
 
 impl NewMessage {
@@ -888,6 +889,7 @@ impl NewMessage {
             asked_in: None,
             run_id: None,
             question_id: None,
+            crossed: false,
         }
     }
 }
@@ -911,6 +913,7 @@ async fn put<C: ConnectionTrait>(conn: &C, new: NewMessage) -> Result<MessageRow
         channel: Set(None),
         epoch: Set(0),
         again: Set(false),
+        crossed: Set(new.crossed),
         created_at: Set(Utc::now()),
         settled_at: Set(None),
         ..Default::default()
@@ -957,6 +960,22 @@ pub async fn message<C: ConnectionTrait>(
     Ok(message::Entity::find_by_id(id).one(conn).await?)
 }
 
+/// The last message that `from` wrote to `to`, but for those that went nowhere.
+pub async fn last_message<C: ConnectionTrait>(
+    conn: &C,
+    from: i32,
+    to: i32,
+) -> Result<Option<MessageRow>, DbError> {
+    Ok(message::Entity::find()
+        .filter(message::Column::ToId.eq(to))
+        .filter(message::Column::FromId.eq(from))
+        .filter(message::Column::Kind.eq(MessageKind::Message))
+        .filter(message::Column::State.ne(MessageState::Dropped))
+        .order_by_desc(message::Column::Id)
+        .one(conn)
+        .await?)
+}
+
 #[derive(Debug)]
 pub enum Sent {
     Yes(Box<MessageRow>),
@@ -975,13 +994,15 @@ pub enum Sent {
 /// `from` writes to `to`, `epoch` being its own as it set out to. An agent the
 /// user stopped goes on with it; a root they stopped doesn't. One that is
 /// through with its work takes a place again, of the `places` there are; one
-/// still at it has its own.
+/// still at it has its own. `read`: the last message of `to` that `from` has
+/// read, when that is the last there is ([`last_message`]).
 pub async fn tell(
     conn: &DatabaseConnection,
     (from, epoch): (i32, i32),
     to: i32,
     text: &str,
     places: usize,
+    read: Option<i32>,
 ) -> Result<Sent, DbError> {
     let txn = begin_write(conn).await?;
     if stop_epoch(&txn, from).await? != epoch {
@@ -1004,12 +1025,14 @@ pub async fn tell(
         resume(&txn, to, None).await?;
     }
     let asked_in = run_beside(&txn, &row, from).await?;
+    let last = last_message(&txn, to, from).await?;
     let body = capped(text, BODY_CAP);
     let sent = put(
         &txn,
         NewMessage {
             from_epoch: epoch,
             asked_in,
+            crossed: last.is_some_and(|last| Some(last.id) != read),
             ..NewMessage::new(row.root_id, Some(from), to, MessageKind::Message, body)
         },
     )

@@ -329,6 +329,7 @@ impl Collab {
             from_parent: own.parent_id.is_some() && row.from_id == own.parent_id,
             can_answer: self.sessions().reaches_others(own.conversation_id).await,
             again: row.again,
+            crossed: row.crossed,
             report,
         })
     }

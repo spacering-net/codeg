@@ -106,6 +106,10 @@ pub trait Sessions: Send + Sync + 'static {
         message: &Outgoing,
     ) -> Result<(), SendError>;
 
+    /// Whether the agent got to `delivery_id`, which was put into the turn it is
+    /// in: it reads that with its next step. `None` when nobody can say.
+    async fn has_read(&self, conversation_id: i32, delivery_id: &str) -> Option<bool>;
+
     /// Whether what the agent wrote down itself of `conversation_id` names
     /// `delivery_id`. No is no proof: it may not have got to it.
     async fn own_record_names(&self, conversation_id: i32, delivery_id: &str) -> bool;

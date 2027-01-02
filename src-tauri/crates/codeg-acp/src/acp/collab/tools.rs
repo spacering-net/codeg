@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 use super::sessions::Look;
 use super::{how_long, log, one_line, Collab, CollabConfig};
 use crate::acp::delegation::link::AssistantLink;
-use crate::db::entities::collab_message::{Dropped, MessageKind, MessageState};
+use crate::db::entities::collab_message::{Channel, Dropped, MessageKind, MessageState};
 use crate::db::entities::collab_run::RunState;
 use crate::db::entities::conversation;
 use crate::db::error::DbError;
@@ -392,7 +392,9 @@ impl Collab {
         }
         let from = (caller.conversation_id, epoch);
         let places = self.config().parallel_limit;
-        let sent = match svc::tell(self.db(), from, to, text, places).await.map_err(failed)? {
+        let read = self.last_read(caller.conversation_id, to).await.map_err(failed)?;
+        let sent = svc::tell(self.db(), from, to, text, places, read).await.map_err(failed)?;
+        let sent = match sent {
             Sent::Yes(sent) => sent,
             Sent::TooMany(running) => {
                 let names = self.names_of(&running).await;
@@ -444,6 +446,25 @@ impl Collab {
             });
         }
         Ok(json!({ "session_id": to, "message_id": sent.id, "message": said }).to_string())
+    }
+
+    /// The last message of `from`, when `reader` has read it. In doubt it has:
+    /// nobody is to wait for an answer that was given.
+    async fn last_read(&self, reader: i32, from: i32) -> Result<Option<i32>, DbError> {
+        let Some(last) = svc::last_message(self.db(), from, reader).await? else {
+            return Ok(None);
+        };
+        let steered = last.delivery_id.as_ref().filter(|_| last.channel == Some(Channel::Steer));
+        let said = match steered {
+            Some(delivery_id) => self.sessions().has_read(reader, delivery_id).await,
+            None => None,
+        };
+        let read = said.unwrap_or_else(|| {
+            let since = last.settled_at.and_then(|at| (Utc::now() - at).to_std().ok());
+            let just_now = steered.is_some() && since.unwrap_or_default() < self.inner.timing.reply;
+            !self.still_out(&last) && !just_now
+        });
+        Ok(read.then_some(last.id))
     }
 
     /// Wait a moment for message `id` to arrive: how it stands then, and what is

@@ -4443,6 +4443,7 @@
         },
         "denied": "Abgelehnt, weil es niemand rechtzeitig genehmigt hat",
         "again": "Möglicherweise schon einmal erhalten.",
+        "crossed": "Beim Schreiben hatte er die letzte Nachricht von hier noch nicht gelesen.",
         "userSpoke": "Du hast ihm während der Arbeit geschrieben.",
         "refused": "Abgelehnt, weil es niemand rechtzeitig genehmigt hat: {what}"
       }

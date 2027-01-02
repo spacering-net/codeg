@@ -4443,6 +4443,7 @@
         },
         "denied": "Refusé : personne ne l’a approuvé à temps",
         "again": "Peut-être déjà reçu auparavant.",
+        "crossed": "Il n’avait pas encore lu le dernier message d’ici en écrivant ceci.",
         "userSpoke": "Vous lui avez écrit pendant son travail.",
         "refused": "Refusé, personne ne l’a approuvé à temps : {what}"
       }
