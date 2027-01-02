@@ -5316,7 +5316,6 @@
     "choose": "供应商",
     "choosePlaceholder": "选一个",
     "chooseExisting": "已有的",
-    "apiKeyAgain": "服务或地址换了，请填这一个的密钥。",
     "deleteLast": "这是 {agents} 的最后一个接入方式。删除后不能开始新会话，用到的自动化会停下并通知你。",
     "errors": {
       "addressScheme": "Base URL 必须以 http:// 或 https:// 开头。",

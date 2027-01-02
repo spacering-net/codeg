@@ -736,6 +736,14 @@ impl ModelProviderTestResult {
     }
 }
 
+/// The key stored with `row`, for an address in its form, saved yet or not.
+/// `None` for a provider asked without one. Empty when there is none: that is
+/// the answer then, not a request without a key.
+fn key_in_form(row: &model_provider::Model) -> Option<String> {
+    let key = model_provider_service::key_of(row).unwrap_or_default();
+    (!row.no_key).then(|| key.to_owned())
+}
+
 /// Ask the endpoint for its models: that needs the address and the key to be
 /// right, and costs nothing.
 #[codeg_macros::boxed_async]
@@ -749,11 +757,7 @@ pub async fn model_provider_test_core(
     };
     let key = match (typed, params.id) {
         (Some(typed), _) => Some(typed),
-        (None, Some(id)) => {
-            let row = stored_provider(db, id).await?;
-            // A key that is missing is the answer, not a request without one.
-            model_provider_service::key_for(&row, &params.endpoint.base_url).map(str::to_owned)
-        }
+        (None, Some(id)) => key_in_form(&stored_provider(db, id).await?),
         (None, None) => None,
     };
     let protocol = params.endpoint.protocol.models_protocol();
@@ -877,7 +881,7 @@ pub async fn list_provider_models_core(
                         )
                         .to_app_error(MODELS_ERROR_NAMESPACE)
                     })?;
-                model_provider_service::key_for(&row, &params.base_url).map(str::to_owned)
+                key_in_form(&row)
             }
         },
         ModelsKeySource::AgentOwn { agent_type, masked } => Some(
@@ -1493,6 +1497,7 @@ mod tests {
         )
         .await
         .unwrap();
+        // The address isn't the saved one in any of them.
         for (id, api_key, sent) in [
             (Some(gw.id), None, Some("Bearer sk-stored")),
             (Some(gw.id), Some("sk-typed"), Some("Bearer sk-typed")),
@@ -1505,16 +1510,6 @@ mod tests {
                 protocol: ProviderProtocol::OpenaiChat,
                 base_url: base,
             };
-            if sent == Some("Bearer sk-stored") {
-                let edit = ModelProviderUpdateInput {
-                    id: gw.id,
-                    endpoints: Some(vec![endpoint.clone()]),
-                    ..Default::default()
-                };
-                update_model_provider_core(&db, Path::new("."), edit, &EventEmitter::Noop)
-                    .await
-                    .unwrap();
-            }
             let params = ModelProviderTestParams {
                 id,
                 endpoint,
@@ -1529,14 +1524,20 @@ mod tests {
             }
         }
 
-        // Nothing is asked without an address, nor at a host the stored key
-        // isn't for.
-        for (address, code) in [
-            ("", "missing_base_url"),
-            ("https://other.test/v1", "missing_api_key"),
+        // Nothing is asked without an address, nor without a key that is
+        // still to be typed.
+        let unfinished = create_model_provider_core(
+            &db,
+            input("New", ProviderProtocol::OpenaiChat, "https://new.test/v1", ""),
+        )
+        .await
+        .unwrap();
+        for (id, address, code) in [
+            (gw.id, "", "missing_base_url"),
+            (unfinished.id, "https://new.test/v1", "missing_api_key"),
         ] {
             let params = ModelProviderTestParams {
-                id: Some(gw.id),
+                id: Some(id),
                 endpoint: ProviderEndpoint {
                     protocol: ProviderProtocol::OpenaiChat,
                     base_url: address.to_string(),
@@ -1634,12 +1635,12 @@ mod tests {
         assert_eq!(list.models[0].id, "glm-5.2");
         assert!(seen.await.unwrap().contains("Bearer sk-stored"));
 
-        // At another host only a typed key is used.
-        let elsewhere = list_params("https://other.test/v1", stored());
-        let err = list_provider_models_core(&db, Path::new("."), elsewhere)
+        // Also at an address that isn't saved yet.
+        let (elsewhere, seen) = serve_list(r#"{"data":[]}"#).await;
+        list_provider_models_core(&db, Path::new("."), list_params(&elsewhere, stored()))
             .await
-            .unwrap_err();
-        assert_eq!(err.i18n_key.as_deref(), Some("providerModels.missing_api_key"));
+            .unwrap();
+        assert!(seen.await.unwrap().contains("Bearer sk-stored"));
 
         let (base, seen) = serve_list(r#"{"data":[]}"#).await;
         let source = ModelsKeySource::Provider {

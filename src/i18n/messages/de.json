@@ -5296,7 +5296,6 @@
     "choose": "Anbieter",
     "choosePlaceholder": "Bitte wählen",
     "chooseExisting": "Bereits hinzugefügt",
-    "apiKeyAgain": "Der Dienst oder seine Adresse wurde geändert. Gib den Schlüssel dafür ein.",
     "deleteLast": "Das ist die letzte Verbindung von {agents}. Ohne Verbindung kann ein Agent keine Unterhaltungen beginnen, und Automatisierungen mit ihm halten an und melden sich.",
     "errors": {
       "addressScheme": "Die Basis-URL muss mit http:// oder https:// beginnen.",

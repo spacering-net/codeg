@@ -107,32 +107,6 @@ export function endpointsOf(
     .filter((e) => e.baseUrl.length > 0)
 }
 
-/** What a key was typed for. */
-interface KeyPlace {
-  presetId: string | null
-  hosts: string[]
-}
-
-function hostsOf(endpoints: readonly ProviderEndpoint[]): string[] {
-  return endpoints.map(({ baseUrl }) => {
-    try {
-      return new URL(baseUrl).host || baseUrl
-    } catch {
-      return baseUrl
-    }
-  })
-}
-
-/** Another service, or another host in the place of one: a host that was only
- *  added or taken away doesn't count. */
-function isElsewhere(before: KeyPlace, now: KeyPlace): boolean {
-  const kept = now.hosts.filter((host) => before.hosts.includes(host)).length
-  return (
-    before.presetId !== now.presetId ||
-    (kept < now.hosts.length && kept < before.hosts.length)
-  )
-}
-
 /** Ids to entries, keeping what was known about each id already. */
 function entriesOf(
   ids: readonly string[],
@@ -249,7 +223,9 @@ export function ModelProviderForm({
     () => provider?.name ?? (preset ? presetLabel(preset) : "")
   )
   const [apiKey, setApiKey] = useState("")
-  const [keyPlace, setKeyPlace] = useState<KeyPlace>({ presetId, hosts: [] })
+  /** It was typed before another service was chosen: it stays, but goes there
+   *  only when the user asks for something. */
+  const [isKeyCarried, setIsKeyCarried] = useState(false)
   /** The stored key, once it was shown or entered here. */
   const [revealed, setRevealed] = useState<string | null>(null)
   const [revealing, setRevealing] = useState(false)
@@ -271,9 +247,6 @@ export function ModelProviderForm({
   const [billing, setBilling] = useState<Billing | null>(
     provider?.billing ?? null
   )
-  /** The addresses are the stored ones, changed by hand at most, and not
-   *  another service's. */
-  const [hasStoredRows, setHasStoredRows] = useState(provider !== null)
   const [test, setTest] = useState<{
     key: string
     /** `null` while it runs. */
@@ -283,24 +256,14 @@ export function ModelProviderForm({
   const [error, setError] = useState<string | null>(null)
 
   const endpoints = endpointsOf(endpointRows)
-  /** The stored key goes only with the stored addresses: another service has
-   *  its own key, even at the same address. */
-  const takesStored = stored?.has_key === true && hasStoredRows
-  const typedKey =
-    takesStored && apiKey.trim() === revealed ? "" : apiKey.trim()
-  const place: KeyPlace = { presetId, hosts: hostsOf(endpoints) }
-  /** A typed key goes only where it was typed for: elsewhere the field is
-   *  empty, and it has to be entered again. */
-  const isKeyLost = typedKey !== "" && isElsewhere(keyPlace, place)
-  const keyText = isKeyLost ? "" : apiKey
-  /** A new key: what is in the field, unless that is the stored one. */
-  const newKey = isKeyLost ? "" : typedKey
-  const keepsStored = takesStored && !isKeyLost
-  const keyKnown = noKey || newKey !== "" || keepsStored
-  const asksAgain = !keyKnown && (isKeyLost || stored?.has_key === true)
+  const hasStored = stored?.has_key === true
+  /** What is in the field, unless that is the stored key. Either one stays
+   *  whatever else is changed here: only the user replaces a key. */
+  const newKey = hasStored && apiKey.trim() === revealed ? "" : apiKey.trim()
+  const keyKnown = noKey || newKey !== "" || hasStored
   // A stored key is never sent through a relay, so there is nothing to show
   // before one is typed.
-  const canShowKey = keyText !== "" || !takesStored || !isReachedThroughRelay()
+  const canShowKey = apiKey !== "" || !hasStored || !isReachedThroughRelay()
 
   const usedProtocols = endpointRows.map((r) => r.protocol)
   const freeProtocols = (protocols ?? PROVIDER_PROTOCOLS).filter(
@@ -326,7 +289,7 @@ export function ModelProviderForm({
           protocol: modelsProtocolOf(listing.protocol),
           baseUrl: listing.baseUrl,
           apiKey: noKey ? null : newKey,
-          providerId: !noKey && keepsStored ? stored.id : null,
+          providerId: !noKey && hasStored ? stored.id : null,
           storedKey: noKey ? { kind: "none" } : null,
         }
       : null
@@ -335,7 +298,7 @@ export function ModelProviderForm({
     kind: forAgent?.kind ?? null,
     models: providerModels,
     listed: modelIds,
-    asks: isShort,
+    asks: isShort && (noKey || !isKeyCarried),
   })
 
   const choose = (next: ProviderPick) => {
@@ -344,21 +307,16 @@ export function ModelProviderForm({
       return
     }
     setIsChosen(true)
+    setIsKeyCarried(apiKey.trim() !== "")
     setError(null)
     const picked = findPreset(next)
     if (stored && (picked?.id ?? null) === stored.preset_id) {
-      // Back to what is stored: the key and the addresses it is for.
+      // Back to what is stored.
       setEndpointRows(rows(stored.endpoints))
-      setHasStoredRows(true)
       setNoKey(stored.no_key)
-      // One typed for another service is of no use here.
-      if (keyPlace.presetId !== stored.preset_id) setApiKey("")
     } else if (picked) {
       setEndpointRows(rows(picked.endpoints))
-      setHasStoredRows(false)
       setNoKey(!picked.keysUrl)
-      // The stored key stays behind, shown or not.
-      if (!typedKey) setApiKey("")
     }
     if (!picked) {
       setPresetId(null)
@@ -379,7 +337,7 @@ export function ModelProviderForm({
   }
 
   const toggleKey = async () => {
-    if (showKey || keyText || !takesStored) {
+    if (showKey || apiKey || !hasStored) {
       setShowKey(!showKey)
       return
     }
@@ -486,7 +444,6 @@ export function ModelProviderForm({
         now = await createModelProvider({ ...fields, apiKey: key })
       }
       setSaved(now)
-      setHasStoredRows(true)
       // What is in the field is the stored key now, unless there is none.
       if (key || noKey) setRevealed(key || null)
       await onSaved(now, named)
@@ -570,10 +527,10 @@ export function ModelProviderForm({
             <Input
               id={`${id}-key`}
               type={showKey ? "text" : "password"}
-              value={noKey ? "" : keyText}
+              value={noKey ? "" : apiKey}
               onChange={(e) => {
                 setApiKey(e.target.value)
-                setKeyPlace(place)
+                setIsKeyCarried(false)
               }}
               disabled={noKey}
               autoComplete="off"
@@ -581,7 +538,7 @@ export function ModelProviderForm({
               placeholder={
                 noKey
                   ? undefined
-                  : keepsStored
+                  : hasStored
                     ? `…${stored.key_hint ?? ""}`
                     : t("apiKeyPlaceholder")
               }
@@ -605,14 +562,7 @@ export function ModelProviderForm({
               </Button>
             ) : null}
           </div>
-          {asksAgain ? (
-            <p
-              role="status"
-              className="text-xs leading-5 text-muted-foreground"
-            >
-              {t("apiKeyAgain")}
-            </p>
-          ) : keepsStored && !noKey ? (
+          {hasStored && !noKey ? (
             <p className="text-xs leading-5 text-muted-foreground">
               {t("apiKeyKeep")}
             </p>
@@ -718,10 +668,6 @@ export function ModelProviderForm({
                       onChange={(e) =>
                         updateRow(row.key, { baseUrl: e.target.value })
                       }
-                      // It is complete: a key typed before is for it.
-                      onBlur={() => {
-                        if (newKey) setKeyPlace(place)
-                      }}
                       placeholder={t(`protocolUrlPlaceholder.${row.protocol}`)}
                       aria-label={t("baseUrl")}
                     />

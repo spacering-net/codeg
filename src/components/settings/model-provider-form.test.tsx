@@ -105,7 +105,6 @@ function renderForm(props: Partial<ModelProviderFormProps> = {}) {
 }
 
 const ADD_MODEL = enMessages.ProviderModels.list.addPlaceholder
-const AGAIN = /changed the service or its address/
 const keyField = () => screen.getByLabelText("API Key")
 /** Opens the choice of what it is made from. */
 const openChoice = async (user: UserEvent, name = "Provider") => {
@@ -443,66 +442,63 @@ describe("a new model provider", () => {
 })
 
 describe("a typed key", () => {
-  it("isn't taken along to another service", async () => {
+  it("stays when another service is chosen", async () => {
+    const { user } = renderForm({ start: "deepseek" })
+    await user.type(keyField(), "sk-typed")
+    await pick(user, "Anthropic")
+    expect(keyField()).toHaveValue("sk-typed")
+    await pick(user, "Custom")
+    expect(keyField()).toHaveValue("sk-typed")
+  })
+
+  it("goes to another service only when asked to, or typed again", async () => {
     h.list.mockResolvedValue({ url: "", models: [{ id: "claude-opus-5" }] })
     const { user } = renderForm({ start: "deepseek", forAgent: CLAUDE })
     await user.type(keyField(), "sk-ds")
-    const choice = await openChoice(user)
-    await user.click(choice.getByRole("option", { name: "Anthropic" }))
-    expect(keyField()).toHaveValue("")
-    expect(screen.getByText(AGAIN)).toBeVisible()
+    await pick(user, "Anthropic")
+    expect(keyField()).toHaveValue("sk-ds")
     // Longer than a known service is waited for.
     await new Promise((resolve) => setTimeout(resolve, 500))
-    const asked = () => h.list.mock.calls.map(([{ baseUrl }]) => baseUrl)
-    expect(asked()).not.toContain("https://api.anthropic.com")
-    await save(user)
-    expect(await screen.findByText("API Key is required.")).toBeVisible()
+    const askedWith = (apiKey: string) =>
+      expect.objectContaining({
+        baseUrl: "https://api.anthropic.com",
+        keySource: { kind: "inline", apiKey },
+      })
+    expect(h.list).not.toHaveBeenCalledWith(askedWith("sk-ds"))
 
+    await user.clear(keyField())
     await user.type(keyField(), "sk-ant")
-    expect(screen.queryByText(AGAIN)).toBeNull()
     await waitFor(() =>
-      expect(h.list).toHaveBeenLastCalledWith(
-        expect.objectContaining({
-          baseUrl: "https://api.anthropic.com",
-          keySource: { kind: "inline", apiKey: "sk-ant" },
-        })
-      )
+      expect(h.list).toHaveBeenLastCalledWith(askedWith("sk-ant"))
     )
+    expect(h.list).not.toHaveBeenCalledWith(askedWith("sk-ds"))
   })
 
-  it("isn't taken along when a service is made one's own", async () => {
-    const { user } = renderForm({ start: "deepseek" })
-    await user.type(keyField(), "sk-ds")
-    const choice = await openChoice(user)
-    await user.click(choice.getByRole("option", { name: "Custom" }))
-    expect(keyField()).toHaveValue("")
-  })
-
-  it("is for the host it was entered with, whichever came first", async () => {
+  it("stays when the address changes", async () => {
     const { user } = renderForm({ start: CUSTOM_PROVIDER })
     await user.type(keyField(), "sk-a")
     const address = screen.getByLabelText("Base URL")
     await user.type(address, "https://a.example")
     await user.tab()
-    await user.type(address, "/v1")
-    expect(keyField()).toHaveValue("sk-a")
-
     await user.clear(address)
     await user.type(address, "https://b.example")
-    expect(keyField()).toHaveValue("")
-    expect(screen.getByText(AGAIN)).toBeVisible()
-    expect(screen.getByRole("button", { name: "Test" })).toBeDisabled()
+    expect(keyField()).toHaveValue("sk-a")
+    expect(screen.getByRole("button", { name: "Test" })).toBeEnabled()
   })
 
-  it("isn't replaced by the stored one when the address changes after it", async () => {
+  it("is saved with an address changed after it", async () => {
     const { user } = renderForm({ provider: provider() })
     await user.type(keyField(), "sk-new")
     const [address] = screen.getAllByLabelText("Base URL")
     await user.clear(address)
     await user.type(address, "https://other.example")
     await save(user)
-    expect(await screen.findByText("API Key is required.")).toBeVisible()
-    expect(h.update).not.toHaveBeenCalled()
+    await waitFor(() => expect(h.update).toHaveBeenCalled())
+    expect(sent()).toStrictEqual({
+      id: 3,
+      apiKey: "sk-new",
+      endpoints: [{ ...ANTHROPIC, baseUrl: "https://other.example" }, CHAT],
+    })
   })
 })
 
@@ -626,48 +622,42 @@ describe("the stored key", () => {
     expect(sent()).toStrictEqual({ id: 3 })
   })
 
-  it("isn't another service's, at the same address either", async () => {
+  it("stays when the address changes, shown or not", async () => {
     h.reveal.mockResolvedValue("sk-stored")
-    const { user } = renderForm({ provider: madeFrom("zai") })
+    h.test.mockResolvedValue({ ok: true })
+    const { user } = renderForm({ provider: provider({ endpoints: [CHAT] }) })
+    const address = screen.getByLabelText("Base URL")
+    await user.clear(address)
+    await user.type(address, "https://other.example/v1")
+    expect(keyField()).toHaveAttribute("placeholder", "…a1b2")
     await user.click(screen.getByRole("button", { name: "Show API key" }))
     await waitFor(() => expect(keyField()).toHaveValue("sk-stored"))
+    await user.type(address, "/x")
+    expect(keyField()).toHaveValue("sk-stored")
 
-    await pick(user, /^Z\.ai GLM Coding Plan/)
-    expect(keyField()).toHaveValue("")
-    expect(keyField()).not.toHaveAttribute("placeholder", "…a1b2")
-    expect(screen.getByText(AGAIN)).toBeVisible()
-    expect(screen.getByRole("button", { name: "Test" })).toBeDisabled()
+    const endpoint = { ...CHAT, baseUrl: "https://other.example/v1/x" }
+    await user.click(screen.getByRole("button", { name: "Test" }))
+    expect(await screen.findByText("It works.")).toBeVisible()
+    expect(h.test).toHaveBeenCalledWith({ id: 3, endpoint })
     await save(user)
-    expect(await screen.findByText("API Key is required.")).toBeVisible()
-    expect(h.update).not.toHaveBeenCalled()
+    await waitFor(() => expect(h.update).toHaveBeenCalled())
+    expect(sent()).toStrictEqual({ id: 3, endpoints: [endpoint] })
+  })
 
-    // Unless the user says so.
-    await user.type(keyField(), "sk-stored")
-    expect(screen.queryByText(AGAIN)).toBeNull()
+  it("stays when another service is chosen", async () => {
+    const { user } = renderForm({ provider: madeFrom("zai") })
+    await pick(user, /^Z\.ai GLM Coding Plan/)
+    expect(keyField()).toHaveAttribute("placeholder", "…a1b2")
     await save(user)
     await waitFor(() => expect(h.update).toHaveBeenCalled())
     expect(sent()).toStrictEqual({
       id: 3,
       presetId: "zai-coding-plan",
-      apiKey: "sk-stored",
       endpoints: findPreset("zai-coding-plan")?.endpoints,
     })
   })
 
-  it("is there again when going back to its service", async () => {
-    const { user } = renderForm({ provider: madeFrom("zai") })
-    await pick(user, /^Z\.ai GLM Coding Plan/)
-    expect(screen.getByText(AGAIN)).toBeVisible()
-    await user.type(keyField(), "sk-plan")
-    await pick(user, /^Z\.ai \(/)
-    expect(keyField()).toHaveValue("")
-    expect(keyField()).toHaveAttribute("placeholder", "…a1b2")
-    await save(user)
-    await waitFor(() => expect(h.update).toHaveBeenCalled())
-    expect(sent()).toStrictEqual({ id: 3 })
-  })
-
-  it("comes back only with the addresses it was stored with", async () => {
+  it("comes with the addresses it was stored with when going back", async () => {
     const gateway = {
       protocol: "openai_responses",
       baseUrl: "https://gateway.example/v1",
@@ -676,23 +666,11 @@ describe("the stored key", () => {
       provider: provider({ preset_id: "openai", endpoints: [gateway] }),
     })
     await pick(user, "Anthropic")
-    await user.type(keyField(), "sk-ant")
     await pick(user, "OpenAI")
-    expect(keyField()).toHaveAttribute("placeholder", "…a1b2")
     expect(screen.getByLabelText("Base URL")).toHaveValue(gateway.baseUrl)
     await save(user)
     await waitFor(() => expect(h.update).toHaveBeenCalled())
     expect(sent()).toStrictEqual({ id: 3 })
-  })
-
-  it("isn't for another service's addresses made one's own", async () => {
-    const { user } = renderForm({ provider: madeFrom("zai") })
-    await pick(user, "Anthropic")
-    await pick(user, "Custom")
-    expect(keyField()).not.toHaveAttribute("placeholder", "…a1b2")
-    await save(user)
-    expect(await screen.findByText("API Key is required.")).toBeVisible()
-    expect(h.update).not.toHaveBeenCalled()
   })
 
   it("is there again with the addresses of the user's own", async () => {

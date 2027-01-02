@@ -5316,7 +5316,6 @@
     "choose": "Provider",
     "choosePlaceholder": "Choose one",
     "chooseExisting": "Already added",
-    "apiKeyAgain": "You changed the service or its address. Enter the key for this one.",
     "deleteLast": "This is the last connection of {agents}. Without one, an agent can't start conversations, and automations that use it stop and tell you.",
     "errors": {
       "addressScheme": "The base URL has to start with http:// or https://.",

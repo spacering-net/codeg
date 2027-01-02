@@ -5296,7 +5296,6 @@
     "choose": "Proveedor",
     "choosePlaceholder": "Elige uno",
     "chooseExisting": "Ya añadidos",
-    "apiKeyAgain": "Has cambiado el servicio o su dirección. Introduce la clave de este.",
     "deleteLast": "Es la última conexión de {agents}. Sin conexión, un agente no puede empezar conversaciones, y las automatizaciones que lo usan se detienen y te avisan.",
     "errors": {
       "addressScheme": "La URL base debe empezar por http:// o https://.",
