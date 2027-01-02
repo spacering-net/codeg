@@ -1613,6 +1613,7 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             post(handlers::acp::acp_env_diagnostics),
         )
         .route("/acp_connect", post(handlers::acp::acp_connect))
+        .route("/acp_prewarm", post(handlers::acp::acp_prewarm))
         .route(
             "/acp_open_connection",
             post(handlers::acp::acp_open_connection),

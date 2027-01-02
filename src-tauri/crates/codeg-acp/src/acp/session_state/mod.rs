@@ -1002,6 +1002,13 @@ pub struct SessionState {
     /// delegation child. Never on the snapshot.
     pub personal_agent: bool,
 
+    /// Parked inside `ConnectionManager`'s standby pre-warm pool, not yet
+    /// claimed by any UI tab or caller. While `true`, `emit_with_state`
+    /// updates `SessionState` as usual (so the snapshot is immediately ready
+    /// when claimed) but suppresses external event broadcasts, lifecycle bus
+    /// delivery, and error notifications. Never on the snapshot.
+    pub standby: bool,
+
     /// The personal agent's replies, built from the events of the prompts its
     /// engine tagged (see [`crate::acp::reply_turn`]). Opened when such a
     /// prompt starts, fed by [`Self::apply_event`] under the write lock,
@@ -1355,6 +1362,7 @@ impl SessionState {
             cli_run: None,
             cli_output_schema: None,
             personal_agent: false,
+            standby: false,
             reply_turns: Default::default(),
             turn_status_claim: None,
             pending_extension_instructions: Vec::new(),

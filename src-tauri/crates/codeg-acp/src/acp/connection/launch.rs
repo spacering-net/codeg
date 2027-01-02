@@ -125,7 +125,7 @@ pub fn is_launch_only_key(key: &str) -> bool {
 /// belong on the native CLI that kind's driver starts; the Claude, Codex and
 /// Pi ACP adapters that still launch here are being removed, not taught them
 /// (`-c` never rides codex-acp). An ACP kind's launch carries none.
-pub(super) fn acp_spawn_env(
+pub(crate) fn acp_spawn_env(
     launch: &codeg_protocol::agent::ResolvedLaunch,
 ) -> BTreeMap<String, String> {
     let mut env: BTreeMap<String, String> = launch

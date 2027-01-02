@@ -16,7 +16,7 @@ pub(super) fn transcript_dir_for(agent_type: AgentType) -> Option<&'static str> 
 /// Ensure a Codeg-owned transcript exists with its header. No-op for agents
 /// with native stores, and idempotent per session (a reconnect keeps the original
 /// header, so the session's original cwd/start time survive).
-pub(super) fn record_transcript_header(agent_type: AgentType, session_id: &str, cwd: &str) {
+pub(crate) fn record_transcript_header(agent_type: AgentType, session_id: &str, cwd: &str) {
     drop(queue_transcript_header(agent_type, session_id, cwd, None));
 }
 

@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 mod mid_turn_prompts;
+pub(crate) use launch::acp_spawn_env;
+pub(crate) use transcript::record_transcript_header;
 
 use agent_client_protocol::schema::v1::{
     AuthenticateRequest, BooleanConfigOptionCapabilities, CancelNotification,
@@ -486,6 +488,8 @@ pub struct SpawnSeed {
     pub cli_root: Option<crate::cli_run::RootSeed>,
     /// The personal agent's own connection.
     pub personal_agent: bool,
+    /// Pre-warmed standby connection (silent until claimed by a real session).
+    pub standby: bool,
     /// The extensions' part of this launch (`ext_launch`): why it is started,
     /// and what `session.open.before` decided. `Default`: none.
     pub launch: crate::acp::ext_launch::LaunchExtensions,
@@ -2613,7 +2617,6 @@ async fn run_connection(
                 };
                 state.write().await.standard.fresh_session = true;
                 let mut session = AgentSession::attach(&cx, new_resp)?;
-                record_transcript_header(agent_type, &sid, &cwd.to_string_lossy());
                 emit_with_state(
                     &state,
                     &emitter_clone,
@@ -2622,6 +2625,12 @@ async fn run_connection(
                     },
                 )
                 .await;
+                // Check `standby` AFTER `SessionStarted` populates `external_id`
+                // so a concurrent `try_claim_standby` cannot race into the gap
+                // where neither side writes the transcript header.
+                if !state.read().await.standby {
+                    record_transcript_header(agent_type, &sid, &cwd.to_string_lossy());
+                }
                 emit_session_modes(&state, &emitter_clone, session.modes()).await;
                 unless_cancelled(
                     &handshake,

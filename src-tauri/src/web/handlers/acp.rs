@@ -251,6 +251,37 @@ pub async fn acp_abandon_connect(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct AcpPrewarmParams {
+    pub agent_type: AgentType,
+    pub working_dir: Option<String>,
+    #[serde(default)]
+    pub preferred_mode_id: Option<String>,
+    #[serde(default)]
+    pub preferred_config_values: Option<BTreeMap<String, String>>,
+}
+
+pub async fn acp_prewarm(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<AcpPrewarmParams>,
+) -> Result<Json<bool>, AppCommandError> {
+    let started = acp_commands::acp_prewarm_core(
+        &state.connection_manager,
+        &state.db,
+        &state.data_dir,
+        params.agent_type,
+        params.working_dir,
+        "web".to_string(),
+        state.emitter.clone(),
+        params.preferred_mode_id,
+        params.preferred_config_values.unwrap_or_default(),
+    )
+    .await
+    .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
+    Ok(Json(started))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AcpSetComposerModeParams {
     pub connection_id: String,
     #[serde(default)]
@@ -281,28 +312,23 @@ pub struct AcpDisconnectParams {
     pub connection_id: String,
     #[serde(default)]
     pub only_if_idle: bool,
+    #[serde(default)]
+    pub recycle: Option<bool>,
 }
 
 pub async fn acp_disconnect(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<AcpDisconnectParams>,
 ) -> Result<Json<Option<bool>>, AppCommandError> {
-    let manager = &state.connection_manager;
-    let result = if params.only_if_idle {
-        manager
-            .release_idle(&params.connection_id, chrono::Utc::now())
-            .await
-            .map(Some)
-    } else {
-        // A client's way to open the conversation anew: what it started goes on.
-        manager
-            .let_go(&params.connection_id)
-            .await
-            .map(|()| None)
-    };
-    result
-        .map(Json)
-        .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))
+    acp_commands::acp_disconnect_core(
+        &state.connection_manager,
+        &params.connection_id,
+        params.only_if_idle,
+        params.recycle,
+    )
+    .await
+    .map(Json)
+    .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))
 }
 
 #[derive(Deserialize)]

@@ -61,6 +61,10 @@ pub async fn idle_sweep_task(
         if n > 0 {
             tracing::info!(target: "codeg_lib::acp::idle_sweep", "[ACP] idle sweep disconnected {n} connection(s)");
         }
+        let evicted = manager.maintain_standby_pool().await;
+        if evicted > 0 {
+            tracing::info!(target: "codeg_lib::acp::idle_sweep", "[ACP] standby heartbeat evicted {evicted} stale/expired connection(s)");
+        }
     }
 }
 

@@ -1777,6 +1777,7 @@ pub fn seed_state(
         state.cli_output_schema = root.output_schema;
     }
     state.personal_agent = seed.personal_agent;
+    state.standby = seed.standby;
     state.opened_conversation_id = seed.conversation_id;
     state.opened_folder_id = seed.folder_id;
     state.from_elsewhere = seed.from_elsewhere;

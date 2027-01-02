@@ -35,6 +35,11 @@ use crate::acp::question::{
     SessionQuestionAccess,
 };
 use crate::acp::send_requests::SendRequests;
+use crate::acp::standby_pool::{
+    discard_empty_antigravity_session, StandbyEntry, StandbyKey, StandbyPool,
+};
+#[cfg(any(test, feature = "test-utils"))]
+use crate::acp::standby_pool::StandbyPoolConfig;
 use crate::acp::terminal_runtime::TerminalShellRuntimeConfig;
 use crate::acp::types::{
     AcpEvent, AgentOptionsSnapshot, ConfigStaleKind, ConnectionInfo, ConnectionStatus,
@@ -756,6 +761,9 @@ pub struct ConnectionManager {
     /// Per-conversation selection persistence: the serialized persister and
     /// the one-writer-per-row authority map (see `acp::selection`).
     pub selection: Arc<crate::acp::selection::SelectionPersister>,
+    /// Bounded pool of pre-warmed / recycled pristine standby connections
+    /// keyed by `(instance, working_dir)` (see `acp::standby_pool`).
+    standby: Arc<Mutex<StandbyPool>>,
     /// Where a natively hosted connection reads its conversation's history:
     /// the database and the data dir ([`Self::install_history`]).
     history: Arc<std::sync::OnceLock<(DatabaseConnection, PathBuf)>>,
@@ -955,6 +963,105 @@ fn teardown_blocker(
         return Some(ConnectionBusy::ScheduledJob);
     }
     None
+}
+
+/// Shared policy gate for standby pool eligibility across `spawn_agent_seeded`,
+/// `prewarm_agent`, and `recycle_or_release`.
+fn standby_policy_allows(agent_type: AgentType, owner_window_label: &str) -> bool {
+    !agent_type.is_extension_agent()
+        && crate::acp::session_state::owner_composes_prompts(owner_window_label)
+        && !crate::acp::ext_launch::runs_session_open(
+            crate::acp::ext_launch::LaunchPurpose::Session,
+        )
+}
+
+/// Extract current `config_id -> value` selections from `SessionState`.
+fn current_config_values(state: &crate::acp::SessionState) -> BTreeMap<String, String> {
+    state
+        .config_options
+        .as_deref()
+        .map(|opts| {
+            opts.iter()
+                .map(|o| match &o.kind {
+                    crate::acp::types::SessionConfigKindInfo::Select(sel) => {
+                        (o.id.clone(), sel.current_value.clone())
+                    }
+                    crate::acp::types::SessionConfigKindInfo::Boolean(b) => {
+                        (o.id.clone(), b.current_value.to_string())
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Collect `(antigravity_sessions_dir, session_id)` pairs for unused standby
+/// Antigravity connections torn down in bulk (window close, sign-out, quit).
+async fn collect_antigravity_standby_cleanups(
+    removed_states: &[(
+        String,
+        AgentType,
+        Arc<tokio::sync::RwLock<crate::acp::SessionState>>,
+    )],
+    removed_standby: &[StandbyEntry],
+) -> Vec<(PathBuf, String)> {
+    let mut targets = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (id, agent_type, state) in removed_states {
+        if *agent_type != AgentType::Antigravity {
+            continue;
+        }
+        let guard = state.read().await;
+        if guard.standby && guard.turns_completed == 0 && guard.conversation_id.is_none() {
+            let entry = removed_standby.iter().find(|e| e.connection_id == *id);
+            let dir = guard
+                .antigravity_sessions_dir
+                .clone()
+                .or_else(|| entry.and_then(|e| e.antigravity_sessions_dir.clone()));
+            let sid = guard
+                .external_id
+                .clone()
+                .or_else(|| entry.and_then(|e| e.antigravity_session_id.clone()));
+            if let Some((dir, sid)) = dir.zip(sid) {
+                if seen.insert(sid.clone()) {
+                    targets.push((dir, sid));
+                }
+            }
+        }
+    }
+    // Also cover self-exited standby entries that had already left `connections`.
+    for entry in removed_standby {
+        if entry.key.agent_type() != AgentType::Antigravity {
+            continue;
+        }
+        if let Some((dir, sid)) = entry
+            .antigravity_sessions_dir
+            .clone()
+            .zip(entry.antigravity_session_id.clone())
+        {
+            if seen.insert(sid.clone()) {
+                targets.push((dir, sid));
+            }
+        }
+    }
+    targets
+}
+
+/// Schedule 0-step Antigravity `.db` cleanup on a background task after a
+/// brief pause so the exiting `agy acp` process can release its SQLite handle.
+fn schedule_antigravity_zero_step_cleanup(targets: Vec<(PathBuf, String)>) {
+    if targets.is_empty() {
+        return;
+    }
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let _ = tokio::task::spawn_blocking(move || {
+            for (sessions_dir, session_id) in targets {
+                discard_empty_antigravity_session(&sessions_dir, &session_id);
+            }
+        })
+        .await;
+    });
 }
 
 /// What this session can do (DESIGN §2.2): its kind's static capabilities
@@ -1192,6 +1299,7 @@ impl ConnectionManager {
             answers: Arc::new(std::sync::Mutex::new(AnswerLog::default())),
             relocated: Arc::new(std::sync::Mutex::new(Default::default())),
             selection: Arc::new(crate::acp::selection::SelectionPersister::default()),
+            standby: Arc::new(Mutex::new(StandbyPool::from_env())),
             history: Arc::default(),
             moves: Arc::default(),
             replaced: Arc::default(),
@@ -1221,6 +1329,7 @@ impl ConnectionManager {
             answers: self.answers.clone(),
             relocated: self.relocated.clone(),
             selection: self.selection.clone(),
+            standby: self.standby.clone(),
             history: self.history.clone(),
             moves: self.moves.clone(),
             replaced: self.replaced.clone(),
@@ -1230,6 +1339,17 @@ impl ConnectionManager {
             this_run: self.this_run.clone(),
             collab: self.collab.clone(),
         }
+    }
+
+    /// Override standby pool configuration in tests without mutating process env.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub async fn set_standby_config_for_test(&self, config: StandbyPoolConfig) {
+        *self.standby.lock().await = StandbyPool::with_config(config);
+    }
+
+    /// Number of currently parked standby connections (for diagnostics/tests).
+    pub async fn standby_count(&self) -> usize {
+        self.standby.lock().await.len()
     }
 
     /// Set the delegation injection context exactly once during bootstrap.
@@ -1323,6 +1443,7 @@ impl ConnectionManager {
             answers: Arc::new(std::sync::Mutex::new(AnswerLog::default())),
             relocated: Arc::new(std::sync::Mutex::new(Default::default())),
             selection: Arc::new(crate::acp::selection::SelectionPersister::default()),
+            standby: Arc::new(Mutex::new(StandbyPool::from_env())),
             history: Arc::default(),
             moves: Arc::default(),
             replaced: Arc::default(),
@@ -1706,9 +1827,49 @@ impl ConnectionManager {
             self.wait_until_let_go(session_id).await;
         }
 
+        // Standby pool claim: for a fresh interactive UI session (no
+        // session_id, no active extension session hooks, not automation/CLI/PA),
+        // try taking a pre-warmed or recycled pristine connection with the same
+        // (agent_type, working_dir, config_fingerprint) instead of cold-spawning.
+        let standby_eligible = session_id.is_none()
+            && matches!(purpose, crate::acp::ext_launch::LaunchPurpose::Session)
+            && seed.cli_root.is_none()
+            && !seed.personal_agent
+            && !seed.standby
+            && standby_policy_allows(agent_type, &owner_window_label);
+        if standby_eligible {
+            let spawn_env = crate::acp::connection::acp_spawn_env(&launch);
+            if let Some(claimed_id) = self
+                .try_claim_standby(
+                    &instance,
+                    working_dir_path.clone(),
+                    &spawn_env,
+                    &owner_window_label,
+                    &preferred_mode_id,
+                    &preferred_config_values,
+                    seed.conversation_id,
+                    seed.folder_id,
+                )
+                .await
+            {
+                return Ok(SpawnOutcome {
+                    connection_id: claimed_id,
+                    reused: true,
+                    failure: None,
+                });
+            }
+        }
+
         // Extension seam (§7.2): a real launch for a session asks the
         // extensions here — after the reuse check, before the agent is built.
-        // Neutral, and nothing awaited, while extensions are off.
+        // Standby prewarms abort cleanly if extension hooks became active
+        // between `prewarm_agent` and here, so `session.open.before` never runs
+        // speculatively for an unclaimed standby session.
+        if seed.standby && crate::acp::ext_launch::runs_session_open(purpose) {
+            return Err(AcpError::protocol(
+                "standby prewarm skipped while extension session hooks are active".to_string(),
+            ));
+        }
         seed.launch = if crate::acp::ext_launch::runs_session_open(purpose) {
             crate::acp::ext_launch::open_session(crate::acp::ext_launch::LaunchRequest {
                 purpose,
@@ -1897,22 +2058,563 @@ impl ConnectionManager {
     /// in a terminal state — touch must never resurrect a dead
     /// connection or contend with the spawn/disconnect paths.
     pub async fn touch(&self, conn_id: &str) -> bool {
-        let state_arc = {
+        let (state_arc, instance) = {
             let connections = self.connections.lock().await;
             match connections.get(conn_id) {
-                Some(conn) => conn.state.clone(),
+                Some(conn) => (conn.state.clone(), conn.instance().clone()),
                 None => return false,
             }
         };
-        let mut state = state_arc.write().await;
-        if matches!(
-            state.status,
-            ConnectionStatus::Disconnected | ConnectionStatus::Error
-        ) {
+        let working_dir = {
+            let mut state = state_arc.write().await;
+            if state.standby
+                || matches!(
+                    state.status,
+                    ConnectionStatus::Disconnected | ConnectionStatus::Error
+                )
+            {
+                return false;
+            }
+            state.last_activity_at = chrono::Utc::now();
+            state.working_dir.clone()
+        };
+        // Heartbeat coupling: while the user has an active tab in this folder
+        // for this agent instance, slide the matching standby connection's TTL
+        // forward so it stays warm throughout the active work session.
+        self.standby.lock().await.touch_matching(
+            &StandbyKey {
+                instance,
+                working_dir,
+            },
+            std::time::Instant::now(),
+        );
+        true
+    }
+
+    /// Silenced background pre-warm for `(instance, working_dir)`.
+    ///
+    /// Deduplicates against both already-parked standby entries and in-flight
+    /// prewarms for the same key. Returns `true` if a new background warm-up
+    /// task was started, `false` if skipped (disabled, already warm/warming,
+    /// extension hooks active, or non-interactive owner).
+    #[allow(clippy::too_many_arguments)]
+    #[codeg_macros::boxed_async]
+    pub async fn prewarm_agent(
+        &self,
+        instance: AgentInstanceId,
+        working_dir: Option<String>,
+        launch: ResolvedLaunch,
+        owner_window_label: String,
+        emitter: EventEmitter,
+        preferred_mode_id: Option<String>,
+        preferred_config_values: BTreeMap<String, String>,
+    ) -> bool {
+        let agent_type = instance.kind();
+        if !standby_policy_allows(agent_type, &owner_window_label) {
             return false;
         }
-        state.last_activity_at = chrono::Utc::now();
+        let key = StandbyKey {
+            instance: instance.clone(),
+            working_dir: working_dir.as_ref().map(PathBuf::from),
+        };
+        let now = std::time::Instant::now();
+        let (ttl, started_generation) = {
+            let mut pool = self.standby.lock().await;
+            if !pool.begin_prewarm(key.clone(), now) {
+                return false;
+            }
+            (pool.config().ttl, pool.current_generation())
+        };
+
+        let mgr = self.clone_ref();
+        tokio::spawn(async move {
+            let spawn_env = crate::acp::connection::acp_spawn_env(&launch);
+            let fp = crate::commands::acp::fingerprint_config(agent_type, &spawn_env);
+            let spawn_res = mgr
+                .spawn_agent_seeded(
+                    crate::acp::ext_launch::LaunchPurpose::Session,
+                    instance,
+                    working_dir,
+                    None,
+                    launch,
+                    owner_window_label,
+                    emitter,
+                    preferred_mode_id.clone(),
+                    preferred_config_values.clone(),
+                    crate::acp::connection::SpawnSeed {
+                        standby: true,
+                        ..Default::default()
+                    },
+                )
+                .await;
+            match spawn_res {
+                Ok(outcome) => {
+                    // Verify the spawned connection is still alive and standby
+                    // (teardown, sign-out, or self-exit may have happened while
+                    // `spawn_agent_seeded` was running).
+                    let live_meta = {
+                        let state_arc = {
+                            let conns = mgr.connections.lock().await;
+                            conns
+                                .get(&outcome.connection_id)
+                                .filter(|c| !c.cmd_tx.is_closed())
+                                .map(|c| Arc::clone(&c.state))
+                        };
+                        match state_arc {
+                            Some(state) => {
+                                let s = state.read().await;
+                                let still_usable = s.standby
+                                    && matches!(
+                                        s.status,
+                                        ConnectionStatus::Connected | ConnectionStatus::Connecting
+                                    );
+                                still_usable.then(|| {
+                                    (
+                                        s.antigravity_sessions_dir.clone(),
+                                        s.external_id.clone(),
+                                    )
+                                })
+                            }
+                            None => None,
+                        }
+                    };
+                    let parked_now = std::time::Instant::now();
+                    let (antigravity_sessions_dir, antigravity_session_id) =
+                        live_meta.clone().unwrap_or((None, None));
+                    let entry = StandbyEntry {
+                        connection_id: outcome.connection_id.clone(),
+                        key: key.clone(),
+                        config_fingerprint: fp,
+                        preferred_mode_id,
+                        preferred_config_values,
+                        parked_at: parked_now,
+                        last_heartbeat_at: parked_now,
+                        expires_at: parked_now + ttl,
+                        antigravity_sessions_dir,
+                        antigravity_session_id,
+                    };
+                    let hooks_active = crate::acp::ext_launch::runs_session_open(
+                        crate::acp::ext_launch::LaunchPurpose::Session,
+                    );
+                    let evicted = {
+                        let mut pool = mgr.standby.lock().await;
+                        pool.finish_prewarm(&key);
+                        if live_meta.is_none()
+                            || hooks_active
+                            || pool.current_generation() != started_generation
+                        {
+                            vec![entry]
+                        } else {
+                            pool.park(entry)
+                        }
+                    };
+                    if !evicted.is_empty() {
+                        mgr.discard_standby_entries(evicted).await;
+                    }
+                    if live_meta.is_some() && !hooks_active {
+                        tracing::info!(
+                            target: "codeg_lib::acp::manager",
+                            "[ACP][standby] prewarmed connection_id={} agent={:?} dir={:?}",
+                            outcome.connection_id,
+                            agent_type,
+                            key.working_dir
+                        );
+                    }
+                }
+                Err(err) => {
+                    mgr.standby.lock().await.finish_prewarm(&key);
+                    tracing::debug!(
+                        target: "codeg_lib::acp::manager",
+                        "[ACP][standby] prewarm skipped/failed agent={:?} dir={:?}: {err}",
+                        agent_type,
+                        key.working_dir
+                    );
+                }
+            }
+        });
+
         true
+    }
+
+    /// Try to claim a parked standby connection for `(instance, working_dir)`
+    /// whose config fingerprint matches `runtime_env`.
+    #[allow(clippy::too_many_arguments)]
+    async fn try_claim_standby(
+        &self,
+        instance: &AgentInstanceId,
+        working_dir: Option<PathBuf>,
+        runtime_env: &BTreeMap<String, String>,
+        owner_window_label: &str,
+        preferred_mode_id: &Option<String>,
+        preferred_config_values: &BTreeMap<String, String>,
+        opened_conversation_id: Option<i32>,
+        opened_folder_id: Option<i32>,
+    ) -> Option<String> {
+        let agent_type = instance.kind();
+        let key = StandbyKey {
+            instance: instance.clone(),
+            working_dir: working_dir.clone(),
+        };
+        let expected_fp = crate::commands::acp::fingerprint_config(agent_type, runtime_env);
+        let (claimed, stale) = {
+            let mut pool = self.standby.lock().await;
+            if !pool.is_enabled() {
+                return None;
+            }
+            pool.take_matching(&key, &expected_fp, std::time::Instant::now())
+        };
+        if !stale.is_empty() {
+            self.discard_standby_entries(stale).await;
+        }
+        let entry = claimed?;
+
+        let conn_info = {
+            let mut connections = self.connections.lock().await;
+            match connections.get_mut(&entry.connection_id) {
+                Some(conn)
+                    if !conn.cmd_tx.is_closed()
+                        && conn.agent_type == agent_type
+                        && conn.instance() == instance
+                        && conn.config_fingerprint == expected_fp =>
+                {
+                    let state = Arc::clone(&conn.state);
+                    let prev_owner = conn.owner_window_label.clone();
+                    conn.owner_window_label = owner_window_label.to_string();
+                    Some((state, prev_owner))
+                }
+                _ => None,
+            }
+        };
+
+        let Some((state_arc, prev_owner)) = conn_info else {
+            self.discard_standby_entries(vec![entry]).await;
+            return None;
+        };
+
+        let claim_details = {
+            let mut s = state_arc.write().await;
+            let usable = s.standby
+                && s.turns_completed == 0
+                && s.conversation_id.is_none()
+                && !s.turn_in_flight
+                && !s.config_stale
+                && matches!(
+                    s.status,
+                    ConnectionStatus::Connected | ConnectionStatus::Connecting
+                )
+                // If still mid-handshake, only claim when preferences match;
+                // once selectors_ready is true we can diff-apply changes below.
+                && (s.selectors_ready
+                    || (entry.preferred_mode_id == *preferred_mode_id
+                        && entry.preferred_config_values == *preferred_config_values));
+            if !usable {
+                None
+            } else {
+                s.standby = false;
+                s.owner_window_label = owner_window_label.to_string();
+                s.opened_conversation_id = opened_conversation_id;
+                s.opened_folder_id = opened_folder_id;
+                s.composer_mode_id = None;
+                s.composer_mode_touched = false;
+                s.last_activity_at = chrono::Utc::now();
+                let current_mode = s.current_mode.clone();
+                let current_configs = current_config_values(&s);
+                Some((
+                    s.external_id.clone(),
+                    s.selectors_ready,
+                    current_mode,
+                    current_configs,
+                ))
+            }
+        };
+
+        let Some((external_id, selectors_ready, current_mode, current_configs)) = claim_details
+        else {
+            // Restore owner label before discarding unusable standby connection.
+            if let Some(conn) = self.connections.lock().await.get_mut(&entry.connection_id) {
+                conn.owner_window_label = prev_owner;
+            }
+            self.discard_standby_entries(vec![entry]).await;
+            return None;
+        };
+
+        // Write deferred transcript header for Codeg-owned transcript agents
+        // now that a real conversation has claimed this session.
+        if let Some(sid) = external_id.as_deref() {
+            let cwd_str = working_dir
+                .as_ref()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_default();
+            crate::acp::connection::record_transcript_header(agent_type, sid, &cwd_str);
+        }
+
+        // If the session is already ready and the caller's saved preferences
+        // drifted from what the standby connection currently has, push the diff.
+        if selectors_ready {
+            if let Some(pref_mode) = preferred_mode_id.as_deref() {
+                if current_mode.as_deref() != Some(pref_mode) {
+                    let _ = self
+                        .set_mode(&entry.connection_id, pref_mode.to_string())
+                        .await;
+                }
+            }
+            for (cfg_id, val_id) in preferred_config_values {
+                if current_configs.get(cfg_id).map(String::as_str) != Some(val_id.as_str()) {
+                    let _ = self
+                        .set_config_option(&entry.connection_id, cfg_id.clone(), val_id.clone())
+                        .await;
+                }
+            }
+        }
+
+        tracing::info!(
+            target: "codeg_lib::acp::manager",
+            "[ACP][standby] claimed connection_id={} agent={:?} dir={:?} selectors_ready={}",
+            entry.connection_id,
+            agent_type,
+            working_dir,
+            selectors_ready
+        );
+        Some(entry.connection_id)
+    }
+
+    /// Park a pristine, unused draft connection back into the standby pool
+    /// instead of tearing down its process, or fall back to normal disconnect /
+    /// `release_idle` if it is not eligible for recycling.
+    #[codeg_macros::boxed_async]
+    pub async fn recycle_or_release(
+        &self,
+        conn_id: &str,
+        only_if_idle: bool,
+    ) -> Result<bool, AcpError> {
+        let pool_enabled = {
+            let pool = self.standby.lock().await;
+            pool.is_enabled()
+        };
+        if pool_enabled {
+            let candidate = {
+                let connections = self.connections.lock().await;
+                connections.get(conn_id).and_then(|conn| {
+                    if conn.cmd_tx.is_closed()
+                        || !standby_policy_allows(conn.agent_type, &conn.owner_window_label)
+                    {
+                        return None;
+                    }
+                    let state = conn.state.try_read().ok()?;
+                    let now = chrono::Utc::now();
+                    let pristine = !state.standby
+                        && state.status == ConnectionStatus::Connected
+                        && state.selectors_ready
+                        && !state.turn_in_flight
+                        && state.turns_completed == 0
+                        && state.conversation_id.is_none()
+                        && state.opened_conversation_id.is_none()
+                        && !state.personal_agent
+                        && state.cli_run.is_none()
+                        && !state.config_stale
+                        && teardown_blocker(&state, now).is_none();
+                    if !pristine {
+                        return None;
+                    }
+                    Some((
+                        Arc::clone(&conn.state),
+                        conn.instance().clone(),
+                        conn.config_fingerprint.clone(),
+                    ))
+                })
+            };
+
+            if let Some((state_arc, instance, config_fingerprint)) = candidate {
+                let agent_type = instance.kind();
+                let entry_meta = {
+                    let mut s = state_arc.write().await;
+                    // Re-verify under write lock so a prompt cannot slip in.
+                    if s.standby
+                        || s.status != ConnectionStatus::Connected
+                        || !s.selectors_ready
+                        || s.turn_in_flight
+                        || s.turns_completed != 0
+                        || s.conversation_id.is_some()
+                        || s.opened_conversation_id.is_some()
+                        || s.config_stale
+                    {
+                        None
+                    } else {
+                        s.standby = true;
+                        s.composer_mode_id = None;
+                        s.composer_mode_touched = false;
+                        let current_configs = current_config_values(&s);
+                        Some((
+                            s.working_dir.clone(),
+                            s.current_mode.clone(),
+                            current_configs,
+                            s.antigravity_sessions_dir.clone(),
+                            s.external_id.clone(),
+                        ))
+                    }
+                };
+
+                if let Some((
+                    working_dir,
+                    preferred_mode_id,
+                    preferred_config_values,
+                    antigravity_sessions_dir,
+                    antigravity_session_id,
+                )) = entry_meta
+                {
+                    let now = std::time::Instant::now();
+                    let evicted = {
+                        let mut pool = self.standby.lock().await;
+                        let ttl = pool.config().ttl;
+                        pool.park(StandbyEntry {
+                            connection_id: conn_id.to_string(),
+                            key: StandbyKey {
+                                instance,
+                                working_dir: working_dir.clone(),
+                            },
+                            config_fingerprint,
+                            preferred_mode_id,
+                            preferred_config_values,
+                            parked_at: now,
+                            last_heartbeat_at: now,
+                            expires_at: now + ttl,
+                            antigravity_sessions_dir,
+                            antigravity_session_id,
+                        })
+                    };
+                    if !evicted.is_empty() {
+                        self.discard_standby_entries(evicted).await;
+                    }
+                    tracing::info!(
+                        target: "codeg_lib::acp::manager",
+                        "[ACP][standby] recycled pristine draft connection_id={} agent={:?} dir={:?}",
+                        conn_id,
+                        agent_type,
+                        working_dir
+                    );
+                    return Ok(true);
+                }
+            }
+        }
+
+        if only_if_idle {
+            self.release_idle(conn_id, chrono::Utc::now()).await
+        } else {
+            self.let_go(conn_id).await.map(|()| true)
+        }
+    }
+
+    /// Periodic standby pool heartbeat & maintenance (called from `idle_sweep_task`).
+    ///
+    /// - Evicts entries whose sliding TTL has expired.
+    /// - Probes liveness of remaining parked entries (removing any whose child
+    ///   exited or entered `Error` / `Disconnected`) and refreshes heartbeat
+    ///   timestamps for healthy entries.
+    /// - Disconnects and cleans up 0-step Antigravity sessions for any evicted
+    ///   entries.
+    pub async fn maintain_standby_pool(&self) -> usize {
+        let now = std::time::Instant::now();
+        let mut to_discard = {
+            let mut pool = self.standby.lock().await;
+            pool.take_expired(now)
+        };
+
+        let parked_ids = self.standby.lock().await.parked_connection_ids();
+        let mut dead_ids = Vec::new();
+        let mut alive_states = Vec::new();
+        if !parked_ids.is_empty() {
+            let connections = self.connections.lock().await;
+            for id in parked_ids {
+                match connections.get(&id) {
+                    Some(conn) if !conn.cmd_tx.is_closed() => {
+                        alive_states.push((id, Arc::clone(&conn.state)));
+                    }
+                    _ => dead_ids.push(id),
+                }
+            }
+        }
+
+        let mut healthy = Vec::new();
+        for (id, state_arc) in alive_states {
+            let mut state = state_arc.write().await;
+            if !state.standby
+                || matches!(
+                    state.status,
+                    ConnectionStatus::Disconnected | ConnectionStatus::Error
+                )
+            {
+                dead_ids.push(id);
+            } else {
+                state.last_activity_at = chrono::Utc::now();
+                let agy_sid = (state.agent_type == AgentType::Antigravity)
+                    .then(|| state.external_id.clone())
+                    .flatten();
+                healthy.push((id, agy_sid));
+            }
+        }
+
+        {
+            let mut pool = self.standby.lock().await;
+            for (id, agy_sid) in healthy {
+                pool.mark_heartbeat(&id, now, agy_sid);
+            }
+            for id in dead_ids {
+                if let Some(entry) = pool.remove_by_connection_id(&id) {
+                    to_discard.push(entry);
+                }
+            }
+        }
+
+        let evicted_count = to_discard.len();
+        if evicted_count > 0 {
+            self.discard_standby_entries(to_discard).await;
+        }
+        evicted_count
+    }
+
+    /// Tear down discarded standby entries and schedule 0-step Antigravity
+    /// session cleanup so unused pre-warmed sessions leave no empty files.
+    async fn discard_standby_entries(&self, entries: Vec<StandbyEntry>) {
+        for entry in entries {
+            let cleanup_target = {
+                let state_arc = self
+                    .connections
+                    .lock()
+                    .await
+                    .get(&entry.connection_id)
+                    .map(|c| Arc::clone(&c.state));
+                match state_arc {
+                    Some(s) => {
+                        let guard = s.read().await;
+                        if entry.key.agent_type() == AgentType::Antigravity
+                            && guard.turns_completed == 0
+                            && guard.conversation_id.is_none()
+                        {
+                            let dir = guard
+                                .antigravity_sessions_dir
+                                .clone()
+                                .or(entry.antigravity_sessions_dir);
+                            let sid = guard.external_id.clone().or(entry.antigravity_session_id);
+                            dir.zip(sid)
+                        } else {
+                            None
+                        }
+                    }
+                    // Self-exited standby connection already left `self.connections`;
+                    // fall back to the cached Antigravity coordinates on the entry.
+                    None if entry.key.agent_type() == AgentType::Antigravity => entry
+                        .antigravity_sessions_dir
+                        .zip(entry.antigravity_session_id),
+                    None => None,
+                }
+            };
+
+            let _ = self.disconnect(&entry.connection_id).await;
+
+            if let Some((sessions_dir, session_id)) = cleanup_target {
+                schedule_antigravity_zero_step_cleanup(vec![(sessions_dir, session_id)]);
+            }
+        }
     }
 
     /// Disconnect connections that have been idle longer than `idle_timeout`.
@@ -1943,7 +2645,9 @@ impl ConnectionManager {
                     // mutex on it.
                     continue;
                 };
-                if state.status != ConnectionStatus::Connected && !only_asks(&state) {
+                if state.standby
+                    || (state.status != ConnectionStatus::Connected && !only_asks(&state))
+                {
                     continue;
                 }
                 if teardown_blocker(&state, now).is_some() {
@@ -1993,12 +2697,21 @@ impl ConnectionManager {
         fresh: &HashMap<AgentType, String>,
         kind: ConfigStaleKind,
     ) -> usize {
+        // Evict any standby connections whose config drifted — a stale standby
+        // should never be handed to a new conversation or trigger a banner.
+        let stale_standby = self.standby.lock().await.take_stale_fingerprints(fresh);
+        if !stale_standby.is_empty() {
+            self.discard_standby_entries(stale_standby).await;
+        }
+
         let mut targets = Vec::new();
         let mut stale_count = 0usize;
         {
             let mut connections = self.connections.lock().await;
             for conn in connections.values_mut() {
-                if !conn.instance().is_default() {
+                if !conn.instance().is_default()
+                    || conn.state.try_read().is_ok_and(|s| s.standby)
+                {
                     continue;
                 }
                 let Some(current) = fresh.get(&conn.agent_type) else {
@@ -2053,6 +2766,9 @@ impl ConnectionManager {
                 continue;
             }
             let state = conn.state.read().await;
+            if state.standby {
+                continue;
+            }
             let on_it = match state.external_id.as_deref() {
                 Some(open) => open == session_id,
                 // Still opening it: a trust card may hold that back.
@@ -5828,6 +6544,7 @@ impl ConnectionManager {
             removed
         };
         if let Some(conn) = removed {
+            self.standby.lock().await.remove_by_connection_id(conn_id);
             tracing::info!(target: "codeg_lib::acp::manager", "[ACP] disconnect connection={}", conn_id);
             // A dying process may never report its turn's end.
             crate::agent_turn_files::end_turn(conn_id, false, std::time::SystemTime::now());
@@ -6146,7 +6863,7 @@ impl ConnectionManager {
 
     #[codeg_macros::boxed_async]
     pub async fn disconnect_by_owner_window(&self, owner_window_label: &str) -> usize {
-        let cmd_txs = {
+        let (cmd_txs, closed_ids, closed_states) = {
             let mut connections = self.connections.lock().await;
             let ids: Vec<String> = connections
                 .iter()
@@ -6160,23 +6877,37 @@ impl ConnectionManager {
                 .collect();
 
             let mut txs = Vec::with_capacity(ids.len());
-            for id in ids {
-                if let Some(conn) = connections.remove(&id) {
-                    crate::agent_turn_files::end_turn(&id, false, std::time::SystemTime::now());
-                    crate::acp::prompt_admission::forget_connection(&id);
+            let mut states = Vec::with_capacity(ids.len());
+            for id in &ids {
+                if let Some(conn) = connections.remove(id) {
+                    crate::agent_turn_files::end_turn(id, false, std::time::SystemTime::now());
+                    crate::acp::prompt_admission::forget_connection(id);
                     // Same handoff as `disconnect`: closing a window leaves
                     // the agents exiting, not exited.
                     self.park_draining(&conn).await;
                     conn.handshake.cancel();
                     txs.push(conn.cmd_tx);
+                    states.push((id.clone(), conn.agent_type, conn.state));
                 }
             }
-            txs
+            (txs, ids, states)
         };
 
         let disconnected = cmd_txs.len();
+        let removed_standby: Vec<StandbyEntry> = {
+            let mut pool = self.standby.lock().await;
+            closed_ids
+                .iter()
+                .filter_map(|id| pool.remove_by_connection_id(id))
+                .collect()
+        };
+        let cleanup_targets =
+            collect_antigravity_standby_cleanups(&closed_states, &removed_standby).await;
         for cmd_tx in cmd_txs {
             let _ = cmd_tx.send(ConnectionCommand::Disconnect).await;
+        }
+        if !cleanup_targets.is_empty() {
+            schedule_antigravity_zero_step_cleanup(cleanup_targets);
         }
         tracing::info!(target: "codeg_lib::acp::manager", 
             "[ACP] disconnect by owner window owner_window={} count={}",
@@ -6280,6 +7011,10 @@ impl ConnectionManager {
     /// [`Self::lock_out_new_connections`] BEFORE calling, as `disconnect_all`'s
     /// shutdown caller does by construction.
     pub async fn disconnect_source(&self, source: &AgentInstanceId) -> usize {
+        // Clear standby metadata for this source before tearing down its
+        // connections (the processes themselves live in `self.connections` and
+        // are torn down + swept below).
+        let removed_standby = self.standby.lock().await.take_by_source(source);
         // What they started, of whatever kind, ends with them.
         let on: Vec<String> = {
             let connections = self.connections.lock().await;
@@ -6292,7 +7027,7 @@ impl ConnectionManager {
                 collab.work_is_over(id).await;
             }
         }
-        let cmd_txs: Vec<tokio::sync::mpsc::Sender<ConnectionCommand>> = {
+        let (cmd_txs, removed_states) = {
             let mut connections = self.connections.lock().await;
             let ids: Vec<String> = connections
                 .iter()
@@ -6301,6 +7036,7 @@ impl ConnectionManager {
                 .collect();
 
             let mut txs = Vec::with_capacity(ids.len());
+            let mut states = Vec::with_capacity(ids.len());
             for id in ids {
                 if let Some(conn) = connections.remove(&id) {
                     crate::agent_turn_files::end_turn(&id, false, std::time::SystemTime::now());
@@ -6311,9 +7047,16 @@ impl ConnectionManager {
                     self.park_draining(&conn).await;
                     conn.handshake.cancel();
                     txs.push(conn.cmd_tx);
+                    states.push((id, conn.agent_type, conn.state));
                 }
             }
-            txs
+            (txs, states)
+        };
+
+        let cleanup_targets = if source.kind() == AgentType::Antigravity {
+            collect_antigravity_standby_cleanups(&removed_states, &removed_standby).await
+        } else {
+            Vec::new()
         };
 
         let disconnected = cmd_txs.len();
@@ -6338,16 +7081,28 @@ impl ConnectionManager {
                 .collect()
         };
         if pid_cells.is_empty() {
+            if !cleanup_targets.is_empty() {
+                let _ = tokio::task::spawn_blocking(move || {
+                    for (dir, sid) in cleanup_targets {
+                        discard_empty_antigravity_session(&dir, &sid);
+                    }
+                })
+                .await;
+            }
             return disconnected;
         }
 
         tokio::time::sleep(DISCONNECT_ALL_GRACE).await;
 
         match tokio::task::spawn_blocking(move || {
-            pid_cells
+            let unconfirmed = pid_cells
                 .iter()
                 .filter(|cell| !kill_tree_and_wait(cell))
-                .count()
+                .count();
+            for (dir, sid) in cleanup_targets {
+                discard_empty_antigravity_session(&dir, &sid);
+            }
+            unconfirmed
         })
         .await
         {
@@ -6432,21 +7187,22 @@ impl ConnectionManager {
         native_pids: impl Fn() -> Vec<u32> + Send + 'static,
     ) -> usize {
         self.mark_cut_off().await;
-        let handles: Vec<(
-            tokio::sync::mpsc::Sender<ConnectionCommand>,
-            Arc<std::sync::atomic::AtomicU32>,
-        )> = {
+        let removed_standby = self.standby.lock().await.take_all();
+        let (handles, removed_states) = {
             let mut connections = self.connections.lock().await;
-            connections
-                .drain()
-                .map(|(id, conn)| {
-                    crate::agent_turn_files::end_turn(&id, false, std::time::SystemTime::now());
-                    crate::acp::prompt_admission::forget_connection(&id);
-                    conn.handshake.cancel();
-                    (conn.cmd_tx, conn.child_pid)
-                })
-                .collect()
+            let mut handles = Vec::with_capacity(connections.len());
+            let mut states = Vec::with_capacity(connections.len());
+            for (id, conn) in connections.drain() {
+                crate::agent_turn_files::end_turn(&id, false, std::time::SystemTime::now());
+                crate::acp::prompt_admission::forget_connection(&id);
+                conn.handshake.cancel();
+                handles.push((conn.cmd_tx, conn.child_pid));
+                states.push((id, conn.agent_type, conn.state));
+            }
+            (handles, states)
         };
+        let cleanup_targets =
+            collect_antigravity_standby_cleanups(&removed_states, &removed_standby).await;
         let disconnected = handles.len();
         // `try_send`, not `send().await`: this is the shutdown path, and the
         // backstop below is only reachable if every send returns. A connection
@@ -6460,6 +7216,14 @@ impl ConnectionManager {
         tracing::info!(target: "codeg_lib::acp::manager", "[ACP] disconnect_all count={}", disconnected);
 
         if disconnected == 0 && native_pids().is_empty() {
+            if !cleanup_targets.is_empty() {
+                let _ = tokio::task::spawn_blocking(move || {
+                    for (dir, sid) in cleanup_targets {
+                        discard_empty_antigravity_session(&dir, &sid);
+                    }
+                })
+                .await;
+            }
             return 0;
         }
 
@@ -6498,6 +7262,9 @@ impl ConnectionManager {
                 if native_pids().contains(&pid) {
                     kill(pid);
                 }
+            }
+            for (dir, sid) in cleanup_targets {
+                discard_empty_antigravity_session(&dir, &sid);
             }
         })
         .await;
@@ -6659,10 +7426,14 @@ impl ConnectionManager {
 
         let mut result = Vec::with_capacity(entries.len());
         for (id, agent_type, state) in entries {
+            let guard = state.read().await;
+            if guard.standby {
+                continue;
+            }
             result.push(ConnectionInfo {
                 id,
                 agent_type,
-                status: hosted::shown_status(&*state.read().await),
+                status: hosted::shown_status(&guard),
             });
         }
         result
@@ -6794,6 +7565,9 @@ impl ConnectionManager {
         let mut out = Vec::with_capacity(handles.len());
         for (id, state) in handles {
             let s = state.read().await;
+            if s.standby {
+                continue;
+            }
             let hosted = hosted::of(&id);
             let mut queued = s.pending_permission.as_ref().map_or(0, |p| p.queued);
             let waiting = hosted.as_ref().and_then(|hosted| hosted.waiting(&s));
@@ -8763,7 +9537,7 @@ impl ConnectionManager {
                 continue;
             }
             let state = conn.state.read().await;
-            if state.conversation_id != Some(conversation_id) {
+            if state.standby || state.conversation_id != Some(conversation_id) {
                 continue;
             }
             if let Some(dir) = dir {
@@ -8796,8 +9570,9 @@ impl ConnectionManager {
                 continue;
             }
             let state = conn.state.read().await;
-            if state.external_id.as_deref() != Some(external_id)
-                && !hosted::holds_session(id, external_id)
+            if state.standby
+                || (state.external_id.as_deref() != Some(external_id)
+                    && !hosted::holds_session(id, external_id))
             {
                 continue;
             }
@@ -16068,6 +16843,306 @@ mod tests {
                 .map(|p| p.chars().count()),
             Some(200)
         );
+    }
+
+    #[tokio::test]
+    async fn recycle_parks_pristine_draft_and_claim_restores_it() {
+        let mgr = ConnectionManager::new();
+        mgr.set_standby_config_for_test(StandbyPoolConfig {
+            max_entries: 2,
+            ttl: Duration::from_secs(60),
+        })
+        .await;
+        let dir = PathBuf::from("/tmp/codeg-standby-test");
+        let _rx = mgr
+            .insert_test_connection_live(
+                "standby-1",
+                AgentType::Antigravity,
+                Some(dir.clone()),
+                EventEmitter::Noop,
+            )
+            .await;
+
+        let fp = crate::commands::acp::fingerprint_config(AgentType::Antigravity, &BTreeMap::new());
+        {
+            let mut conns = mgr.connections.lock().await;
+            let conn = conns.get_mut("standby-1").unwrap();
+            conn.config_fingerprint = fp.clone();
+            conn.last_observed_fingerprint = fp.clone();
+            conn.state.write().await.selectors_ready = true;
+        }
+
+        // Recycling parks the pristine connection instead of disconnecting it.
+        assert!(mgr.recycle_or_release("standby-1", true).await.unwrap());
+        assert_eq!(mgr.standby_count().await, 1);
+        assert!(
+            mgr.list_connections().await.is_empty(),
+            "parked standby connections are hidden from list_connections"
+        );
+        assert!(
+            mgr.session_glances().await.is_empty(),
+            "parked standby connections are hidden from session_glances"
+        );
+        assert!(
+            !mgr.touch("standby-1").await,
+            "touch on a parked standby id returns false"
+        );
+        assert_eq!(
+            mgr.sweep_idle(Duration::from_secs(0)).await,
+            0,
+            "normal idle sweep must skip standby connections"
+        );
+
+        // Claiming via spawn_agent_seeded hands back the exact parked connection.
+        let instance = AgentInstanceId::default_for(AgentType::Antigravity);
+        let outcome = mgr
+            .spawn_agent_with_outcome(
+                crate::acp::ext_launch::LaunchPurpose::Session,
+                instance.clone(),
+                Some(dir.to_string_lossy().to_string()),
+                None,
+                bare_launch(instance),
+                "window-2".to_string(),
+                EventEmitter::Noop,
+                None,
+                BTreeMap::new(),
+            )
+            .await
+            .unwrap();
+        assert!(outcome.reused);
+        assert_eq!(outcome.connection_id, "standby-1");
+        assert_eq!(mgr.standby_count().await, 0);
+        assert_eq!(mgr.list_connections().await.len(), 1);
+        let state = mgr.get_state("standby-1").await.unwrap();
+        assert!(!state.read().await.standby);
+        assert_eq!(state.read().await.owner_window_label, "window-2");
+    }
+
+    #[tokio::test]
+    async fn recycle_disconnects_instead_of_parking_when_conversation_used() {
+        let mgr = ConnectionManager::new();
+        mgr.set_standby_config_for_test(StandbyPoolConfig {
+            max_entries: 2,
+            ttl: Duration::from_secs(60),
+        })
+        .await;
+        let mut rx = mgr
+            .insert_test_connection_live(
+                "used-1",
+                AgentType::Antigravity,
+                Some(PathBuf::from("/tmp/used")),
+                EventEmitter::Noop,
+            )
+            .await;
+        {
+            let state = mgr.get_state("used-1").await.unwrap();
+            let mut s = state.write().await;
+            s.selectors_ready = true;
+            s.turns_completed = 1;
+        }
+
+        assert!(mgr.recycle_or_release("used-1", true).await.unwrap());
+        assert_eq!(mgr.standby_count().await, 0);
+        assert!(mgr.get_state("used-1").await.is_none());
+        assert!(matches!(rx.try_recv(), Ok(ConnectionCommand::Disconnect)));
+    }
+
+    #[tokio::test]
+    async fn standby_heartbeat_slides_ttl_and_staleness_evicts_drifted_entries() {
+        let mgr = ConnectionManager::new();
+        mgr.set_standby_config_for_test(StandbyPoolConfig {
+            max_entries: 2,
+            ttl: Duration::from_secs(60),
+        })
+        .await;
+        let dir = PathBuf::from("/tmp/heartbeat-proj");
+        let _rx_active = mgr
+            .insert_test_connection_live(
+                "active-1",
+                AgentType::Antigravity,
+                Some(dir.clone()),
+                EventEmitter::Noop,
+            )
+            .await;
+        let mut rx_standby = mgr
+            .insert_test_connection_live(
+                "standby-hb",
+                AgentType::Antigravity,
+                Some(dir.clone()),
+                EventEmitter::Noop,
+            )
+            .await;
+        {
+            let mut conns = mgr.connections.lock().await;
+            let conn = conns.get_mut("standby-hb").unwrap();
+            conn.config_fingerprint = "fp-v1".to_string();
+            conn.last_observed_fingerprint = "fp-v1".to_string();
+            conn.state.write().await.selectors_ready = true;
+        }
+
+        assert!(mgr.recycle_or_release("standby-hb", true).await.unwrap());
+        assert_eq!(mgr.standby_count().await, 1);
+
+        // Touching the active tab in the same folder slides the standby TTL.
+        assert!(mgr.touch("active-1").await);
+        assert_eq!(mgr.maintain_standby_pool().await, 0);
+        assert_eq!(mgr.standby_count().await, 1);
+
+        // Config fingerprint drift evicts the standby entry immediately and
+        // does not count it as a stale running session banner.
+        let fresh = HashMap::from([(AgentType::Antigravity, "fp-v2".to_string())]);
+        let stale_running = mgr
+            .refresh_connection_staleness(&fresh, ConfigStaleKind::AgentConfig)
+            .await;
+        assert_eq!(stale_running, 1, "only active-1 should count as stale running");
+        assert_eq!(mgr.standby_count().await, 0);
+        assert!(mgr.get_state("standby-hb").await.is_none());
+        assert!(matches!(
+            rx_standby.try_recv(),
+            Ok(ConnectionCommand::Disconnect)
+        ));
+    }
+
+    #[tokio::test]
+    async fn maintain_standby_pool_evicts_dead_and_expired_entries() {
+        let mgr = ConnectionManager::new();
+        mgr.set_standby_config_for_test(StandbyPoolConfig {
+            max_entries: 2,
+            ttl: Duration::from_secs(60),
+        })
+        .await;
+        let rx_dead = mgr
+            .insert_test_connection_live(
+                "standby-dead",
+                AgentType::Antigravity,
+                Some(PathBuf::from("/tmp/dead")),
+                EventEmitter::Noop,
+            )
+            .await;
+        {
+            let state = mgr.get_state("standby-dead").await.unwrap();
+            state.write().await.selectors_ready = true;
+        }
+        assert!(mgr.recycle_or_release("standby-dead", true).await.unwrap());
+        assert_eq!(mgr.standby_count().await, 1);
+
+        // Drop the command receiver to simulate the agent process dying.
+        drop(rx_dead);
+        assert_eq!(mgr.maintain_standby_pool().await, 1);
+        assert_eq!(mgr.standby_count().await, 0);
+        assert!(mgr.get_state("standby-dead").await.is_none());
+    }
+
+    #[tokio::test]
+    async fn recycle_and_claim_reset_draft_composer_mode() {
+        let mgr = ConnectionManager::new();
+        mgr.set_standby_config_for_test(StandbyPoolConfig {
+            max_entries: 2,
+            ttl: Duration::from_secs(60),
+        })
+        .await;
+        let dir = PathBuf::from("/tmp/composer-mode-reset");
+        let _rx = mgr
+            .insert_test_connection_live(
+                "standby-cm",
+                AgentType::Antigravity,
+                Some(dir.clone()),
+                EventEmitter::Noop,
+            )
+            .await;
+        let fp = crate::commands::acp::fingerprint_config(AgentType::Antigravity, &BTreeMap::new());
+        {
+            let mut conns = mgr.connections.lock().await;
+            let conn = conns.get_mut("standby-cm").unwrap();
+            conn.config_fingerprint = fp.clone();
+            conn.last_observed_fingerprint = fp;
+            let mut s = conn.state.write().await;
+            s.selectors_ready = true;
+            s.composer_mode_id = Some("plan".to_string());
+            s.composer_mode_touched = true;
+        }
+
+        assert!(mgr.recycle_or_release("standby-cm", false).await.unwrap());
+        let instance = AgentInstanceId::default_for(AgentType::Antigravity);
+        let outcome = mgr
+            .spawn_agent_with_outcome(
+                crate::acp::ext_launch::LaunchPurpose::Session,
+                instance.clone(),
+                Some(dir.to_string_lossy().to_string()),
+                None,
+                bare_launch(instance),
+                "window-1".to_string(),
+                EventEmitter::Noop,
+                None,
+                BTreeMap::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.connection_id, "standby-cm");
+        let state = mgr.get_state("standby-cm").await.unwrap();
+        let s = state.read().await;
+        assert_eq!(s.composer_mode_id, None);
+        assert!(!s.composer_mode_touched);
+    }
+
+    #[tokio::test]
+    async fn bulk_disconnect_and_self_exit_clean_empty_antigravity_standby_db() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sessions_dir = tmp.path().join("antigravity-cli").join("conversations");
+        std::fs::create_dir_all(&sessions_dir).unwrap();
+
+        // 1. disconnect_source cleans 0-step Antigravity standby db.
+        let mgr = ConnectionManager::new();
+        mgr.set_standby_config_for_test(StandbyPoolConfig {
+            max_entries: 2,
+            ttl: Duration::from_secs(60),
+        })
+        .await;
+        let _rx1 = mgr
+            .insert_test_connection_live(
+                "agy-sb-1",
+                AgentType::Antigravity,
+                Some(PathBuf::from("/tmp/agy-clean-1")),
+                EventEmitter::Noop,
+            )
+            .await;
+        std::fs::write(sessions_dir.join("sid-bulk.db"), b"").unwrap();
+        {
+            let state = mgr.get_state("agy-sb-1").await.unwrap();
+            let mut s = state.write().await;
+            s.selectors_ready = true;
+            s.antigravity_sessions_dir = Some(sessions_dir.clone());
+            s.external_id = Some("sid-bulk".to_string());
+        }
+        assert!(mgr.recycle_or_release("agy-sb-1", true).await.unwrap());
+        mgr.disconnect_source(&AgentInstanceId::default_for(AgentType::Antigravity))
+            .await;
+        assert!(!sessions_dir.join("sid-bulk.db").exists());
+
+        // 2. Self-exited standby connection (removed from `connections` before
+        //    `maintain_standby_pool`) still cleans its 0-step db via cached id.
+        let _rx2 = mgr
+            .insert_test_connection_live(
+                "agy-sb-2",
+                AgentType::Antigravity,
+                Some(PathBuf::from("/tmp/agy-clean-2")),
+                EventEmitter::Noop,
+            )
+            .await;
+        std::fs::write(sessions_dir.join("sid-exited.db"), b"").unwrap();
+        {
+            let state = mgr.get_state("agy-sb-2").await.unwrap();
+            let mut s = state.write().await;
+            s.selectors_ready = true;
+            s.antigravity_sessions_dir = Some(sessions_dir.clone());
+            s.external_id = Some("sid-exited".to_string());
+        }
+        assert!(mgr.recycle_or_release("agy-sb-2", true).await.unwrap());
+        // Simulate ConnectionCleanupGuard removing the exited connection.
+        mgr.connections.lock().await.remove("agy-sb-2");
+        assert_eq!(mgr.maintain_standby_pool().await, 1);
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        assert!(!sessions_dir.join("sid-exited.db").exists());
     }
 
     // --- session capabilities: static ∩ negotiated -------------------------

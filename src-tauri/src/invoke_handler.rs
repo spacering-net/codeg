@@ -623,6 +623,7 @@ mod group_14 {
         crate::commands::acp::acp_cursor_list_models,
         crate::commands::acp::acp_qoder_auth_status,
         crate::commands::acp::acp_connect,
+        crate::commands::acp::acp_prewarm,
         crate::commands::acp::acp_prompt,
         crate::commands::acp::acp_get_prompt_original,
         crate::commands::acp::acp_set_mode,

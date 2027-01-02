@@ -85,6 +85,7 @@ const h = vi.hoisted(() => {
     acpGetAgentStatus: vi.fn(),
     acpFollowConversation: vi.fn(),
     acpConnect: vi.fn(),
+    acpPrewarm: vi.fn(async () => true),
     acpDisconnect: vi.fn(),
     acpGetSessionSnapshot: vi.fn(),
     acpTouchConnection: vi.fn(),
@@ -207,6 +208,7 @@ vi.mock("@/lib/api", () => ({
   acpGetAgentStatus: h.acpGetAgentStatus,
   acpFollowConversation: h.acpFollowConversation,
   acpConnect: h.acpConnect,
+  acpPrewarm: h.acpPrewarm,
   acpDisconnect: h.acpDisconnect,
   acpGetSessionSnapshot: h.acpGetSessionSnapshot,
   getCollabTree: h.getCollabTree,
@@ -267,6 +269,8 @@ beforeEach(() => {
   h.acpGetAgentStatus.mockReset()
   h.acpFollowConversation.mockReset()
   h.acpConnect.mockReset()
+  h.acpPrewarm.mockReset()
+  h.acpPrewarm.mockResolvedValue(true)
   h.acpDisconnect.mockReset()
   h.acpGetSessionSnapshot.mockReset()
   h.denormalizeSnapshot.mockReset()
@@ -9138,5 +9142,80 @@ describe("a conversation that goes on with another agent", () => {
       expect(entry()).toMatchObject({ connectionId: NEW, isViewer: true })
       expect(h.acpConnect).toHaveBeenCalledTimes(1)
     })
+  })
+})
+
+describe("standby prewarm & draft recycle", () => {
+  it("recycles a ready, unsent draft connection when switching agents", async () => {
+    await mountProvider()
+    h.eventStreamValue = null
+    h.acpConnect
+      .mockResolvedValueOnce(opened("agy-draft"))
+      .mockResolvedValueOnce(opened("claude-draft"))
+    h.acpGetSessionSnapshot.mockResolvedValueOnce({
+      connection_id: "agy-draft",
+      agent_type: "antigravity",
+      status: "connected",
+      selectors_ready: true,
+    })
+    h.denormalizeSnapshot.mockReturnValueOnce({
+      connectionId: "agy-draft",
+      status: "connected",
+      hasPrompted: false,
+      sessionId: "sess-1",
+      modes: null,
+      configOptions: null,
+      availableCommands: null,
+      usage: null,
+      promptSuggestion: null,
+      remoteControl: null,
+      pendingUserMessage: null,
+      promptCapabilities: null,
+      selectorsReady: true,
+      supportsFork: false,
+      configStale: false,
+      configStaleKind: null,
+      lastError: null,
+      lastErrorCode: null,
+      lastErrorLevel: "error",
+      eventSeq: 3,
+      agentsAtWork: [],
+      agentsMail: false,
+      agentsAsks: false,
+    })
+
+    await act(async () => {
+      await h.actions!.connect("new-tab", "antigravity", "/tmp/proj")
+    })
+    expect(h.store!.getConnection("new-tab")?.selectorsReady).toBe(true)
+
+    h.acpGetSessionSnapshot.mockResolvedValueOnce(null)
+    await act(async () => {
+      await h.actions!.connect("new-tab", "claude_code", "/tmp/proj")
+    })
+    expect(h.acpDisconnect).toHaveBeenCalledWith("agy-draft", false, true)
+  })
+
+  it("triggers background standby prewarm after connecting an existing conversation", async () => {
+    await mountProvider()
+    h.acpFollowConversation.mockResolvedValueOnce(null)
+    h.acpConnect.mockResolvedValueOnce(opened("existing-conn"))
+
+    await act(async () => {
+      await h.actions!.connect(
+        "conv-1-antigravity-99",
+        "antigravity",
+        "/tmp/proj",
+        "ext-99",
+        99
+      )
+    })
+
+    expect(h.acpPrewarm).toHaveBeenCalledWith(
+      "antigravity",
+      "/tmp/proj",
+      undefined,
+      {}
+    )
   })
 })

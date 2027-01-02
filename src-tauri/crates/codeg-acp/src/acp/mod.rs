@@ -98,6 +98,7 @@ pub use codeg_history::acp::service_error;
 pub mod session_info;
 pub mod session_title;
 pub mod session_state;
+pub mod standby_pool;
 pub mod stderr_tail;
 pub mod terminal_runtime;
 pub use codeg_core::acp::trae;

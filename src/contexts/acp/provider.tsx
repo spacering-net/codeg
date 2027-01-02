@@ -19,6 +19,7 @@ import type {
 } from "@/lib/transport/types"
 import {
   acpConnect,
+  acpPrewarm,
   acpCursorTrustWorkspace,
   acpGetAgentStatus,
   acpPromptOutcome,
@@ -3843,6 +3844,20 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
     []
   )
 
+  const triggerStandbyPrewarm = useCallback(
+    (agentType: AgentType, workingDir: string | null | undefined) => {
+      if (!workingDir) return
+      const prefs = getSavedPrefsForConnect(agentType)
+      void acpPrewarm(
+        agentType,
+        workingDir,
+        prefs.modeId,
+        prefs.configValues
+      ).catch(() => {})
+    },
+    []
+  )
+
   const connect = useCallback(
     async (
       contextKey: string,
@@ -4084,9 +4099,24 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           ) {
             // A viewer doesn't own the backend connection — detach only, never
             // acpDisconnect (that would kill the owner's agent). Owners are
-            // disconnected normally before re-spawning under new params.
+            // disconnected normally before re-spawning under new params; an
+            // unbound, fully-initialized, unsent draft switching agents
+            // recycles into the backend standby pool so switching back is
+            // instant (with `onlyIfIdle: false` so non-pristine connections
+            // still tear down unconditionally).
             if (!existing.isViewer) {
-              await acpDisconnect(existing.connectionId).catch(() => {})
+              const canRecycle =
+                conversationId == null &&
+                existing.status === "connected" &&
+                existing.selectorsReady &&
+                !existing.hasPrompted &&
+                !existing.configStale &&
+                existing.agentType !== agentType
+              await (
+                canRecycle
+                  ? acpDisconnect(existing.connectionId, false, true)
+                  : acpDisconnect(existing.connectionId)
+              ).catch(() => {})
             }
             releaseConnectionRoute(existing.connectionId, contextKey)
             teardownAttachSubscription(contextKey)
@@ -4373,6 +4403,12 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
             }
           }
         }
+
+        // Opening an existing conversation in a folder warms a background
+        // standby connection for the next new conversation with this agent.
+        if (conversationId != null && conversationId > 0 && nextWorkingDir) {
+          triggerStandbyPrewarm(agent, nextWorkingDir)
+        }
       } catch (err) {
         // Stopped: nobody waits for this one, and it must not report a failure
         // over whatever its surface does next.
@@ -4510,6 +4546,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       setupAttachSubscription,
       t,
       teardownAttachSubscription,
+      triggerStandbyPrewarm,
       waitForListenerReady,
     ]
   )
@@ -5143,6 +5180,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       try {
         opts?.onDispatch?.()
         await sendOn(conn.connectionId)
+        triggerStandbyPrewarm(conn.agentType, conn.workingDir)
       } catch (e) {
         if (asConnectionReplacedError(e)) {
           // Certainly not sent: once more, where the conversation went.
@@ -5163,7 +5201,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       }
       return true
     },
-    [connectionLost, follow, sendWithoutConnection]
+    [connectionLost, follow, sendWithoutConnection, triggerStandbyPrewarm]
   )
 
   // Never writes the new-conversation default: this mostly runs as a send's
