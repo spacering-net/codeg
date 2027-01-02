@@ -105,6 +105,35 @@ describe("the models of its own settings", () => {
   })
 })
 
+describe("the safety prompts that are left", () => {
+  const skip = () =>
+    screen.getByRole("switch", { name: "Skip the remaining safety prompts" })
+  const variable = "CODEG_SKIP_SAFETY_CHECKS"
+
+  it("are the user's to answer until Codeg is to", () => {
+    const page = open()
+    expect(skip()).not.toBeChecked()
+    expect(screen.getByText(/In Bypass permissions/)).toBeVisible()
+    expect(screen.queryByText(/^Risk:/)).toBeNull()
+    fireEvent.click(skip())
+    // Codeg's own: settings.json isn't touched.
+    expect(page.writeEnv).toHaveBeenCalledWith("claude_code", {
+      [variable]: "true",
+    })
+    expect(page.writeConfig).not.toHaveBeenCalled()
+  })
+
+  it("say what skipping them risks while it is on", () => {
+    const page = open({ env: { [variable]: "true" } })
+    expect(skip()).toBeChecked()
+    expect(screen.getByText(/^Risk:/)).toBeVisible()
+    fireEvent.click(skip())
+    expect(page.writeEnv).toHaveBeenCalledWith("claude_code", {
+      [variable]: null,
+    })
+  })
+})
+
 describe("the suggested next message", () => {
   const suggestions = () =>
     screen.getByRole("switch", { name: "Suggest the next message" })

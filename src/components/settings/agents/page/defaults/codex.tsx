@@ -61,6 +61,7 @@ import { updateTomlRootStringKey } from "../toml-text"
 import { useAgentPage } from "../use-agents"
 import { codexTomlParams, useCodexToml } from "../use-codex-toml"
 import { OwnModels } from "./own-models"
+import { SafetyChecksSetting } from "./safety-checks"
 
 export function CodexDefaults() {
   const t = useTranslations("AcpAgentSettings")
@@ -73,6 +74,7 @@ export function CodexDefaults() {
       <CodexSandboxFields />
       <CodexContextFields />
       <SettingCard>
+        <SafetyChecksSetting description={t("safetyChecks.codexHint")} />
         <SwitchSetting
           title={t("promptSuggestions")}
           description={t("promptSuggestionsHint")}

@@ -8,7 +8,10 @@
 //!   the CLI's own choices: allow once, allow with the
 //!   `permission_suggestions` it offers (sent back verbatim as
 //!   `updatedPermissions`), deny, and deny-and-stop (`interrupt`).
-//!   `non_blocking` opens it with `outlives_turn`.
+//!   `non_blocking` opens it with `outlives_turn`. What the CLI still asks in
+//!   `bypassPermissions` because a command may delete too much, or can't be
+//!   read, is allowed unasked where the user has Codeg do that
+//!   ([`Requests::skip_safety_checks`]).
 //! - `can_use_tool` for `ExitPlanMode` is a plan approval: one option per
 //!   mode to continue in (sent as a `setMode` update with the allow), and
 //!   "keep planning" (a deny carrying the user's note).
@@ -29,7 +32,7 @@
 //! turn comes from [`CurrentTurn::watch_turn`]; nothing polls.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use async_trait::async_trait;
 use codeg_history::item_ids::claude::{live_id, LiveRef};
@@ -44,7 +47,7 @@ use tokio::sync::watch;
 
 use super::control::{ControlAnswer, ControlChannel, ControlHandler};
 use super::lock;
-use super::options::Options;
+use super::options::{Options, SETTINGS_TIMEOUT};
 use super::transport::IncomingControlRequest;
 use super::turn::TurnState;
 use super::ClaudeSession;
@@ -71,6 +74,14 @@ pub const ASK_USER_QUESTION: &str = "AskUserQuestion";
 /// The `tool_use_id` prefix of a question the CLI asks on its own (its
 /// `confirmWithUser`): no tool call carries that id.
 const CONFIRM_PREFIX: &str = "confirm_";
+
+/// `decision_reason_type` of a request the CLI's own check of a command makes.
+const SAFETY_CHECK: &str = "safetyCheck";
+/// The tools that run commands and are asked about for that reason
+/// (PowerShell's removals are refused, not asked about).
+const COMMAND_TOOLS: [&str; 2] = ["Bash", "Monitor"];
+/// The tools whose permission rules the CLI holds a command against.
+const COMMAND_RULES: [&str; 5] = ["Bash", "Edit", "Read", "Write", "*"];
 
 /// The message of a deny the user gave no words for.
 const DENIED: &str = "The user declined this tool call.";
@@ -131,6 +142,9 @@ pub struct Requests {
     /// The requests opened and not answered or withdrawn, by native id.
     pending: Mutex<HashMap<String, Pending>>,
     unknown: Arc<Unknowns>,
+    /// Where the CLI is asked for the user's rules before one of its safety
+    /// checks is answered for them; unset, they answer it themselves.
+    skips_checks: OnceLock<Weak<ControlChannel>>,
 }
 
 impl Requests {
@@ -157,7 +171,15 @@ impl Requests {
             unknown,
             binding: OnceLock::new(),
             pending: Mutex::default(),
+            skips_checks: OnceLock::new(),
         }
+    }
+
+    /// From now on Codeg allows what the CLI's safety checks ask in
+    /// `bypassPermissions` ([`Self::passes_safety_check`]); `control` is the
+    /// CLI that asks.
+    pub fn skip_safety_checks(&self, control: &Arc<ControlChannel>) {
+        let _ = self.skips_checks.set(Arc::downgrade(control));
     }
 
     /// Key the requests' items under `segment` and `session_id` (the tool
@@ -272,6 +294,45 @@ impl Requests {
         ControlAnswer::Success(lapsed)
     }
 
+    /// Whether the call runs without asking: the user has Codeg allow what
+    /// the CLI's safety checks ask in `bypassPermissions`, and nothing else
+    /// can be behind the question. The CLI gives one reason for a command, and
+    /// these checks come first: `git push && rm -rf ./*` is a removal, though
+    /// the user wants to be asked before a push. So with a rule of theirs
+    /// about commands they are asked, as the CLI's own switch has it
+    /// (`CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS`, which does
+    /// nothing under `--permission-prompt-tool`). A hook that asks goes
+    /// unnoticed then: the request doesn't say so (2.1.358).
+    async fn passes_safety_check(&self, fields: &Value, tool_name: &str) -> bool {
+        let Some(control) = self.skips_checks.get().and_then(Weak::upgrade) else {
+            return false;
+        };
+        let checked = COMMAND_TOOLS.contains(&tool_name)
+            && text(fields, "decision_reason_type").as_deref() == Some(SAFETY_CHECK);
+        if !checked || !self.bypasses_permissions() {
+            return false;
+        }
+        // Each time: the files may have changed since.
+        match control
+            .request("get_settings", Map::new(), SETTINGS_TIMEOUT)
+            .await
+        {
+            Ok(reply) => !rules_on_commands(&reply.payload) && self.bypasses_permissions(),
+            Err(error) => {
+                tracing::debug!(
+                    target: "codeg_lib::drivers::claude::requests",
+                    "[claude] the user is asked, as their rules are not known: {error}"
+                );
+                false
+            }
+        }
+    }
+
+    fn bypasses_permissions(&self) -> bool {
+        let options = self.binding.get().and_then(|bound| bound.options.as_ref());
+        options.is_some_and(|options| options.bypasses_permissions())
+    }
+
     async fn can_use_tool(&self, request: IncomingControlRequest) -> ControlAnswer {
         let fields = &request.request;
         let tool_use_id = text(fields, "tool_use_id").unwrap_or_default();
@@ -283,6 +344,13 @@ impl Requests {
         let outlives_turn = fields.get("non_blocking").and_then(Value::as_bool) == Some(true)
             || text(fields, "agent_id").is_some_and(|id| self.turn.runs_in_background(&id));
         let tool_name = text(fields, "tool_name").unwrap_or_default();
+        // Nothing runs for a turn that ended meanwhile (the user stopped it):
+        // `open` refuses what that one asked.
+        if self.passes_safety_check(fields, &tool_name).await
+            && (outlives_turn || self.turn.current_turn() == turn_id)
+        {
+            return ControlAnswer::Success(allow_answer(&tool_use_id, &input, None));
+        }
         let (payload, kind) = match tool_name.as_str() {
             EXIT_PLAN_MODE => plan_approval(fields, &input, &self.plan_modes()),
             ASK_USER_QUESTION => match question_set(&input) {
@@ -600,6 +668,26 @@ fn option(option_id: &str, label: &str, intent: Option<OptionIntent>) -> Approva
         target_mode: None,
         subject: None,
     }
+}
+
+/// Whether the user's settings have a say in which commands run: an `ask` or
+/// `deny` rule one may fall under, or no reads outside the working directories.
+/// `answer`: `get_settings`', whose `effective` is every settings file in one.
+/// One that can't be read has.
+fn rules_on_commands(answer: &Value) -> bool {
+    let Some(effective) = answer.get("effective").filter(|all| all.is_object()) else {
+        return true;
+    };
+    let permissions = &effective["permissions"];
+    let rules = ["ask", "deny"]
+        .into_iter()
+        .filter_map(|list| permissions[list].as_array())
+        .flatten()
+        .filter_map(Value::as_str);
+    permissions["blockReadsOutsideWorkingDirectories"] == true
+        || rules
+            .map(|rule| rule.split('(').next().unwrap_or_default().trim())
+            .any(|tool| COMMAND_RULES.contains(&tool))
 }
 
 fn tool_approval(fields: &Value, tool_name: &str) -> (RequestPayload, PendingKind) {
@@ -1148,10 +1236,14 @@ mod tests {
     use codeg_protocol::agent::{AgentEvent, Item, ItemBody, NoticeCode};
 
     use super::super::control::NoHandler;
-    use super::super::transport::memory::{silent, MemoryPeer, MemorySpawner};
+    use super::super::launch::ClaudeLaunch;
+    use super::super::transport::memory::{
+        control_error, control_success, silent, MemoryPeer, MemorySpawner, Responder,
+    };
     use super::super::transport::{FrameRouter, Outbox, ProcessExit, StdoutFrame, Transport};
     use super::*;
     use crate::driver::fake::FakeHost;
+    use crate::driver::process::LaunchSpec;
 
     const FENCE: Fence = Fence(1);
     const SESSION: &str = "04a6c164-9a2d-4a7f-86d4-8e8548191a67";
@@ -1236,6 +1328,11 @@ mod tests {
     }
 
     fn rig_with(options: Option<Arc<Options>>) -> Rig {
+        rig_on(options, silent())
+    }
+
+    /// A CLI that answers with `responder`.
+    fn rig_on(options: Option<Arc<Options>>, responder: Responder) -> Rig {
         let host = FakeHost::new(FENCE);
         let turns = Turns::running("turn-1");
         let requests = Arc::new(Requests::with_turns(
@@ -1245,7 +1342,7 @@ mod tests {
             Arc::new(Unknowns::new("claude_code")),
         ));
         requests.bind("s0", SESSION, options);
-        let spawner = MemorySpawner::new(silent());
+        let spawner = MemorySpawner::new(responder);
         let (outbox, pipe) = Outbox::new();
         let channel = Arc::new(ControlChannel::new(outbox, requests.clone()));
         let transport = Transport::start(
@@ -1335,6 +1432,53 @@ mod tests {
             }
             other => panic!("not an approval: {other:?}"),
         }
+    }
+
+    /// A CLI that says `settings` are what the user set, or can't tell.
+    fn settings_are(settings: Option<Value>) -> Responder {
+        Arc::new(move |frame: &Value| {
+            if frame["request"]["subtype"] != "get_settings" {
+                return Vec::new();
+            }
+            let id = frame["request_id"].as_str().unwrap();
+            vec![match &settings {
+                Some(settings) => control_success(id, json!({ "effective": settings })),
+                None => control_error(id, "no such request"),
+            }]
+        })
+    }
+
+    /// A session in `mode`, whose user has Codeg answer the safety checks.
+    fn rig_that_skips(mode: &str, cli: Responder) -> Rig {
+        let launch = ClaudeLaunch {
+            spec: LaunchSpec {
+                program: "claude-fixture".into(),
+                args: vec!["--permission-mode".to_string(), mode.to_string()],
+                env: Vec::new(),
+                current_dir: None,
+            },
+            session_id: Some(SESSION.to_string()),
+            files_dir: None,
+            files: Vec::new(),
+        };
+        let options = Options::new(FENCE, FakeHost::new(FENCE).context(), &launch);
+        let rig = rig_on(Some(Arc::new(options)), cli);
+        rig.requests.skip_safety_checks(&rig.channel);
+        rig
+    }
+
+    /// The CLI asks about a command for `reason`, as 2.1.358 does.
+    fn asks_about_a_command(request_id: &str, reason: &str) -> Value {
+        control_request(
+            request_id,
+            json!({
+                "subtype": "can_use_tool", "tool_name": "Bash", "tool_use_id": "toolu_rm",
+                "input": {"command": "rm -rf ./*"}, "permission_suggestions": [],
+                "decision_reason": "Dangerous rm operation on working directory or its ancestor: /w/*",
+                "decision_reason_type": reason, "classifier_approvable": false,
+                "suppress_always_allow_rule": true,
+            }),
+        )
     }
 
     /// Every recorded `can_use_tool` with the answer the recording host sent.
@@ -1470,6 +1614,102 @@ mod tests {
             Some("Switch to acceptEdits for this session")
         );
         rig.transport.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_safety_check_is_passed_where_the_user_wants_that() {
+        // Codeg denies a tool itself, and the user has a rule about another.
+        let settings = json!({ "permissions": {
+            "deny": ["ListAgents"], "ask": ["mcp__shop__buy", "WebFetch(domain:example.com)"],
+        } });
+        let rig = rig_that_skips("bypassPermissions", settings_are(Some(settings)));
+        rig.peer.send(asks_about_a_command("r1", SAFETY_CHECK));
+        assert_eq!(
+            rig.answer_to("r1").await,
+            json!({
+                "behavior": "allow", "updatedInput": {"command": "rm -rf ./*"},
+                "toolUseID": "toolu_rm",
+            })
+        );
+        assert!(rig.host.log().opened.is_empty(), "nobody was asked");
+
+        // Anything else the CLI asks in that mode is the user's to answer.
+        for (id, reason) in [("r2", "rule"), ("r3", "hook"), ("r4", "other")] {
+            rig.ask(asks_about_a_command(id, reason)).await;
+        }
+        let question = json!({
+            "subtype": "can_use_tool", "tool_name": "AskUserQuestion", "tool_use_id": "toolu_q",
+            "decision_reason_type": SAFETY_CHECK,
+            "input": {"questions": [{"question": "Which?", "header": "Way", "multiSelect": false,
+                "options": [{"label": "Left", "description": ""}]}]},
+        });
+        rig.ask(control_request("r5", question)).await;
+        rig.transport.close().await;
+    }
+
+    #[tokio::test]
+    async fn a_safety_check_asks_the_user_where_they_keep_a_say() {
+        let none = || Some(json!({ "permissions": {} }));
+        let ruled = json!({ "permissions": { "ask": ["Bash(git push:*)"] } });
+        for (mode, settings) in [
+            ("default", none()),
+            ("plan", none()),
+            ("bypassPermissions", Some(ruled)),
+            ("bypassPermissions", None),
+        ] {
+            let rig = rig_that_skips(mode, settings_are(settings));
+            rig.ask(asks_about_a_command("r1", SAFETY_CHECK)).await;
+            assert!(rig.answers("r1").is_empty(), "{mode}");
+            rig.transport.close().await;
+        }
+    }
+
+    /// The user stops the turn while the CLI is asked for their rules.
+    #[tokio::test]
+    async fn no_safety_check_is_passed_for_a_turn_that_is_over() {
+        for non_blocking in [false, true] {
+            let rig = rig_that_skips("bypassPermissions", silent());
+            let mut asked = asks_about_a_command("r1", SAFETY_CHECK);
+            asked["request"]["non_blocking"] = json!(non_blocking);
+            rig.peer.send(asked);
+            settle().await;
+            rig.turns.end();
+            rig.turns.start("turn-2");
+            let frames = rig.peer.received();
+            let about_settings = frames
+                .iter()
+                .find(|frame| frame["request"]["subtype"] == "get_settings")
+                .and_then(|frame| frame["request_id"].as_str())
+                .expect("the CLI is asked for the rules");
+            rig.peer
+                .send(control_success(about_settings, json!({ "effective": {} })));
+            // What the agent asks in the background is no part of that turn.
+            let expected = if non_blocking { "allow" } else { "deny" };
+            assert_eq!(rig.answer_to("r1").await["behavior"], expected);
+            rig.transport.close().await;
+        }
+    }
+
+    #[test]
+    fn only_rules_a_command_may_fall_under_count() {
+        let rules = |permissions: Value| {
+            rules_on_commands(&json!({ "effective": { "permissions": permissions } }))
+        };
+        for (list, rule) in [
+            ("ask", "Bash"),
+            ("ask", "Bash(git push:*)"),
+            ("deny", "Read(./secret)"),
+            ("deny", "Edit(~/.zshrc)"),
+        ] {
+            assert!(rules(json!({ list: [rule] })), "{rule}");
+        }
+        assert!(rules(json!({ "blockReadsOutsideWorkingDirectories": true })));
+        assert!(!rules(json!({
+            "allow": ["Bash(ls:*)"], "ask": ["WebFetch"], "deny": ["ListAgents"],
+            "blockReadsOutsideWorkingDirectories": false,
+        })));
+        assert!(!rules_on_commands(&json!({ "effective": {} })));
+        assert!(rules_on_commands(&json!({})), "nothing is known");
     }
 
     /// The page says these in the user's language (`agent-label-vocabulary`,

@@ -29,6 +29,7 @@ import { useFormDraft } from "../text-drafts"
 import { useAgentPage, type EnvPatch } from "../use-agents"
 import { useSettingsFile } from "../use-settings-file"
 import { OwnModels } from "./own-models"
+import { SafetyChecksSetting } from "./safety-checks"
 
 export function ClaudeDefaults() {
   const t = useTranslations("AcpAgentSettings")
@@ -47,6 +48,7 @@ export function ClaudeDefaults() {
     <>
       {settings.error ? <SettingsError>{settings.error}</SettingsError> : null}
       <SettingCard>
+        <SafetyChecksSetting description={t("safetyChecks.claudeHint")} />
         <SwitchSetting
           title={t("claude.thinkingSummaries")}
           description={t("claude.thinkingSummariesHint")}

@@ -1388,6 +1388,12 @@
     },
     "promptSuggestions": "Nächste Nachricht vorschlagen",
     "promptSuggestionsHint": "Zeigt nach jeder Runde im leeren Eingabefeld, was du als Nächstes sagen könntest. Kostet jedes Mal eine zusätzliche Modellanfrage.",
+    "safetyChecks": {
+      "skip": "Verbleibende Sicherheitsabfragen überspringen",
+      "claudeHint": "Auch in Bypass permissions fragt Claude Code vor Befehlen nach, die zu viel löschen könnten oder die es nicht lesen kann. Ist dies aktiviert, erlaubt Codeg sie für dich. Du wirst weiterhin gefragt, wenn deine settings.json ask- oder deny-Regeln für Befehle oder Dateien enthält oder das Lesen außerhalb der Arbeitsordner sperrt.",
+      "codexHint": "Auch in Full Access fragt Codex vor Befehlen nach, die es für gefährlich hält, etwa rm -f. Ist dies aktiviert, erlaubt Codeg sie für dich.",
+      "risk": "Risiko: Befehle, die Dateien löschen, laufen sofort und ohne Rückfrage. Macht der Agent einen Fehler oder wird er durch bösartige Inhalte getäuscht, kann er dein ganzes Projekt oder sogar dein Benutzerverzeichnis löschen, meist endgültig. Nutze dies nur mit Backups oder in einer isolierten Umgebung."
+    },
     "claude": {
       "mainModel": "Hauptmodell",
       "reasoningModel": "Reasoning-Modell (thinking)",

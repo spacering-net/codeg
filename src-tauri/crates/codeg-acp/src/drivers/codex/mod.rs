@@ -168,8 +168,8 @@ use crate::driver::{
     Fence, Forked, Forking, Goals, Initialized, OpenSession, ResumeSession, Rewinding,
     SessionOpened, Steering, StopVerdict, TaskControl, TrustDecision, TurnEnd,
 };
-use crate::drivers::error_output;
 use crate::drivers::unknown::Unknowns;
+use crate::drivers::{error_output, safety_checks};
 
 /// How long `close` waits for what it stopped to end, and how often it looks.
 const STOP_WAIT: Duration = Duration::from_secs(2);
@@ -918,6 +918,9 @@ struct Inner {
     disable_implicit_trust: bool,
     /// The launch as the pool got it, and the thread-level `-c` pairs.
     split: SplitLaunch,
+    /// Whether the user has Codeg allow the commands Codex asks about in Full
+    /// Access.
+    skips_safety_checks: bool,
     /// The launch's provider (D3's `limits::provider_of`).
     provider: String,
     /// Set once Codex has said it runs on the login ([`Inner::signed_out`]).
@@ -958,6 +961,7 @@ impl CodexDriver {
         let connection_env = lease.connection_env().clone();
         let provider = limits::provider_of(&split.launch).to_owned();
         let unknown = Unknowns::new(&split.launch.instance);
+        let skips_safety_checks = safety_checks::skipped(&split.launch);
         let state = State {
             closed: false,
             closing: false,
@@ -994,6 +998,7 @@ impl CodexDriver {
                 version,
                 disable_implicit_trust,
                 split,
+                skips_safety_checks,
                 provider,
                 signed_in: AtomicBool::new(false),
                 unknown,
@@ -2243,14 +2248,20 @@ impl Inner {
         }
         // Full Access asks nobody before a tool runs. Codex does for an MCP
         // tool, as the policy that lets the servers' own questions through
-        // (`options::full_access_policy`) stands for both.
+        // (`options::full_access_policy`) stands for both. The only commands
+        // it asks about there are those it finds dangerous, which the user may
+        // have Codeg allow.
         if state.full_access(thread) {
-            if let Some(allowed) = requests::tool_call_allowance(&pending) {
+            let skips = self.skips_safety_checks;
+            let allowed = requests::tool_call_allowance(&pending)
+                .cloned()
+                .or_else(|| requests::command_allowance(&pending).filter(|_| skips));
+            if let Some(allowed) = allowed {
                 drop(state);
-                if let Err(error) = self.transport.respond(&inbound.id, allowed) {
+                if let Err(error) = self.transport.respond(&inbound.id, &allowed) {
                     tracing::debug!(
                         target: "codeg_lib::drivers::codex",
-                        "[codex] could not allow tool call {}: {error}", inbound.id
+                        "[codex] could not allow {method} {}: {error}", inbound.id
                     );
                 }
                 return;

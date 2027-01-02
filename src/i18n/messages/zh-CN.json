@@ -1388,6 +1388,12 @@
     },
     "promptSuggestions": "建议下一条消息",
     "promptSuggestionsHint": "每轮结束后，在空的输入框里显示你可能要说的下一句话。每次多用一次模型请求。",
+    "safetyChecks": {
+      "skip": "跳过剩余的安全确认",
+      "claudeHint": "Bypass permissions 模式下，遇到可能误删文件或无法识别的命令，Claude Code 仍会询问。开启后由 Codeg 自动允许。如果你在 settings.json 里为命令或文件设了 ask、deny 规则，或禁止读取工作目录以外的文件，仍会询问。",
+      "codexHint": "Full Access 模式下，执行 rm -f 等它认为危险的命令前，Codex 仍会询问。开启后由 Codeg 自动允许。",
+      "risk": "风险：删除文件的命令会直接执行，不再向你确认。智能体一旦出错或被恶意内容误导，可能删掉整个项目甚至主目录，而且通常无法恢复。请只在文件有备份或隔离的环境中使用。"
+    },
     "claude": {
       "mainModel": "主模型",
       "reasoningModel": "推理模型（thinking）",

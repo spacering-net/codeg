@@ -1388,6 +1388,12 @@
     },
     "promptSuggestions": "Suggest the next message",
     "promptSuggestionsHint": "After each turn, shows in the empty input box what you might say next. Takes one extra model request each time.",
+    "safetyChecks": {
+      "skip": "Skip the remaining safety prompts",
+      "claudeHint": "In Bypass permissions, Claude Code still asks before commands that could delete too much or that it can't read. Turn this on and Codeg allows them for you. You are still asked if your settings.json has ask or deny rules for commands or files, or blocks reads outside the working folders.",
+      "codexHint": "In Full Access, Codex still asks before commands it finds dangerous, such as rm -f. Turn this on and Codeg allows them for you.",
+      "risk": "Risk: commands that delete files run at once, without asking you. If the agent makes a mistake or is misled by malicious content, it can delete your whole project or even your home folder, usually for good. Use this only where files are backed up or the environment is isolated."
+    },
     "claude": {
       "mainModel": "Main Model",
       "reasoningModel": "Reasoning Model (thinking)",

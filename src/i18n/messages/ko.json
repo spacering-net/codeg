@@ -1388,6 +1388,12 @@
     },
     "promptSuggestions": "다음 메시지 제안",
     "promptSuggestionsHint": "턴이 끝날 때마다 다음에 보낼 만한 메시지를 빈 입력창에 표시합니다. 매번 모델 요청이 한 번 더 듭니다.",
+    "safetyChecks": {
+      "skip": "남은 안전 확인 건너뛰기",
+      "claudeHint": "Bypass permissions에서도 너무 많이 삭제할 수 있거나 해석할 수 없는 명령 앞에서는 Claude Code가 확인을 요청합니다. 켜면 Codeg가 대신 허용합니다. settings.json에 명령이나 파일에 대한 ask 또는 deny 규칙이 있거나 작업 폴더 밖 읽기를 막아 두었다면 계속 확인합니다.",
+      "codexHint": "Full Access에서도 rm -f처럼 위험하다고 판단한 명령 앞에서는 Codex가 확인을 요청합니다. 켜면 Codeg가 대신 허용합니다.",
+      "risk": "위험: 파일을 삭제하는 명령이 확인 없이 바로 실행됩니다. 에이전트가 실수하거나 악성 콘텐츠에 속으면 프로젝트 전체나 홈 폴더까지 삭제될 수 있고, 대개 복구할 수 없습니다. 백업이 있거나 격리된 환경에서만 사용하세요."
+    },
     "claude": {
       "mainModel": "메인 모델",
       "reasoningModel": "추론 모델 (thinking)",

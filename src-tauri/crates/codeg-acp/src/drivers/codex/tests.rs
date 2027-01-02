@@ -50,6 +50,7 @@ use crate::driver::{
     ResumeSession, StopVerdict, TrustDecision, TurnEnd, TurnRef,
 };
 use crate::drivers::error_output;
+use crate::drivers::safety_checks::SKIP_VAR;
 use crate::drivers::unknown::testing::Heard;
 use crate::drivers::CODEG_MCP_SERVER;
 use crate::usage_limits::{self, evidence::codex_limit_hit};
@@ -2505,6 +2506,40 @@ async fn full_access_lets_an_mcp_tool_run_without_a_card() {
     pick_mode(&rig, "auto").await;
     elicitation(&rig.fake, 10, THREAD, &native, Some("start_agent"));
     until(&rig.host, "the tool's card", |log| log.opened.len() == 3).await;
+}
+
+/// Codex asks about a forced removal in Full Access too: the user's to answer,
+/// unless they have Codeg do it.
+#[tokio::test(start_paused = true)]
+async fn full_access_lets_any_command_run_where_the_user_wants_that() {
+    for skips in [false, true] {
+        let launch = ResolvedLaunch {
+            env_set: BTreeMap::from([(SKIP_VAR.to_owned(), skips.to_string())]),
+            ..launch()
+        };
+        let script: Arc<Script> = Arc::new(plain);
+        let rig = opened(rig_with(TransportConfig::default(), launch, script).await).await;
+        pick_mode(&rig, "full-access").await;
+        full_access_applies(&rig.fake);
+        let native = running(&rig).await;
+        running_child(&rig, &native).await;
+        approval(&rig.fake, 7, &native, "call-1");
+        approval_on(&rig.fake, 8, "child-1", "child-turn", "call-2");
+        if !skips {
+            until(&rig.host, "both cards", |log| log.opened.len() == 2).await;
+            continue;
+        }
+        for id in [7, 8] {
+            let answer = reply_to(&rig.fake, id).await;
+            assert_eq!(answer["result"], json!({"decision": "accept"}));
+        }
+        assert!(rig.host.log().opened.is_empty(), "nobody was asked");
+
+        // Any other mode asks.
+        pick_mode(&rig, "auto").await;
+        approval(&rig.fake, 9, &native, "call-3");
+        until(&rig.host, "the card", |log| log.opened.len() == 1).await;
+    }
 }
 
 /// A sub-agent keeps the policy it was started with.

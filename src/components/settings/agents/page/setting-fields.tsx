@@ -32,6 +32,8 @@ export interface SwitchSettingProps {
   checked: boolean
   onChange: (checked: boolean) => void
   disabled?: boolean
+  /** Under the row, about the state it is in. */
+  children?: ReactNode
 }
 
 export function SwitchSetting({
@@ -40,6 +42,7 @@ export function SwitchSetting({
   checked,
   onChange,
   disabled,
+  children,
 }: SwitchSettingProps) {
   const id = useId()
   return (
@@ -55,7 +58,9 @@ export function SwitchSetting({
           disabled={disabled}
         />
       }
-    />
+    >
+      {children}
+    </SettingRow>
   )
 }
 

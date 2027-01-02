@@ -1388,6 +1388,12 @@
     },
     "promptSuggestions": "Sugerir el siguiente mensaje",
     "promptSuggestionsHint": "Tras cada turno, muestra en el cuadro de entrada vacío lo que podrías decir a continuación. Cada vez consume una petición más al modelo.",
+    "safetyChecks": {
+      "skip": "Omitir las confirmaciones de seguridad restantes",
+      "claudeHint": "En Bypass permissions, Claude Code sigue preguntando antes de los comandos que podrían borrar demasiado o que no puede interpretar. Si lo activas, Codeg los permite por ti. Se te seguirá preguntando si tu settings.json tiene reglas ask o deny para comandos o archivos, o bloquea la lectura fuera de las carpetas de trabajo.",
+      "codexHint": "En Full Access, Codex sigue preguntando antes de los comandos que considera peligrosos, como rm -f. Si lo activas, Codeg los permite por ti.",
+      "risk": "Riesgo: los comandos que borran archivos se ejecutan al momento, sin preguntarte. Si el agente se equivoca o un contenido malicioso lo engaña, puede borrar todo tu proyecto o incluso tu carpeta personal, normalmente para siempre. Úsalo solo si tienes copias de seguridad o en un entorno aislado."
+    },
     "claude": {
       "mainModel": "Modelo principal",
       "reasoningModel": "Modelo de razonamiento (thinking)",

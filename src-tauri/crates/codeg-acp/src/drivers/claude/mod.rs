@@ -95,8 +95,8 @@ use crate::driver::{
     Initialized, McpServer, OpenSession, OptionProbe, ResumeSession, Rewinding,
     SessionOpened, Steering, StopVerdict, TaskControl,
 };
-use crate::drivers::error_output;
 use crate::drivers::unknown::Unknowns;
+use crate::drivers::{error_output, safety_checks};
 use crate::trust::claude::ClaudeTrustStore;
 
 /// The id of the permission-mode option, as an initial option
@@ -861,6 +861,9 @@ impl ClaudeDriver {
         requests.bind(&open.segment, &session_id, Some(Arc::clone(&options)));
         let (outbox, pipe) = Outbox::new();
         let control = Arc::new(ControlChannel::new(outbox, requests.clone()));
+        if safety_checks::skipped(&self.launch) {
+            requests.skip_safety_checks(&control);
+        }
         let router = Arc::new(SessionRouter {
             control: Arc::clone(&control),
             options: Arc::clone(&options),

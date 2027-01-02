@@ -1,4 +1,10 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react"
+import {
+  cleanup,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { parse } from "smol-toml"
 import { beforeEach, describe, expect, it, vi } from "vitest"
@@ -285,6 +291,23 @@ describe("the context", () => {
     expect(threshold()).toBeInTheDocument()
     fireEvent.click(large())
     expect(written(page)).toBe("model_context_window = 1000000\n")
+  })
+})
+
+describe("the safety prompts that are left", () => {
+  it("are skipped by a switch that says what it risks", () => {
+    const name = "Skip the remaining safety prompts"
+    const variable = "CODEG_SKIP_SAFETY_CHECKS"
+    const page = open()
+    expect(screen.getByText(/In Full Access, Codex still asks/)).toBeVisible()
+    expect(screen.queryByText(/^Risk:/)).toBeNull()
+    fireEvent.click(screen.getByRole("switch", { name }))
+    expect(page.writeEnv).toHaveBeenCalledWith("codex", { [variable]: "true" })
+    cleanup()
+
+    open({ env: { [variable]: "true" } })
+    expect(screen.getByRole("switch", { name })).toBeChecked()
+    expect(screen.getByText(/^Risk:/)).toBeVisible()
   })
 })
 

@@ -498,6 +498,11 @@ impl Options {
         (model, mode)
     }
 
+    /// Whether the session is in the mode that lets everything through.
+    pub fn bypasses_permissions(&self) -> bool {
+        lock(&self.state).mode.value.as_deref() == Some("bypassPermissions")
+    }
+
     /// The modes a plan approval offers to continue in.
     pub fn plan_modes(&self) -> PlanModes {
         let state = lock(&self.state);

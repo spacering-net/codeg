@@ -1393,9 +1393,9 @@ def sources(r):
         all_removed,
     ]
     scenes = {
-        "claude_code": [suggestions_off, *common[:-1], out_of_credit, all_removed],
+        "claude_code": [suggestions_off, safety_checks, *common[:-1], out_of_credit, all_removed],
         # Claude Code tries a refused key again for minutes by itself.
-        "codex": [suggestions_off, refused_key, own_settings, *common],
+        "codex": [suggestions_off, safety_checks, refused_key, own_settings, *common],
         "pi": [pi_provider, pi_built_in, pi_fork, one_shot],
         # What the own settings of these two name is a part of `accounts`.
         "open_code": [refused_key, one_shot, *[x for x in common if x is not terminal_settings]],
@@ -1416,6 +1416,46 @@ def sources(r):
             r.must("source_update", {"id": one, "patch": {"autoUse": True}})
         r.must("sources_reorder", {"kind": r.agent, "ids": [r.source, r.second, r.third]})
     play(r, scenes[r.agent])
+
+
+def safety_checks(r):
+    """A removal the agent asks about even in the mode that lets everything
+    through is the user's to answer, until the switch in its settings has Codeg
+    allow it."""
+    mode = {"claude_code": "bypassPermissions", "codex": "full-access"}[r.agent]
+    agent = next(a for a in r.must("acp_list_agents", {}) if a["agent_type"] == r.agent)
+
+    def store(env):
+        r.must("acp_update_agent_env", {"agentType": r.agent, "enabled": agent["enabled"], "env": env})
+
+    try:
+        for skipped in (False, True):
+            store({**agent["env"], **({"CODEG_SKIP_SAFETY_CHECKS": "true"} if skipped else {})})
+            there = r.root / ("removed-unasked" if skipped else "removed-asked")
+            there.mkdir()
+            (there / "file").touch()
+            conv = r.new()
+            c, _ = r.connect(conv)
+            r.must("acp_set_config_option", {"connectionId": c, "configId": "mode", "valueId": mode})
+            # Claude Code asks for the folder it changes to, Codex for the -f.
+            r.prompt(c, conv, f"DO cd {shlex.quote(there.as_posix())} && rm -f *")
+
+            def asked():
+                now = r.snap(c)
+                return now["open_requests"] or (now["turns"] and now["turns"][-1].get("stop_reason"))
+
+            request = until(asked, 30)
+            if skipped:
+                r.check(request == "end_turn", "with the switch on, nobody is asked", request)
+            elif r.check(isinstance(request, list), "a removal asks even with everything let through", request):
+                r.check((there / "file").exists(), "and waits for the answer")
+                r.answer(c, request[0])
+            end = r.settled(c, 1)
+            r.check(end and end["stop_reason"] == "end_turn", "the turn completes", end)
+            r.check(not any(there.iterdir()), "the files are gone")
+            r.must("acp_disconnect", {"connectionId": c})
+    finally:
+        store(agent["env"])
 
 
 def suggestions_off(r):

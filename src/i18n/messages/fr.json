@@ -1388,6 +1388,12 @@
     },
     "promptSuggestions": "Suggérer le prochain message",
     "promptSuggestionsHint": "Après chaque tour, affiche dans le champ de saisie vide ce que vous pourriez dire ensuite. Consomme à chaque fois une requête de plus au modèle.",
+    "safetyChecks": {
+      "skip": "Ignorer les dernières confirmations de sécurité",
+      "claudeHint": "En mode Bypass permissions, Claude Code demande encore confirmation avant les commandes qui pourraient trop supprimer ou qu'il ne peut pas lire. Une fois activé, Codeg les autorise à votre place. Vous serez toujours consulté si votre settings.json contient des règles ask ou deny sur les commandes ou les fichiers, ou bloque la lecture hors des dossiers de travail.",
+      "codexHint": "En mode Full Access, Codex demande encore confirmation avant les commandes qu'il juge dangereuses, comme rm -f. Une fois activé, Codeg les autorise à votre place.",
+      "risk": "Risque : les commandes qui suppriment des fichiers s'exécutent aussitôt, sans vous consulter. Si l'agent se trompe ou se fait piéger par un contenu malveillant, il peut supprimer tout votre projet, voire votre dossier personnel, en général définitivement. À n'utiliser qu'avec des sauvegardes ou dans un environnement isolé."
+    },
     "claude": {
       "mainModel": "Modèle principal",
       "reasoningModel": "Modèle de raisonnement (thinking)",

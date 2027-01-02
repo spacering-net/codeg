@@ -42,7 +42,10 @@
 //! client: under `never` Codex declines them itself (live check #1,
 //! `notes/live/codex.md`). Under it Codex also asks before every MCP tool
 //! call, which Full Access has nobody asked about: the driver says yes itself
-//! ([`tool_call_allowance`]).
+//! ([`tool_call_allowance`]). Before a command it finds dangerous, a
+//! forced `rm` above all, it asks too, where `never` would refuse it: that is
+//! the user's to answer, unless they have Codeg do it
+//! ([`command_allowance`], [`safety_checks`](crate::drivers::safety_checks)).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -93,7 +96,7 @@ const APPROVAL_KIND_MCP_TOOL_CALL: &str = "mcp_tool_call";
 const PERSIST_KEY: &str = "persist";
 const TOOL_NAME_KEY: &str = "tool_name";
 const TOOL_TITLE_KEY: &str = "tool_title";
-/// The option that lets the call run this once.
+/// The option that lets the call or the command run this once.
 const ALLOW_ONCE: &str = "accept";
 
 /// An answer the request can't take, or anything else the caller asked that
@@ -512,6 +515,19 @@ pub fn tool_call_allowance(pending: &Pending) -> Option<&Value> {
         } => chosen(options, ALLOW_ONCE).ok(),
         _ => None,
     }
+}
+
+/// The answer that lets the command `pending` asks about run, this once;
+/// `None` for any other request.
+pub fn command_allowance(pending: &Pending) -> Option<Value> {
+    if !matches!(pending.kind, PendingKind::Command { .. }) {
+        return None;
+    }
+    let once = RequestAnswer::Option {
+        option_id: ALLOW_ONCE.to_owned(),
+        feedback: None,
+    };
+    answer(pending, &once).ok()
 }
 
 /// What goes back for a request dropped unanswered (its session closed, its
