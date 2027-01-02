@@ -291,6 +291,27 @@ fn agent_error_text_leaves_out_qoders_error_code() {
     }
 }
 
+/// Hermes 1.1.3 types a failed turn in `data.error_surface`, beside the
+/// `details` it always sent (the two bodies are verbatim, for a 401).
+#[test]
+fn agent_error_text_leaves_out_hermes_error_surface() {
+    let error = |data: serde_json::Value| -> agent_client_protocol::Error {
+        serde_json::from_value(serde_json::json!({
+            "code": -32603, "message": "Internal error", "data": data
+        }))
+        .expect("an ACP error body")
+    };
+    let typed = error(serde_json::json!({
+        "details": "admitted_turn_failed",
+        "error_surface": {
+            "layer": "auth", "code": "auth", "retryable": false, "provider": "custom",
+            "model": "fake-model", "provider_label": "custom", "auth_kind": "api_key"
+        }
+    }));
+    let before = error(serde_json::json!({ "details": "admitted_turn_failed" }));
+    assert_eq!(agent_error_text(&typed), before.to_string());
+}
+
 /// The reason is the machine-readable twin of the CLI's sentence, so the
 /// text the user reads stops at the sentence. Any other `data` stays.
 #[test]

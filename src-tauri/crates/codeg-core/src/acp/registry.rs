@@ -987,8 +987,8 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // Docker / Nix are the supported channels. The npm `hermes-agent`
             // package is a COMMUNITY bridge (wyrtensi/hermes-agent-npm, not
             // Nous Research), pinned here at an exact, audited version: its
-            // postinstall clones the OFFICIAL repo at tag v1.1.2 verifying the
-            // full commit SHA (d8778557…), bootstraps an isolated, uv-managed
+            // postinstall clones the OFFICIAL repo at tag v1.1.3 verifying the
+            // full commit SHA (2973acab…), bootstraps an isolated, uv-managed
             // Python 3.14 venv with a checksum-pinned uv, and runs `uv sync
             // --frozen --extra all --no-dev` (⊇ the acp+mcp extras) from
             // upstream's lockfile — all inside the npm package directory;
@@ -1167,6 +1167,37 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // reported to the model as of uncertain outcome instead of failed.
             // The regression below was not re-measured.
             //
+            // 1.1.3 audited (1.1.2 to 1.1.3): again only `package.json` moves.
+            // The annotated tag v1.1.3 dereferences to exactly 2973acab…,
+            // tagged by "Hermes Release Automation" on 2027-01-01 (tag
+            // unsigned), 6,825 commits after v1.1.2 (its ancestor). `uv.lock`
+            // moves `pypdf` and adds `vodozemac`, and `--extra all` installs
+            // the same 106 packages on macOS arm64. `acp_adapter/` changes more
+            // than in any bump since 1.0.3. Measured against 1.1.2: a
+            // permission card (`perm-check-N`, `edit-approval-N`) now opens as
+            // a `tool_call` of its own before the `session/request_permission`
+            // that names it, which `acp::mirror` opens an item for from the
+            // request anyway, so the same item only comes earlier; the card of
+            // a patch over several files carries one diff per file; a finished
+            // edit names its file and line in `locations`; a mention of a
+            // file's lines (`#L3-L5`) sends those lines, where 1.1.2 sent the
+            // whole file; `initialize` advertises `embeddedContext`; replayed
+            // messages carry a `messageId`; and a failed turn, still -32603
+            // `admitted_turn_failed`, adds its type in `data.error_surface`
+            // (`{layer, code, retryable, provider, …}`), which
+            // `agent_error_text` keeps out of the text. Otherwise the stdio A/B
+            // (new, load, resume) matches phase for phase, with the same
+            // commands, modes, models and options and the same 19 tools.
+            // `state.db` stays at schema version 35 and gains
+            // `sessions.compression_count`, nothing `parsers::hermes` reads,
+            // and a session 1.1.2 wrote loads, resumes and continues on 1.1.3.
+            // By its source also: Stop ends a turn Hermes started itself,
+            // `session/new` waits up to 300 s for the MCP servers it is given
+            // (30 s before), and a prompt block it cannot read becomes a note
+            // instead of failing the prompt. The code that spawns the daemon
+            // only strips three more variables from its environment; the
+            // regression below was not re-measured.
+            //
             // Known regression on 1.1.0, measured and as on 0.23.1. From
             // 0.22.3 `hermes acp` is a viewer: sessions, turns and MCP
             // servers run in a shared `gateway run --idle-exit` daemon, which
@@ -1252,15 +1283,15 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // `HERMES_HOME` included and no plugin session values (from 0.23.2
             // Hermes withholds credentials it reads itself from `.env` unless a
             // server's `env` names them). `state.db` is at schema version 35
-            // (34 on 0.23.6, unchanged through 1.1.2) with every column
+            // (34 on 0.23.6, unchanged through 1.1.3) with every column
             // `parsers::hermes` reads; 0.23.2 added
             // `sessions.prompt_cache_clock` and a `resumable_subagents` table,
             // and 0.23.3 moved Hermes' own store access behind a persistence
             // interface without moving the file. A session 0.23.6 wrote loads,
             // resumes and continues on 1.0.3 after its daemon died, the open
             // migrating the file to 35, and one 1.0.3 wrote does the same on
-            // 1.0.4, one 1.0.4 wrote on 1.0.8, one 1.0.8 wrote on 1.1.0, and
-            // one 1.1.0 wrote on 1.1.2.
+            // 1.0.4, one 1.0.4 wrote on 1.0.8, one 1.0.8 wrote on 1.1.0,
+            // one 1.1.0 wrote on 1.1.2, and one 1.1.2 wrote on 1.1.3.
             // Sessions are `local-<64 hex>` with `source = 'local'`.
             // Load and resume neither rewrite message rows nor clear `ended_at`
             // (the next prompt does), and a literal `\x00json:` message stays
@@ -1286,8 +1317,8 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // By its source, from 0.23.4 a profile that a host plugin marks as
             // run elsewhere makes `hermes acp` print a refusal to stderr and
             // exit 1 before `initialize`; codeg's own config never does that.
-            // `hermes --version` prints `Hermes Agent v1.1.2 (2026.9.24) ·
-            // stable · local d8778557d325` first, which is the line codeg
+            // `hermes --version` prints `Hermes Agent v1.1.3 (2027.1.1) ·
+            // stable · local 2973acab88a1` first, which is the line codeg
             // parses; the update check it runs next took 4 to 5 s with a route to
             // GitHub (33 to 36 s the first times, on a busy machine) and 11.7 s
             // with the proxy black-holed (5 to 8 s and 11.4 s on 1.0.8). From
@@ -1304,8 +1335,8 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // `~/.local/bin`. The npm global install is the managed/one-click
             // channel codeg's Install button drives.
             distribution: AgentDistribution::Npx {
-                version: "1.1.2",
-                package: "hermes-agent@1.1.2",
+                version: "1.1.3",
+                package: "hermes-agent@1.1.3",
                 cmd: "hermes",
                 args: &["acp"],
                 env: &[],
@@ -1525,8 +1556,8 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // Two behaviours around a Stop, the same in 2.171.0, 2.177.0, 2.177.1,
             // 2.179.0, 2.179.2, 2.179.3, 2.180.0, 2.181.0, 2.182.0, 2.183.0,
             // 2.184.0, 2.185.0, 2.186.0, 2.187.0, 2.188.0, 2.188.1, 2.189.0,
-            // 2.190.0, 2.191.1, 2.191.3 and 2.191.6, need codeg's help; 2.192.0 has
-            // only the first. CodeBuddy answers a `session/prompt` that starts within 500 ms of a
+            // 2.190.0, 2.191.1, 2.191.3 and 2.191.6, need codeg's help; from 2.192.0
+            // only the first does. CodeBuddy answers a `session/prompt` that starts within 500 ms of a
             // `session/cancel` it took mid-turn with `cancelled`, without running
             // the prompt, so codeg holds the first
             // prompt after a Stop until 600 ms after the cancelled prompt's answer
@@ -2234,9 +2265,29 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // transcripts match 2.191.6, whose sessions it loads with the same
             // replay. An install without optional dependencies still runs whole
             // turns.
+            //
+            // 2.193.0 keeps `vendor/` byte for byte; `package.json` changes its
+            // version and the sandbox-cli pins (5.15.0-beta.3003 to
+            // 5.16.0-beta.5), and the ACP SDK stays 2.13.2. `bin/codebuddy`
+            // still runs `dist/codebuddy-headless.js` for `--acp`; it now keeps
+            // Node's compile cache in `~/.codebuddy-node-compile-cache-v1`
+            // instead of the temporary folder. `initialize` and `session/new`
+            // answer as 2.192.0 does, and no `sessionUpdate` kind, `session/*`
+            // method or `_codebuddy.ai/*` name came or went. The recorded turns
+            // (text, Read, parallel and partial Reads, images, Write, Bash,
+            // background Bash and a background sub-agent, a sub-agent and a
+            // Stop during one, a skill, a refusal, `/init`, `/compact`, mode
+            // and model switches, the MCP asks behind `DeferExecuteTool`, an
+            // empty reply, HTTP 400, 422 and 500, a queued prompt) and the
+            // record shapes of their transcripts match 2.192.0, whose sessions
+            // it loads with the same replay. The barrier is unchanged (a prompt
+            // sent 300 ms after the cancelled answer was dropped, one sent 600
+            // ms after ran), after a Stop that caught a permission request the
+            // next prompt still answers `end_turn`, and an install without
+            // optional dependencies still runs whole turns.
             distribution: AgentDistribution::Npx {
-                version: "2.192.0",
-                package: "@tencent-ai/codebuddy-code@2.192.0",
+                version: "2.193.0",
+                package: "@tencent-ai/codebuddy-code@2.193.0",
                 cmd: "codebuddy",
                 args: &["--acp"],
                 env: &[],
@@ -7652,8 +7703,8 @@ mod tests {
         );
         assert_npx_version(
             AgentType::CodeBuddy,
-            "2.192.0",
-            "@tencent-ai/codebuddy-code@2.192.0",
+            "2.193.0",
+            "@tencent-ai/codebuddy-code@2.193.0",
             Some("22.0.0"),
         );
         // Kimi Code must never land on 0.37.0–0.38.0: every session in that
@@ -7700,8 +7751,8 @@ mod tests {
         // audited wrapper code is only what the pinned version ships.
         assert_npx_version(
             AgentType::Hermes,
-            "1.1.2",
-            "hermes-agent@1.1.2",
+            "1.1.3",
+            "hermes-agent@1.1.3",
             Some("20.0.0"),
         );
     }

@@ -9,7 +9,7 @@
       "min_node": "22.0.0"
     }
   ],
-  "tested_version": "2.192.0",
+  "tested_version": "2.193.0",
   "home_vars": [["CODEBUDDY_CONFIG_DIR"]],
   "account_modes": [],
   "sign_in": ["terminal"],

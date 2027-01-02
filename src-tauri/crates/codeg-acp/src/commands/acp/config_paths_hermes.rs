@@ -775,7 +775,7 @@ pub(super) async fn hermes_setup_argvs() -> (Vec<String>, Vec<String>) {
         // Unreachable: Hermes is always an Npx distribution. Fall through to
         // the npx guidance with the same pinned spec so a future match-arm
         // change can't resurrect a stale recipe.
-        _ => "hermes-agent@1.1.2",
+        _ => "hermes-agent@1.1.3",
     };
     (
         hermes_npx_argv(package, &["acp", "--setup"]),

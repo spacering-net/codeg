@@ -9,7 +9,7 @@ use super::*;
 fn installs_name_the_packages_whose_scripts_npm_must_run() {
     for (specs, name) in [
         (
-            &["hermes-agent@1.1.2", "hermes-agent@0.24.0", "hermes-agent"][..],
+            &["hermes-agent@1.1.3", "hermes-agent@0.24.0", "hermes-agent"][..],
             "hermes-agent",
         ),
         (
@@ -40,14 +40,14 @@ fn installs_name_the_packages_whose_scripts_npm_must_run() {
     // Grok's postinstall downloads nothing and leaves no runtime to check.
     assert!(!npm_package_bootstraps_runtime("@xai-official/grok@1.0.122"));
     assert_eq!(
-        hermes_npx_argv("hermes-agent@1.1.2", &["acp", "--setup"]),
+        hermes_npx_argv("hermes-agent@1.1.3", &["acp", "--setup"]),
         [
             "npx",
             "-y",
             "--ignore-scripts=false",
             "--allow-scripts=hermes-agent",
             "--package",
-            "hermes-agent@1.1.2",
+            "hermes-agent@1.1.3",
             "hermes",
             "acp",
             "--setup",
@@ -64,7 +64,7 @@ fn npm_bootstrap_failure_names_the_proxy_only_for_a_wrapper_download() {
         )
     };
 
-    let annotated = annotate_npm_bootstrap_failure("hermes-agent@1.1.2", download());
+    let annotated = annotate_npm_bootstrap_failure("hermes-agent@1.1.3", download());
     let text = annotated.to_string();
     assert!(text.contains("fetch failed"), "keeps the original error");
     assert!(text.contains("HTTP(S)_PROXY"), "adds the proxy hint");
@@ -82,7 +82,7 @@ fn npm_bootstrap_failure_names_the_proxy_only_for_a_wrapper_download() {
 
     // A hermes failure that isn't a download stays untouched.
     let permissions = annotate_npm_bootstrap_failure(
-        "hermes-agent@1.1.2",
+        "hermes-agent@1.1.3",
         AcpError::Protocol("failed to install npm package globally: EACCES".to_string()),
     );
     assert!(!permissions.to_string().contains("HTTP(S)_PROXY"));

@@ -143,7 +143,7 @@ fn build_npm_install_spec_rejects_invalid_override() {
 // version is also the recorded fallback when detection comes up empty.
 #[test]
 fn hermes_custom_version_spec_keeps_lifecycle_scripts_and_records_its_version() {
-    let spec = build_npm_install_spec("hermes-agent@1.1.2", Some("0.24.0")).unwrap();
+    let spec = build_npm_install_spec("hermes-agent@1.1.3", Some("0.24.0")).unwrap();
     assert_eq!(spec, "hermes-agent@0.24.0");
     assert!(npm_package_requires_scripts(&spec));
     assert!(npm_package_bootstraps_runtime(&spec));

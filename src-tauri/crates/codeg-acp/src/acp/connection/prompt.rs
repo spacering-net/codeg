@@ -151,7 +151,7 @@ pub(super) fn stop_reason_to_str(reason: StopReason) -> &'static str {
 /// How long after the answer to a prompt that a Stop cancelled codeg holds
 /// CodeBuddy's next prompt.
 ///
-/// CodeBuddy (2.171.0 through 2.192.0) answers a `session/prompt` that starts
+/// CodeBuddy (2.171.0 through 2.193.0) answers a `session/prompt` that starts
 /// within 500 ms of a `session/cancel` it took mid-turn with `cancelled`, and
 /// does not run the prompt (`isCancelBarrierActive`
 /// in its ACP view). It arms that barrier while it handles the cancel, before

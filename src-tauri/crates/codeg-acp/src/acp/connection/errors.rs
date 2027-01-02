@@ -683,9 +683,11 @@ pub fn agent_error_text(e: &agent_client_protocol::Error) -> String {
     // (`_meta.quota: {total_credits, credits_by_model}`) on every
     // `session/prompt` rejection once the session has spent credits; the
     // rest of `data` is shown as before. Nor is the `qoder` object 1.2.7 adds
-    // (`{error_code, error_message}`), the machine-readable twin of the message.
+    // (`{error_code, error_message}`), the machine-readable twin of the message,
+    // or the `error_surface` Hermes 1.1.3 adds to a failed turn (`{layer, code,
+    // retryable, provider, …}`): the reply already says what went wrong.
     let for_programs = |key: &str, value: &serde_json::Value| {
-        key == "_meta" || (key == "qoder" && value.is_object())
+        key == "_meta" || (matches!(key, "qoder" | "error_surface") && value.is_object())
     };
     if let Some(data) = e
         .data
@@ -856,7 +858,7 @@ pub(super) fn kimi_session_stale(e: &agent_client_protocol::Error) -> bool {
 /// reset (e.g. by /new or /clear) and no longer accepts prompts. …" (since
 /// 2.191.5; before, the prompt was never answered). Only that process refuses
 /// it: a new one loads the session with its history and prompts normally
-/// (measured on 2.191.6; 2.192.0 answers the same).
+/// (measured on 2.191.6; 2.192.0 and 2.193.0 answer the same).
 fn codebuddy_session_reset(e: &agent_client_protocol::Error) -> bool {
     e.data
         .as_ref()

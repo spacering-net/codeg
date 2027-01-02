@@ -188,7 +188,7 @@ impl AcpDialect for CodeBuddy {
         (reason == "cancelled" && stop.finished && ran_to_the_end).then_some("end_turn")
     }
 
-    /// CodeBuddy (2.171.0 through 2.192.0) answers a `session/prompt` that
+    /// CodeBuddy (2.171.0 through 2.193.0) answers a `session/prompt` that
     /// starts within 500 ms of a `session/cancel` it took mid-turn with
     /// `cancelled`, and does not run the prompt
     /// (`isCancelBarrierActive` in its ACP view), so the next prompt waits
